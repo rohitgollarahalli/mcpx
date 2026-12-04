@@ -17,6 +17,7 @@ func resolveVersion(v, c, d string, bi *debug.BuildInfo) (string, string, string
 	if mv := bi.Main.Version; mv != "" && mv != "(devel)" {
 		v = strings.TrimPrefix(mv, "v")
 	}
+	modified := false
 	for _, s := range bi.Settings {
 		switch s.Key {
 		case "vcs.revision":
@@ -30,7 +31,12 @@ func resolveVersion(v, c, d string, bi *debug.BuildInfo) (string, string, string
 			if d == "unknown" && s.Value != "" {
 				d = s.Value
 			}
+		case "vcs.modified":
+			modified = s.Value == "true"
 		}
+	}
+	if modified && c != "none" && !strings.HasSuffix(c, "-dirty") {
+		c += "-dirty"
 	}
 	return v, c, d
 }
