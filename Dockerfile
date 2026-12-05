@@ -7,10 +7,12 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o mcpx ./cmd/mcpx
 
 FROM alpine:3.25
-RUN apk add --no-cache ca-certificates
+RUN apk add --no-cache ca-certificates \
+ && adduser -D -H -u 65532 mcpx
 COPY --from=builder /app/mcpx /usr/local/bin/mcpx
 COPY mcpx.yaml /etc/mcpx/mcpx.yaml
 
+USER 65532
 EXPOSE 8080
 ENTRYPOINT ["mcpx"]
 CMD ["-c", "/etc/mcpx/mcpx.yaml"]

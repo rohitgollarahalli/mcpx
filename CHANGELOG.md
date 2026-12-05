@@ -14,7 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `govulncheck` found 56 known vulnerabilities reachable from mcpx code in
   the Go standard library and in dependencies. Updated
   `golang.org/x/net`, `golang.org/x/text`, `google.golang.org/grpc` and the
-  OpenTelemetry modules; `govulncheck` now reports none on Go 1.26 or 1.27.
+  OpenTelemetry modules; `govulncheck` now reports none on the current Go
+  1.26 and 1.27 patch releases (build with the latest patch release).
   CI runs `govulncheck` on every change.
 - JWK EC keys are parsed with `ecdsa.ParseUncompressedPublicKey`, which
   validates the point, instead of building the key from raw coordinates.
