@@ -29,6 +29,63 @@ func NewRawErrorResponse(id json.RawMessage, code int, message string) *RawRespo
 // ErrAmbiguousKeys is returned by CheckExactKeys.
 var ErrAmbiguousKeys = errors.New("ambiguous JSON object keys")
 
+// maxKeyCheckDepth bounds the recursion of CheckNoDuplicateKeys.
+const maxKeyCheckDepth = 512
+
+// CheckNoDuplicateKeys returns ErrAmbiguousKeys when any JSON object in data,
+// at any depth, has the same key twice. Go keeps the last value; other parsers
+// keep the first, so the two sides would read different messages. Documents
+// nested deeper than 512 levels also return ErrAmbiguousKeys. Invalid JSON
+// returns nil: callers parse it separately.
+func CheckNoDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	err := walkKeys(dec, 0)
+	if errors.Is(err, ErrAmbiguousKeys) {
+		return err
+	}
+	return nil
+}
+
+func walkKeys(dec *json.Decoder, depth int) error {
+	if depth > maxKeyCheckDepth {
+		return ErrAmbiguousKeys
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch d {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := kt.(string)
+			if seen[key] {
+				return ErrAmbiguousKeys
+			}
+			seen[key] = true
+			if err := walkKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := walkKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = dec.Token() // closing delimiter
+	return err
+}
+
 // CheckExactKeys walks the top-level keys of a JSON object and returns
 // ErrAmbiguousKeys when a key matches one of names only case-insensitively
 // (Go's decoder accepts "Method" for "method"; other parsers do not) or when

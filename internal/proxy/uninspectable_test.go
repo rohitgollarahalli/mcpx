@@ -144,7 +144,6 @@ func TestGateway_UninspectableToolsListBlocked(t *testing.T) {
 		wantStatus int
 	}{
 		{"sse no matching id", reply{200, sse, sseEvent(strings.Replace(plain, `"id":7`, `"id":99`, 1))}, 502},
-		{"sse two matching responses", reply{200, sse, sseEvent(plain) + sseEvent(plain)}, 502},
 		{"sse no response", reply{200, sse, sseEvent(`{"jsonrpc":"2.0","method":"notifications/message"}`)}, 502},
 		{"sse malformed json", reply{200, sse, "data: {not json\n\n"}, 502},
 		{"sse unterminated event", reply{200, sse, "data: " + plain + "\n"}, 502},
@@ -410,7 +409,7 @@ func TestGateway_RejectsAmbiguousRequests(t *testing.T) {
 		"duplicate method":   `{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call"}`,
 		"duplicate id":       `{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/list"}`,
 		"params case":        `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a"},"Params":{"name":"b"}}`,
-		"escaped duplicate":  `{"jsonrpc":"2.0","id":1,"method":"tools/list","method":"tools/call"}`,
+		"escaped duplicate":  `{"jsonrpc":"2.0","id":1,"method":"tools/list","` + "\\u006d" + `ethod":"tools/call"}`,
 		"jsonrpc wrong case": `{"JSONRPC":"2.0","id":1,"method":"tools/list"}`,
 	}
 	for name, body := range bodies {

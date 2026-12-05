@@ -14,7 +14,7 @@ func TestCheckExactKeys(t *testing.T) {
 		{"case variant", `{"method":"x","Method":"y"}`, true},
 		{"only variant", `{"METHOD":"x"}`, true},
 		{"duplicate", `{"id":1,"id":2}`, true},
-		{"escaped duplicate", `{"method":"a","method":"b"}`, true},
+		{"escaped duplicate", `{"method":"a","` + "\\u006d" + `ethod":"b"}`, true},
 		{"array is not checked", `[{"Method":"x"}]`, false},
 		{"invalid json is not checked", `{"method":`, false},
 		{"empty", ``, false},

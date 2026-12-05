@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rohitgollarahalli/mcpx/internal/audit"
 	"github.com/rohitgollarahalli/mcpx/internal/auth"
@@ -46,6 +47,8 @@ type Gateway struct {
 	filter   bool             // remove policy-denied tools from tools/list responses
 	inspect  bool             // true when integrity or filtering needs response interception
 	mux      *http.ServeMux
+
+	inspectTimeout time.Duration // read deadline for a tools/list reply under inspection
 }
 
 type Backend struct {
@@ -94,8 +97,12 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		cache:    cs,
 		mux:      http.NewServeMux(),
 	}
+	g.inspectTimeout = defaultToolsListTimeout
 	if cfg.Inspection != nil {
 		g.filter = cfg.Inspection.FilterToolsList
+		if d := time.Duration(cfg.Inspection.ToolsListTimeout); d > 0 {
+			g.inspectTimeout = d
+		}
 	}
 	if cs.Enabled() {
 		g.rules = buildCacheRules(cfg.Servers, cs.DefaultTTL())
@@ -258,17 +265,30 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	client := auth.ClientFrom(r.Context())
 	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: r.RemoteAddr}
 	if g.inspect {
-		if reason := ambiguousRequest(body); reason != "" {
+		if reason, code := ambiguousRequest(body); reason != "" {
 			entry.Allowed = false
 			entry.Reason = reason
 			entry.StatusCode = http.StatusBadRequest
 			entry.DurationMs = time.Since(start).Milliseconds()
 			g.audit.Log(entry)
-			httperr.WriteRPC(w, http.StatusBadRequest, nil, -32600, reason)
+			httperr.WriteRPC(w, http.StatusBadRequest, nil, code, reason)
 			return
 		}
 	}
 	mreq, _ := mcp.ParseRequest(body)
+	// Policy reads tools/call params with Go's decoder, which matches keys
+	// case-insensitively and keeps the last duplicate; a backend may not.
+	// Refuse a call whose name or arguments are ambiguous, inspection or not.
+	if mreq != nil && mreq.Method == mcp.MethodToolsCall && ambiguousToolCallParams(mreq.Params) {
+		entry.Method = mreq.Method
+		entry.Allowed = false
+		entry.Reason = "tools/call params have duplicate or case-variant keys"
+		entry.StatusCode = http.StatusBadRequest
+		entry.DurationMs = time.Since(start).Milliseconds()
+		g.audit.Log(entry)
+		httperr.WriteRPC(w, http.StatusBadRequest, mcp.RawID(body), -32602, entry.Reason)
+		return
+	}
 	var toolCall *mcp.ToolCallParams
 	if mreq != nil {
 		entry.Method = mreq.Method
@@ -369,42 +389,106 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if cop != nil {
 		w.Header().Set(CacheHeader, "miss")
 	}
+	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	if cop != nil && cop.lead {
-		cw := newCaptureWriter(w, g.cache.MaxBodyBytes())
+		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes())
 		b.Proxy.ServeHTTP(cw, r)
 		cop.stored = g.storeCacheable(cop, cw.status, cw.Header().Get("Content-Type"), cw.body())
 		cw.finish()
 	} else {
-		b.Proxy.ServeHTTP(w, r)
+		b.Proxy.ServeHTTP(sw, r)
 	}
 	proxySpan.End()
 	entry.DurationMs = time.Since(start).Milliseconds()
-	entry.StatusCode = http.StatusOK
+	entry.StatusCode = sw.status
 	if info != nil && info.blockReason != "" {
 		entry.Allowed = false
 		entry.Reason = info.blockReason
-		entry.StatusCode = info.blockStatus
 	}
 	g.audit.Log(entry)
 }
 
+// ambiguousToolCallParams reports whether tools/call params have a name or
+// arguments key that is duplicated or differs only in case, or any duplicate
+// key at any depth.
+func ambiguousToolCallParams(params json.RawMessage) bool {
+	return mcp.CheckExactKeys(params, "name", "arguments") != nil || mcp.CheckNoDuplicateKeys(params) != nil
+}
+
 // ambiguousRequest returns why a request body is refused while inspection is
-// on, or "". Policy and inspection read the body with Go's JSON decoder, so a
-// body another parser reads differently could carry a call the policy never
-// saw:
-//   - A JSON-RPC batch (array). MCP removed batching in the 2025-06-18
-//     revision, so no legitimate client sends one.
-//   - A top-level jsonrpc, id, method or params key that matches only
-//     case-insensitively ("Method" for "method"), or appears twice.
-func ambiguousRequest(body []byte) string {
+// on, with the JSON-RPC error code to use, or "". Policy and inspection read
+// the body with Go's JSON decoder. A body Go rejects (or reads differently)
+// but a lenient backend accepts would skip them as "not MCP" or carry a call
+// the policy never saw, so every non-empty body must be exactly one
+// JSON-RPC message that parses strictly:
+//   - no BOM, no trailing data, valid UTF-8, no duplicate keys at any depth;
+//   - not a batch: MCP removed batching in the 2025-06-18 revision;
+//   - top-level jsonrpc, id, method and params keys match exactly (not "Method");
+//   - id is a string, a number that fits a float64, or null/absent;
+//   - a request has a string method; a client response has result or error;
+//   - tools/call params parse.
+func ambiguousRequest(body []byte) (string, int) {
+	const parseErr, invalid = -32700, -32600
+	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
+		return "request body starts with a byte order mark", parseErr
+	}
 	t := bytes.TrimSpace(body)
-	if len(t) > 0 && t[0] == '[' {
-		return "JSON-RPC batch requests are not supported"
+	if len(t) == 0 {
+		return "", 0
 	}
-	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
-		return "request has duplicate or case-variant JSON-RPC keys"
+	if t[0] == '[' {
+		return "JSON-RPC batch requests are not supported", invalid
 	}
-	return ""
+	if !utf8.Valid(t) {
+		return "request body is not valid UTF-8", parseErr
+	}
+	if t[0] != '{' {
+		return "request is not a JSON-RPC message object", invalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method json.RawMessage `json:"method"`
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := dec.Decode(&msg); err != nil {
+		return "request body is not valid JSON-RPC", parseErr
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "request body has data after the JSON-RPC message", parseErr
+	}
+	if mcp.CheckNoDuplicateKeys(t) != nil || mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
+		return "request has duplicate or case-variant JSON-RPC keys", invalid
+	}
+	if id := bytes.TrimSpace(msg.ID); len(id) > 0 {
+		switch {
+		case id[0] == '"':
+		case string(id) == "null":
+		case id[0] == '-' || (id[0] >= '0' && id[0] <= '9'):
+			if _, err := strconv.ParseFloat(string(id), 64); err != nil {
+				return "request id is not a valid number", invalid
+			}
+		default:
+			return "request id must be a string, a number or null", invalid
+		}
+	}
+	if len(msg.Method) == 0 {
+		if len(msg.Result) == 0 && len(msg.Error) == 0 {
+			return "message has no method, result or error", invalid
+		}
+		return "", 0
+	}
+	req, err := mcp.ParseRequest(t)
+	if err != nil || req == nil {
+		return "request method is not a non-empty string", invalid
+	}
+	if req.Method == mcp.MethodToolsCall {
+		if tc, err := mcp.ParseToolCall(req); err != nil || tc == nil {
+			return "tools/call params are not valid", -32602
+		}
+	}
+	return "", 0
 }
 
 // serveStdio bridges one HTTP request onto a stdio backend. Auth, rate

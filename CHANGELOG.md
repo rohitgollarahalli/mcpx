@@ -12,28 +12,44 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reply the gateway could not read was passed to the client unchecked: a
   backend that answered with SSE, a `Content-Encoding` or a status other than
   200 skipped pinning and filtering. Now:
-  - An SSE reply is read (up to 16 MiB) and the one JSON-RPC response with the
-    request's id is inspected and returned as `application/json`; zero or
-    several matches, or a malformed stream, are blocked.
+  - An SSE reply is parsed as it arrives and reading stops at the first
+    JSON-RPC response whose id equals the request id (by value, string and
+    number kept apart, `1` equals `1.0`); the client gets it as
+    `application/json`. A stream that ends or exceeds 16 MiB without a match,
+    is malformed, or ends an event without a blank line is blocked. Reading
+    any `tools/list` reply is bounded by the new `inspection.tools_list_timeout`
+    (default `30s`), so a server that keeps a stream open cannot hold the
+    request.
   - Any `Content-Encoding` other than `identity`, an oversized body, a 2xx
     other than 200, and a body that is not exactly one JSON-RPC response
-    object (batch, trailing data, no result, bad `tools` array, duplicate or
-    case-variant keys such as `result` and `RESULT`) are blocked. The same
-    applies to stdio backends. A reply carrying a JSON-RPC `error` still
-    passes.
+    object are blocked: batch, trailing data, no result, `tools` missing,
+    `null` or not an array, invalid UTF-8, duplicate keys at any depth, or
+    case-variant keys such as `result` and `RESULT`. The same applies to
+    stdio backends. A reply carrying a JSON-RPC `error` still passes.
   - A blocked reply gets a JSON-RPC error that echoes the request id exactly.
-    2xx replies become `502`; non-2xx replies keep the backend's status and
-    headers (401 challenges, 404 session expiry, 429 back-off still work).
-    One audit entry records the block, with the real status code.
+    2xx replies become `502` (and lose `Set-Cookie`, `Location`, `Refresh`
+    and `Link`); non-2xx replies keep the backend's status and headers, and
+    if the body is a well-formed JSON-RPC error with no result it passes as
+    is, so 401 challenges, 404 session expiry and 429 back-off keep working.
+    A notification (no id) answered `202` with an empty body passes. One
+    audit entry records a block.
   - What the client receives is always re-encoded from the parsed, filtered
-    result, never the backend's original bytes.
+    result, never the backend's original bytes; headers describing the old
+    body (`Etag`, `Digest`, `Content-Md5`, `Content-Range`) are dropped.
   - The gateway sends `Accept-Encoding: identity` upstream (Go's transport
     otherwise decompressed gzip with no size limit).
-  - Requests: with inspection on, JSON-RPC batch arrays (removed from MCP in
-    the 2025-06-18 revision) and bodies with a top-level `jsonrpc`, `id`,
-    `method` or `params` key that is duplicated or differs only in case
-    (`Method`) are rejected with `400`.
-  - The audit log now includes `status_code`.
+  - Requests, with inspection on, must be exactly one strictly parsed
+    JSON-RPC message, or they get `400`: no byte order mark, trailing data,
+    invalid UTF-8, duplicate keys at any depth, or case-variant top-level
+    `jsonrpc`/`id`/`method`/`params` keys (`Method`); `id` must be a string,
+    a number that fits a float64 (not `1e999`) or null; a message without
+    `method` must carry `result` or `error`; JSON-RPC batch arrays (removed
+    from MCP in the 2025-06-18 revision) are rejected. Previously a body Go
+    could not parse skipped policy and inspection.
+  - `tools/call` params whose `name` or `arguments` key is duplicated or
+    differs only in case, or that have duplicate keys at any depth, get
+    `400` whether or not inspection is on.
+  - The audit log now includes `status_code`, the status the client got.
 
   Inspection off is unchanged. Fixes #41.
 
