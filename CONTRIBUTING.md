@@ -20,7 +20,7 @@ go build -o mcpx ./cmd/mcpx
 ### Running Tests
 
 ```bash
-go test ./...
+go test -race ./...
 ```
 
 ### Linting
@@ -67,7 +67,7 @@ Open an issue with the `enhancement` label. Describe the use case, not just the 
 1. Fork the repo
 2. Create a branch: `git checkout -b feature/my-feature`
 3. Write your code and tests
-4. Run `go test ./...` and `go vet ./...`
+4. Run `go test -race ./...`, `go vet ./...` and `golangci-lint run`
 5. Commit with a clear message: `feat: add websocket transport support`
 6. Push and open a PR against `main`
 

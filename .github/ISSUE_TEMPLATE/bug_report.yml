@@ -19,15 +19,14 @@ body:
     attributes:
       label: How to reproduce
       description: The smallest config and the request or command that shows the bug.
-      value: |
+      placeholder: |
         mcpx.yaml:
-        ```yaml
+        servers:
+          - name: demo
+            url: http://localhost:3000/mcp
 
-        ```
         Command or request:
-        ```
-
-        ```
+        curl -s localhost:8080/mcp/demo -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
     validations:
       required: true
   - type: input
@@ -57,7 +56,9 @@ body:
     id: env
     attributes:
       label: Environment
-      description: OS, MCP client (Claude, Cursor, ...), backend MCP server
+      description: OS, MCP client (Claude, Cursor, ...), backend MCP server, and Go version if you built from source
+    validations:
+      required: true
   - type: textarea
     id: logs
     attributes:

@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
+  before are now rejected if a segment contains a line break, if `exp` is
+  `0`, or if `aud` has the wrong type. Clients sending such tokens get 401.
+
 - http and sse backends (and the `tools/list` pin for openapi): a client
   could remove headers the gateway sets by naming them in its `Connection`
   header. Go's reverse proxy
@@ -62,9 +66,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `-watch` backs off retries of the same failed config, up to 5 minutes.
   Editing the file retries on the next poll.
-- JWT validation is stricter (`golang-jwt/jwt` v5.4.0): tokens with line
-  breaks in any segment, `exp: 0`, or an `aud` claim of the wrong type are
-  rejected.
 
 - `transport: openapi`: a spec fetched from a URL may use a relative
   `servers[0].url` (`/v1`) or leave out `servers`. The base URL is resolved
