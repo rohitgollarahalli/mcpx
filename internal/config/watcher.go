@@ -25,12 +25,7 @@ func Watch(ctx context.Context, path string, interval time.Duration, onReload Re
 		interval = 2 * time.Second
 	}
 
-	lastMod, lastSize := statSnapshot(path)
-	// failedMod/failedSize remember a version that failed to load, so it is
-	// retried every tick (a spec URL may come back) but logged only once.
-	var failedMod time.Time
-	var failedSize int64 = -1
-
+	poll := configPoller(path, interval, time.Now, Load, onReload, onError)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -39,37 +34,61 @@ func Watch(ctx context.Context, path string, interval time.Duration, onReload Re
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			mod, size := statSnapshot(path)
-			if mod.Equal(lastMod) && size == lastSize {
-				continue
-			}
+			poll()
+		}
+	}
+}
 
-			// A save that truncates before writing can be seen as an empty
-			// file, which would parse as a valid config with no servers.
-			// Wait for content instead of reloading it.
-			if size == 0 {
-				continue
-			}
+func configPoller(path string, interval time.Duration, now func() time.Time, load func(string) (*Config, error), onReload ReloadFunc, onError func(error)) func() {
+	lastMod, lastSize := statSnapshot(path)
+	var failedMod time.Time
+	var failedSize int64 = -1
+	var nextRetry time.Time
+	var delay time.Duration
+	const maxDelay = 5 * time.Minute
 
-			cfg, err := Load(path)
-			// If the file changed while it was being read, the read may
-			// have seen a partial write. Retry on the next tick.
-			if mod2, size2 := statSnapshot(path); !mod2.Equal(mod) || size2 != size {
-				continue
-			}
-			if err != nil {
-				if onError != nil && (!mod.Equal(failedMod) || size != failedSize) {
-					onError(err)
-				}
-				failedMod, failedSize = mod, size
-				continue
-			}
-			lastMod, lastSize = mod, size
+	return func() {
+		mod, size := statSnapshot(path)
+		if mod.Equal(lastMod) && size == lastSize {
 			failedSize = -1
-			if err := onReload(cfg); err != nil {
+			return
+		}
+
+		// A save that truncates before writing can be seen as an empty
+		// file, which would parse as a valid config with no servers.
+		// Wait for content instead of reloading it.
+		if size == 0 {
+			return
+		}
+
+		sameFailure := mod.Equal(failedMod) && size == failedSize
+		if sameFailure && now().Before(nextRetry) {
+			return
+		}
+		cfg, err := load(path)
+		// If the file changed while it was being read, the read may
+		// have seen a partial write. Retry on the next tick.
+		if mod2, size2 := statSnapshot(path); !mod2.Equal(mod) || size2 != size {
+			return
+		}
+		if err != nil {
+			if sameFailure {
+				delay = min(2*delay, maxDelay)
+			} else {
+				delay = min(interval, maxDelay)
 				if onError != nil {
 					onError(err)
 				}
+			}
+			nextRetry = now().Add(delay)
+			failedMod, failedSize = mod, size
+			return
+		}
+		lastMod, lastSize = mod, size
+		failedSize = -1
+		if err := onReload(cfg); err != nil {
+			if onError != nil {
+				onError(err)
 			}
 		}
 	}
