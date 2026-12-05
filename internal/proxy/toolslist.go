@@ -40,17 +40,26 @@ const defaultToolsListTimeout = 30 * time.Second
 // response matching the request id, so a server that keeps the stream open
 // cannot hold the request. Reading is bounded by size and by a deadline.
 func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) error {
+	// The callback runs on its own goroutine and must not touch resp, whose
+	// Body this function replaces: it closes the original body it was given.
 	var timedOut atomic.Bool
+	origBody := resp.Body
 	timer := time.AfterFunc(g.inspectTimeout, func() {
 		timedOut.Store(true)
-		resp.Body.Close() // unblocks a pending Read
+		origBody.Close() // unblocks a pending Read
 	})
 	defer timer.Stop()
 	block := func(reason string) error {
-		if timedOut.Load() {
-			reason = "timed out waiting for the tools/list reply (inspection.tools_list_timeout)"
-		}
 		return g.blockToolsList(resp, info, reason)
+	}
+	// blockErr blocks for err; a failed read after the deadline fired is a
+	// timeout, anything else is reported as it is.
+	blockErr := func(err error) error {
+		var re *readError
+		if errors.As(err, &re) && timedOut.Load() {
+			return block("timed out waiting for the tools/list reply (inspection.tools_list_timeout)")
+		}
+		return block(err.Error())
 	}
 
 	status := resp.StatusCode
@@ -86,12 +95,12 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 	if isEventStream(resp.Header.Get("Content-Type")) {
 		body, err = selectSSEResponse(resp.Body, info.id)
 		if err != nil {
-			return block("event stream: " + err.Error())
+			return blockErr(err)
 		}
 	} else {
 		body, err = readCapped(resp.Body)
 		if err != nil {
-			return block(err.Error())
+			return blockErr(err)
 		}
 	}
 	resp.Body.Close()
@@ -105,11 +114,18 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 
 var errTooLarge = errors.New("reply larger than the inspection limit")
 
+// readError marks a failure of the underlying read (as opposed to a problem
+// with the content), such as the body being closed by the deadline.
+type readError struct{ err error }
+
+func (e *readError) Error() string { return "reading the tools/list reply failed: " + e.err.Error() }
+func (e *readError) Unwrap() error { return e.err }
+
 // readCapped reads a reply body of at most maxToolsListBytes.
 func readCapped(r io.Reader) ([]byte, error) {
 	body, err := io.ReadAll(io.LimitReader(r, maxToolsListBytes+1))
 	if err != nil {
-		return nil, errors.New("reading the tools/list reply failed")
+		return nil, &readError{err}
 	}
 	if len(body) > maxToolsListBytes {
 		return nil, errTooLarge
@@ -175,7 +191,6 @@ func (g *Gateway) blockToolsList(resp *http.Response, info *reqInfo, reason stri
 		status = http.StatusBadGateway
 	}
 	info.blockReason = "tools/list blocked, reply cannot be inspected: " + reason
-	info.blockStatus = status
 
 	body, err := json.Marshal(mcp.NewRawErrorResponse(info.id, -32000,
 		"tools/list reply could not be inspected and was blocked: "+reason))
@@ -208,8 +223,10 @@ func (g *Gateway) blockToolsList(resp *http.Response, info *reqInfo, reason stri
 // a CR does not wait for a following LF, so a complete event is never held
 // back by a server that keeps the stream open.
 type sseLines struct {
-	br     *bufio.Reader
-	prevCR bool
+	br       *bufio.Reader
+	prevCR   bool
+	consumed int // bytes taken from the stream by the parser, not read ahead
+	first    bool
 }
 
 // next returns the next line, io.EOF at a clean end of stream, or an error if
@@ -222,8 +239,12 @@ func (l *sseLines) next() (string, error) {
 			if err == io.EOF && len(sb) > 0 {
 				return "", errors.New("stream ends inside a line")
 			}
+			if err != io.EOF {
+				err = &readError{err}
+			}
 			return "", err
 		}
+		l.consumed++
 		if c == '\n' && l.prevCR && len(sb) == 0 {
 			l.prevCR = false
 			continue
@@ -231,26 +252,23 @@ func (l *sseLines) next() (string, error) {
 		l.prevCR = false
 		switch c {
 		case '\n':
-			return string(sb), nil
+			return l.line(sb), nil
 		case '\r':
 			l.prevCR = true
-			return string(sb), nil
+			return l.line(sb), nil
 		}
 		sb = append(sb, c)
 	}
 }
 
-// countingReader counts bytes so the SSE reader can tell a stream that hit
-// the size cap from one that ended.
-type countingReader struct {
-	r io.Reader
-	n int
-}
-
-func (c *countingReader) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += n
-	return n, err
+// line returns sb as a string, dropping a byte order mark at the start of the
+// stream (the SSE spec strips one U+FEFF there).
+func (l *sseLines) line(sb []byte) string {
+	if !l.first {
+		l.first = true
+		sb = bytes.TrimPrefix(sb, []byte("\xef\xbb\xbf"))
+	}
+	return string(sb)
 }
 
 // selectSSEResponse reads an event stream as it arrives (following the WHATWG
@@ -263,8 +281,9 @@ func selectSSEResponse(r io.Reader, id json.RawMessage) ([]byte, error) {
 	if len(bytes.TrimSpace(id)) == 0 {
 		return nil, errors.New("request has no id to match a response against")
 	}
-	cr := &countingReader{r: io.LimitReader(r, maxToolsListBytes+1)}
-	lines := &sseLines{br: bufio.NewReader(cr)}
+	// The reader is capped a little past the limit so a runaway stream ends;
+	// the limit itself is enforced on the bytes the parser consumed.
+	lines := &sseLines{br: bufio.NewReader(io.LimitReader(r, maxToolsListBytes+16<<10))}
 	var (
 		data     []string
 		hasData  bool
@@ -273,7 +292,7 @@ func selectSSEResponse(r io.Reader, id json.RawMessage) ([]byte, error) {
 	)
 	for {
 		line, err := lines.next()
-		if cr.n > maxToolsListBytes {
+		if lines.consumed > maxToolsListBytes {
 			return nil, errTooLarge
 		}
 		if err == io.EOF {
@@ -287,7 +306,7 @@ func selectSSEResponse(r io.Reader, id json.RawMessage) ([]byte, error) {
 		}
 		if line == "" {
 			if hasData {
-				if hasEvent && evType != "message" {
+				if hasEvent && evType != "" && evType != "message" {
 					return nil, fmt.Errorf("unexpected event type %q", evType)
 				}
 				match, err := matchSSEMessage(strings.Join(data, "\n"), id)

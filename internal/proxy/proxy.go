@@ -76,7 +76,6 @@ type reqInfo struct {
 	// Set by modifyResponse when it blocks a tools/list reply, so handleMCP
 	// writes the one audit entry for the request.
 	blockReason string
-	blockStatus int
 }
 
 // New builds a gateway. The policy engine and audit logger enforce/record
@@ -271,7 +270,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			entry.StatusCode = http.StatusBadRequest
 			entry.DurationMs = time.Since(start).Milliseconds()
 			g.audit.Log(entry)
-			httperr.WriteRPC(w, http.StatusBadRequest, nil, code, reason)
+			writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
 			return
 		}
 	}
@@ -286,7 +285,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		entry.StatusCode = http.StatusBadRequest
 		entry.DurationMs = time.Since(start).Milliseconds()
 		g.audit.Log(entry)
-		httperr.WriteRPC(w, http.StatusBadRequest, mcp.RawID(body), -32602, entry.Reason)
+		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), -32602, entry.Reason)
 		return
 	}
 	var toolCall *mcp.ToolCallParams
@@ -408,6 +407,42 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	g.audit.Log(entry)
 }
 
+// safeRPCID returns the request's id exactly as sent when it is a string, a
+// number the gateway accepts as an id, or null, and nil (null) otherwise, so a
+// rejection can be matched by the client without echoing an odd value.
+func safeRPCID(body []byte) json.RawMessage {
+	id := bytes.TrimSpace(mcp.RawID(body))
+	if len(id) == 0 || !validRequestID(id) {
+		return nil
+	}
+	return id
+}
+
+// validRequestID reports whether raw is a JSON-RPC id the gateway accepts: a
+// string, null, or a number that fits a float64 and that an SSE reply can be
+// matched against (see exactNumber).
+func validRequestID(raw []byte) bool {
+	switch {
+	case raw[0] == '"' || string(raw) == "null":
+		return json.Valid(raw)
+	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
+		if _, err := strconv.ParseFloat(string(raw), 64); err != nil {
+			return false
+		}
+		_, ok := exactNumber(raw)
+		return ok
+	}
+	return false
+}
+
+// writeRawRPCError writes a JSON-RPC error that echoes id exactly (null when
+// id is empty).
+func writeRawRPCError(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(mcp.NewRawErrorResponse(id, code, msg))
+}
+
 // ambiguousToolCallParams reports whether tools/call params have a name or
 // arguments key that is duplicated or differs only in case, or any duplicate
 // key at any depth.
@@ -461,17 +496,8 @@ func ambiguousRequest(body []byte) (string, int) {
 	if mcp.CheckNoDuplicateKeys(t) != nil || mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
 		return "request has duplicate or case-variant JSON-RPC keys", invalid
 	}
-	if id := bytes.TrimSpace(msg.ID); len(id) > 0 {
-		switch {
-		case id[0] == '"':
-		case string(id) == "null":
-		case id[0] == '-' || (id[0] >= '0' && id[0] <= '9'):
-			if _, err := strconv.ParseFloat(string(id), 64); err != nil {
-				return "request id is not a valid number", invalid
-			}
-		default:
-			return "request id must be a string, a number or null", invalid
-		}
+	if id := bytes.TrimSpace(msg.ID); len(id) > 0 && !validRequestID(id) {
+		return "request id must be a string, null, or a number of at most 64 characters that fits a float64", invalid
 	}
 	if len(msg.Method) == 0 {
 		if len(msg.Result) == 0 && len(msg.Error) == 0 {

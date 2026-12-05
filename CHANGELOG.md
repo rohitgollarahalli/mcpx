@@ -16,16 +16,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     JSON-RPC response whose id equals the request id (by value, string and
     number kept apart, `1` equals `1.0`); the client gets it as
     `application/json`. A stream that ends or exceeds 16 MiB without a match,
-    is malformed, or ends an event without a blank line is blocked. Reading
-    any `tools/list` reply is bounded by the new `inspection.tools_list_timeout`
-    (default `30s`), so a server that keeps a stream open cannot hold the
-    request.
+    is malformed, or ends an event without a blank line is blocked. Only
+    the first matching response counts (first match wins): later events are
+    never read, so a second response in the same stream is ignored. Per the
+    SSE spec an empty `event:` name means `message` and a leading byte order
+    mark is skipped. Reading any `tools/list` reply is bounded by the new
+    `inspection.tools_list_timeout` (default `30s`; unset or `0` means 30s,
+    a negative value is a config error). The timer starts once the response
+    headers have arrived, so a server that keeps a stream open cannot hold
+    the request.
   - Any `Content-Encoding` other than `identity`, an oversized body, a 2xx
     other than 200, and a body that is not exactly one JSON-RPC response
     object are blocked: batch, trailing data, no result, `tools` missing,
     `null` or not an array, invalid UTF-8, duplicate keys at any depth, or
-    case-variant keys such as `result` and `RESULT`. The same applies to
-    stdio backends. A reply carrying a JSON-RPC `error` still passes.
+    case-variant keys such as `result` and `RESULT`. A reply carrying a
+    JSON-RPC `error` still passes. Stdio backends go through the same check,
+    but the stdio client decodes and re-encodes each line with Go first, so
+    case-variant keys are normalised there rather than blocked, and a batch
+    line is dropped, so that call times out. Stdio behaviour is unchanged by
+    this fix.
   - A blocked reply gets a JSON-RPC error that echoes the request id exactly.
     2xx replies become `502` (and lose `Set-Cookie`, `Location`, `Refresh`
     and `Link`); non-2xx replies keep the backend's status and headers, and
@@ -42,16 +51,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     JSON-RPC message, or they get `400`: no byte order mark, trailing data,
     invalid UTF-8, duplicate keys at any depth, or case-variant top-level
     `jsonrpc`/`id`/`method`/`params` keys (`Method`); `id` must be a string,
-    a number that fits a float64 (not `1e999`) or null; a message without
+    a number that fits a float64 and is at most 64 characters with an
+    exponent within 400 (so not `1e999`) or null; a message without
     `method` must carry `result` or `error`; JSON-RPC batch arrays (removed
     from MCP in the 2025-06-18 revision) are rejected. Previously a body Go
     could not parse skipped policy and inspection.
   - `tools/call` params whose `name` or `arguments` key is duplicated or
     differs only in case, or that have duplicate keys at any depth, get
     `400` whether or not inspection is on.
-  - The audit log now includes `status_code`, the status the client got.
+  - Rejections echo the request id when it can be read safely, and use
+    `null` otherwise.
+  - The audit log's `status_code` now records the status the client got
+    (previously it was set to 200 for proxied requests and not written by the
+    text logger).
 
-  Inspection off is unchanged. Fixes #41.
+  With inspection off, nothing changes except the `tools/call` params check
+  above, which is always on, and the audit `status_code`. Fixes #41.
 
 - JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
   before are now rejected if a segment contains a line break, if `exp` is
