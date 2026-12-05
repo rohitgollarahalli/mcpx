@@ -379,7 +379,7 @@ Each client sees its own filtered `tools/list`, audit entries carry the client n
 
 ### 📡 Streaming (SSE) Pass-Through
 
-MCP Streamable HTTP responses (`Content-Type: text/event-stream`) stream through the gateway unbuffered - events reach the client as the backend emits them, and streams may outlive the server's write timeout. Request-side auth, policy, and rate limiting apply as usual. To keep the `tools/list` security guarantee, when inspection is enabled the gateway pins `tools/list` requests to JSON responses (rewrites `Accept`), so integrity pinning and list filtering cannot be bypassed by a streaming response.
+MCP Streamable HTTP responses (`Content-Type: text/event-stream`) stream through the gateway unbuffered - events reach the client as the backend emits them, and streams may outlive the server's write timeout. Request-side auth, policy, and rate limiting apply as usual. To keep the `tools/list` security guarantee, when inspection is enabled the gateway pins `tools/list` requests to JSON responses (rewrites `Accept`), so integrity pinning and list filtering cannot be bypassed by a streaming response. If a backend answers `tools/list` anyway with an event stream, a `Content-Encoding` (other than `identity`), a status other than `200`, or a body over 16 MiB, the gateway cannot inspect it and fails closed: the client gets a `502` with a JSON-RPC error, and the block is written to the audit log. Other methods still stream.
 
 ### 🖥️ Stdio Transport (Local MCP Servers)
 

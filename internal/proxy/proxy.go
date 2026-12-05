@@ -68,6 +68,7 @@ type reqInfo struct {
 	server string
 	method string
 	client string
+	id     any // JSON-RPC id of the request, echoed in gateway-made errors
 }
 
 // New builds a gateway. The policy engine and audit logger enforce/record
@@ -157,7 +158,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				}
 				tracing.InjectHeaders(req.Context(), req.Header)
 				if g.inspect {
-					req.Header.Del("Accept-Encoding")
+					// Explicit identity: with the header unset, Go's transport
+					// asks for gzip and decodes it with no size limit.
+					req.Header.Set("Accept-Encoding", "identity")
 					if info, _ := req.Context().Value(ctxKeyReqInfo).(*reqInfo); info != nil && info.method == mcp.MethodToolsList {
 						req.Header.Set("Accept", "application/json")
 					}
@@ -321,10 +324,11 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// server/method/client, the circuit breaker needs the server name.
 	if g.inspect || g.breakers.Enabled() {
 		method := ""
+		var id any
 		if mreq != nil {
-			method = mreq.Method
+			method, id = mreq.Method, mreq.ID
 		}
-		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, &reqInfo{server: sn, method: method, client: client}))
+		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, &reqInfo{server: sn, method: method, client: client, id: id}))
 	}
 	entry.Allowed = true
 	r.URL.Path = "/"
@@ -443,23 +447,32 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			}
 		}
 	}
-	// Streaming responses (MCP Streamable HTTP / SSE) pass through untouched:
-	// reading the body here would buffer the stream and stall the client.
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	// With inspection on, a tools/list reply is only forwarded if the gateway
+	// can read it. We ask the backend for identity-encoded JSON, so SSE, any
+	// Content-Encoding or a status other than 200 means the backend ignored
+	// that; passing such a reply on would let it skip pinning and filtering.
+	// Fail closed instead.
+	if g.inspect && info != nil && info.method == mcp.MethodToolsList {
+		if reason := uninspectableReason(resp); reason != "" {
+			return g.blockToolsList(resp, info, reason)
+		}
+	}
+	// Other streaming responses (MCP Streamable HTTP / SSE) pass through
+	// untouched: reading the body here would buffer the stream and stall the
+	// client.
+	if isEventStream(resp.Header.Get("Content-Type")) {
 		return nil
 	}
-	if !g.inspect || info == nil || info.method != mcp.MethodToolsList || resp.StatusCode != http.StatusOK {
+	if !g.inspect || info == nil || info.method != mcp.MethodToolsList {
 		return nil
 	}
-	// We forced identity encoding upstream; if a server compressed anyway,
-	// leave the body alone rather than risk corrupting it.
-	if resp.Header.Get("Content-Encoding") != "" {
-		return nil
-	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxToolsListBytes+1))
 	resp.Body.Close()
 	if err != nil {
 		return err
+	}
+	if len(body) > maxToolsListBytes {
+		return g.blockToolsList(resp, info, "reply larger than the inspection limit")
 	}
 	newBody, changed := g.processToolsList(info.server, info.client, body)
 	if !changed {
@@ -469,6 +482,60 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	resp.Body = io.NopCloser(bytes.NewReader(newBody))
 	resp.ContentLength = int64(len(newBody))
 	resp.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
+	return nil
+}
+
+// maxToolsListBytes caps how much of a tools/list reply is buffered for
+// inspection; larger replies are blocked.
+const maxToolsListBytes = 16 << 20
+
+// isEventStream reports whether a Content-Type value is text/event-stream,
+// ignoring case and parameters.
+func isEventStream(ct string) bool {
+	mt, _, _ := strings.Cut(ct, ";")
+	return strings.EqualFold(strings.TrimSpace(mt), "text/event-stream")
+}
+
+// uninspectableReason returns why a tools/list reply cannot be read as plain
+// JSON, or "" when it can.
+func uninspectableReason(resp *http.Response) string {
+	switch {
+	case resp.StatusCode != http.StatusOK:
+		return fmt.Sprintf("backend answered tools/list with status %d", resp.StatusCode)
+	case isEventStream(resp.Header.Get("Content-Type")):
+		return "backend answered tools/list with an event stream"
+	case resp.Header.Get("Content-Encoding") != "" && !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "identity"):
+		return "backend answered tools/list with Content-Encoding " + resp.Header.Get("Content-Encoding")
+	}
+	return ""
+}
+
+// blockToolsList replaces an uninspectable tools/list reply with a JSON-RPC
+// error and records the reason in the audit trail.
+func (g *Gateway) blockToolsList(resp *http.Response, info *reqInfo, reason string) error {
+	resp.Body.Close()
+	g.audit.Log(audit.Entry{
+		Timestamp: time.Now().UTC(),
+		Server:    info.server,
+		Method:    mcp.MethodToolsList,
+		Allowed:   false,
+		Reason:    "tools/list blocked, reply cannot be inspected: " + reason,
+	})
+	body, err := json.Marshal(mcp.NewErrorResponse(info.id, -32000,
+		"tools/list reply could not be inspected and was blocked: "+reason))
+	if err != nil {
+		return err
+	}
+	resp.StatusCode = http.StatusBadGateway
+	resp.Status = "502 Bad Gateway"
+	resp.Header = http.Header{
+		"Content-Type":   []string{"application/json"},
+		"Content-Length": []string{strconv.Itoa(len(body))},
+	}
+	resp.ContentLength = int64(len(body))
+	resp.TransferEncoding = nil
+	resp.Uncompressed = false
+	resp.Body = io.NopCloser(bytes.NewReader(body))
 	return nil
 }
 

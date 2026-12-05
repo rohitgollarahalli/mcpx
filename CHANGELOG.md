@@ -8,6 +8,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- With inspection on (`tool_integrity` or `filter_tools_list`), a `tools/list`
+  reply the gateway could not read was passed to the client unchecked: a
+  backend that answered with SSE, a `Content-Encoding` or a status other than
+  200 skipped pinning and filtering. Such replies are now blocked: the client
+  gets a `502` with a JSON-RPC error and the audit log records the reason.
+  The gateway also sends `Accept-Encoding: identity` upstream (Go's transport
+  otherwise decompressed gzip with no size limit) and blocks `tools/list`
+  bodies over 16 MiB. Inspection off is unchanged. Fixes #41.
+
 - JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
   before are now rejected if a segment contains a line break, if `exp` is
   `0`, or if `aud` has the wrong type. Clients sending such tokens get 401.
