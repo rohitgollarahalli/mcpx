@@ -224,16 +224,27 @@ func TestWatch_IgnoresEmptyFileMidWrite(t *testing.T) {
 }
 
 func TestWatch_FailedVersionBackoff(t *testing.T) {
+	t.Run("explicit interval", func(t *testing.T) {
+		checkFailedVersionBackoff(t, 2*time.Second)
+	})
+	t.Run("default interval", func(t *testing.T) {
+		checkFailedVersionBackoff(t, 0)
+	})
+}
+
+func checkFailedVersionBackoff(t *testing.T, pollInterval time.Duration) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "mcpx.yaml")
 	writeFile(t, path, minimalYAML)
 
-	const interval = time.Second
+	const interval = 2 * time.Second
 	start := time.Unix(0, 0)
 	now := start
 	attempts, reports, reloads := 0, 0, 0
 	loadErr := errors.New("spec unavailable")
-	poll := configPoller(path, interval, func() time.Time { return now }, func(string) (*Config, error) {
+	poll := configPoller(path, pollInterval, func() time.Time { return now }, func(string) (*Config, error) {
 		attempts++
+		now = now.Add(5 * time.Millisecond)
 		return &Config{}, loadErr
 	}, func(*Config) error {
 		reloads++
@@ -252,10 +263,10 @@ func TestWatch_FailedVersionBackoff(t *testing.T) {
 
 	var elapsed time.Duration
 	check(elapsed, 1, 1)
-	delays := []int{1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300}
+	delays := []int{2, 4, 8, 16, 32, 64, 128, 256, 300, 300}
 	for i, seconds := range delays {
 		elapsed += time.Duration(seconds) * time.Second
-		if seconds > 1 {
+		if time.Duration(seconds)*time.Second > interval {
 			check(elapsed-interval, i+1, 1)
 		}
 		check(elapsed, i+2, 1)

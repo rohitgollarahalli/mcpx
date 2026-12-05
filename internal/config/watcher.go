@@ -11,6 +11,8 @@ import (
 // watcher logs it (via the caller's onError) and keeps watching.
 type ReloadFunc func(*Config) error
 
+const defaultWatchInterval = 2 * time.Second
+
 // Watch polls the config file for modifications and calls onReload
 // with a freshly validated Config each time the file changes on disk.
 //
@@ -20,9 +22,10 @@ type ReloadFunc func(*Config) error
 // Watch blocks until ctx is cancelled. Load errors are reported via
 // onError but do not stop the watcher — a broken config should not
 // take down a running gateway.
+// Retries back off up to 5 minutes; file edits retry on the next poll.
 func Watch(ctx context.Context, path string, interval time.Duration, onReload ReloadFunc, onError func(error)) {
 	if interval <= 0 {
-		interval = 2 * time.Second
+		interval = defaultWatchInterval
 	}
 
 	poll := configPoller(path, interval, time.Now, Load, onReload, onError)
@@ -40,6 +43,9 @@ func Watch(ctx context.Context, path string, interval time.Duration, onReload Re
 }
 
 func configPoller(path string, interval time.Duration, now func() time.Time, load func(string) (*Config, error), onReload ReloadFunc, onError func(error)) func() {
+	if interval <= 0 {
+		interval = defaultWatchInterval
+	}
 	lastMod, lastSize := statSnapshot(path)
 	var failedMod time.Time
 	var failedSize int64 = -1
@@ -62,7 +68,8 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		}
 
 		sameFailure := mod.Equal(failedMod) && size == failedSize
-		if sameFailure && now().Before(nextRetry) {
+		start := now()
+		if sameFailure && start.Before(nextRetry) {
 			return
 		}
 		cfg, err := load(path)
@@ -80,7 +87,7 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 					onError(err)
 				}
 			}
-			nextRetry = now().Add(delay)
+			nextRetry = start.Add(delay)
 			failedMod, failedSize = mod, size
 			return
 		}
