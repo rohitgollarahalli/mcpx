@@ -146,8 +146,8 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// can neither see nor override them.
 			// Director is deprecated since Go 1.26 in favour of Rewrite.
 			// Rewrite also changes how X-Forwarded-* headers are handled, so
-			// the switch gets its own change and review (see issue tracker).
-			orig := p.Director //nolint:staticcheck // SA1019: migration to Rewrite tracked separately
+			// the switch gets its own change and review (#30).
+			orig := p.Director //nolint:staticcheck // SA1019: migration to Rewrite tracked in #30
 			p.Director = func(req *http.Request) { //nolint:staticcheck // SA1019: see above
 				orig(req)
 				for k, v := range inject {
