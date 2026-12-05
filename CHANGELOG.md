@@ -11,11 +11,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - With inspection on (`tool_integrity` or `filter_tools_list`), a `tools/list`
   reply the gateway could not read was passed to the client unchecked: a
   backend that answered with SSE, a `Content-Encoding` or a status other than
-  200 skipped pinning and filtering. Such replies are now blocked: the client
-  gets a `502` with a JSON-RPC error and the audit log records the reason.
-  The gateway also sends `Accept-Encoding: identity` upstream (Go's transport
-  otherwise decompressed gzip with no size limit) and blocks `tools/list`
-  bodies over 16 MiB. Inspection off is unchanged. Fixes #41.
+  200 skipped pinning and filtering. Now:
+  - An SSE reply is read (up to 16 MiB) and the one JSON-RPC response with the
+    request's id is inspected and returned as `application/json`; zero or
+    several matches, or a malformed stream, are blocked.
+  - Any `Content-Encoding` other than `identity`, an oversized body, a 2xx
+    other than 200, and a body that is not exactly one JSON-RPC response
+    object (batch, trailing data, no result, bad `tools` array, duplicate or
+    case-variant keys such as `result` and `RESULT`) are blocked. The same
+    applies to stdio backends. A reply carrying a JSON-RPC `error` still
+    passes.
+  - A blocked reply gets a JSON-RPC error that echoes the request id exactly.
+    2xx replies become `502`; non-2xx replies keep the backend's status and
+    headers (401 challenges, 404 session expiry, 429 back-off still work).
+    One audit entry records the block, with the real status code.
+  - What the client receives is always re-encoded from the parsed, filtered
+    result, never the backend's original bytes.
+  - The gateway sends `Accept-Encoding: identity` upstream (Go's transport
+    otherwise decompressed gzip with no size limit).
+  - Requests: with inspection on, JSON-RPC batch arrays (removed from MCP in
+    the 2025-06-18 revision) and bodies with a top-level `jsonrpc`, `id`,
+    `method` or `params` key that is duplicated or differs only in case
+    (`Method`) are rejected with `400`.
+  - The audit log now includes `status_code`.
+
+  Inspection off is unchanged. Fixes #41.
 
 - JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
   before are now rejected if a segment contains a line break, if `exp` is

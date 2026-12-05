@@ -68,7 +68,12 @@ type reqInfo struct {
 	server string
 	method string
 	client string
-	id     any // JSON-RPC id of the request, echoed in gateway-made errors
+	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
+
+	// Set by modifyResponse when it blocks a tools/list reply, so handleMCP
+	// writes the one audit entry for the request.
+	blockReason string
+	blockStatus int
 }
 
 // New builds a gateway. The policy engine and audit logger enforce/record
@@ -250,9 +255,20 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	mreq, _ := mcp.ParseRequest(body)
 	client := auth.ClientFrom(r.Context())
 	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: r.RemoteAddr}
+	if g.inspect {
+		if reason := ambiguousRequest(body); reason != "" {
+			entry.Allowed = false
+			entry.Reason = reason
+			entry.StatusCode = http.StatusBadRequest
+			entry.DurationMs = time.Since(start).Milliseconds()
+			g.audit.Log(entry)
+			httperr.WriteRPC(w, http.StatusBadRequest, nil, -32600, reason)
+			return
+		}
+	}
+	mreq, _ := mcp.ParseRequest(body)
 	var toolCall *mcp.ToolCallParams
 	if mreq != nil {
 		entry.Method = mreq.Method
@@ -320,15 +336,15 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		g.serveStdio(w, r, b, mreq, body, entry, start, cop)
 		return
 	}
+	var info *reqInfo
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
 	if g.inspect || g.breakers.Enabled() {
-		method := ""
-		var id any
+		info = &reqInfo{server: sn, client: client}
 		if mreq != nil {
-			method, id = mreq.Method, mreq.ID
+			info.method, info.id = mreq.Method, mcp.RawID(body)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, &reqInfo{server: sn, method: method, client: client, id: id}))
+		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
 	}
 	entry.Allowed = true
 	r.URL.Path = "/"
@@ -364,7 +380,31 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	proxySpan.End()
 	entry.DurationMs = time.Since(start).Milliseconds()
 	entry.StatusCode = http.StatusOK
+	if info != nil && info.blockReason != "" {
+		entry.Allowed = false
+		entry.Reason = info.blockReason
+		entry.StatusCode = info.blockStatus
+	}
 	g.audit.Log(entry)
+}
+
+// ambiguousRequest returns why a request body is refused while inspection is
+// on, or "". Policy and inspection read the body with Go's JSON decoder, so a
+// body another parser reads differently could carry a call the policy never
+// saw:
+//   - A JSON-RPC batch (array). MCP removed batching in the 2025-06-18
+//     revision, so no legitimate client sends one.
+//   - A top-level jsonrpc, id, method or params key that matches only
+//     case-insensitively ("Method" for "method"), or appears twice.
+func ambiguousRequest(body []byte) string {
+	t := bytes.TrimSpace(body)
+	if len(t) > 0 && t[0] == '[' {
+		return "JSON-RPC batch requests are not supported"
+	}
+	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
+		return "request has duplicate or case-variant JSON-RPC keys"
+	}
+	return ""
 }
 
 // serveStdio bridges one HTTP request onto a stdio backend. Auth, rate
@@ -414,9 +454,20 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		g.setBreakerMetric(b.Name, br)
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		if newBody, changed := g.processToolsList(b.Name, entry.Client, respBody); changed {
-			respBody = newBody
+		newBody, err := g.processToolsList(b.Name, entry.Client, respBody)
+		if err != nil {
+			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
+			entry.Allowed = false
+			entry.Reason = reason
+			finish(http.StatusBadGateway)
+			resp := mcp.NewRawErrorResponse(mcp.RawID(body), -32000,
+				"tools/list reply could not be inspected and was blocked: "+err.Error())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			json.NewEncoder(w).Encode(resp)
+			return
 		}
+		respBody = newBody
 	}
 	if cop != nil {
 		w.Header().Set(CacheHeader, "miss")
@@ -447,161 +498,10 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			}
 		}
 	}
-	// With inspection on, a tools/list reply is only forwarded if the gateway
-	// can read it. We ask the backend for identity-encoded JSON, so SSE, any
-	// Content-Encoding or a status other than 200 means the backend ignored
-	// that; passing such a reply on would let it skip pinning and filtering.
-	// Fail closed instead.
 	if g.inspect && info != nil && info.method == mcp.MethodToolsList {
-		if reason := uninspectableReason(resp); reason != "" {
-			return g.blockToolsList(resp, info, reason)
-		}
+		return g.inspectToolsListResponse(resp, info)
 	}
-	// Other streaming responses (MCP Streamable HTTP / SSE) pass through
-	// untouched: reading the body here would buffer the stream and stall the
-	// client.
-	if isEventStream(resp.Header.Get("Content-Type")) {
-		return nil
-	}
-	if !g.inspect || info == nil || info.method != mcp.MethodToolsList {
-		return nil
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxToolsListBytes+1))
-	resp.Body.Close()
-	if err != nil {
-		return err
-	}
-	if len(body) > maxToolsListBytes {
-		return g.blockToolsList(resp, info, "reply larger than the inspection limit")
-	}
-	newBody, changed := g.processToolsList(info.server, info.client, body)
-	if !changed {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return nil
-	}
-	resp.Body = io.NopCloser(bytes.NewReader(newBody))
-	resp.ContentLength = int64(len(newBody))
-	resp.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
 	return nil
-}
-
-// maxToolsListBytes caps how much of a tools/list reply is buffered for
-// inspection; larger replies are blocked.
-const maxToolsListBytes = 16 << 20
-
-// isEventStream reports whether a Content-Type value is text/event-stream,
-// ignoring case and parameters.
-func isEventStream(ct string) bool {
-	mt, _, _ := strings.Cut(ct, ";")
-	return strings.EqualFold(strings.TrimSpace(mt), "text/event-stream")
-}
-
-// uninspectableReason returns why a tools/list reply cannot be read as plain
-// JSON, or "" when it can.
-func uninspectableReason(resp *http.Response) string {
-	switch {
-	case resp.StatusCode != http.StatusOK:
-		return fmt.Sprintf("backend answered tools/list with status %d", resp.StatusCode)
-	case isEventStream(resp.Header.Get("Content-Type")):
-		return "backend answered tools/list with an event stream"
-	case resp.Header.Get("Content-Encoding") != "" && !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "identity"):
-		return "backend answered tools/list with Content-Encoding " + resp.Header.Get("Content-Encoding")
-	}
-	return ""
-}
-
-// blockToolsList replaces an uninspectable tools/list reply with a JSON-RPC
-// error and records the reason in the audit trail.
-func (g *Gateway) blockToolsList(resp *http.Response, info *reqInfo, reason string) error {
-	resp.Body.Close()
-	g.audit.Log(audit.Entry{
-		Timestamp: time.Now().UTC(),
-		Server:    info.server,
-		Method:    mcp.MethodToolsList,
-		Allowed:   false,
-		Reason:    "tools/list blocked, reply cannot be inspected: " + reason,
-	})
-	body, err := json.Marshal(mcp.NewErrorResponse(info.id, -32000,
-		"tools/list reply could not be inspected and was blocked: "+reason))
-	if err != nil {
-		return err
-	}
-	resp.StatusCode = http.StatusBadGateway
-	resp.Status = "502 Bad Gateway"
-	resp.Header = http.Header{
-		"Content-Type":   []string{"application/json"},
-		"Content-Length": []string{strconv.Itoa(len(body))},
-	}
-	resp.ContentLength = int64(len(body))
-	resp.TransferEncoding = nil
-	resp.Uncompressed = false
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	return nil
-}
-
-// processToolsList returns a (possibly rewritten) tools/list response body and
-// whether it changed. It drops tools whose schema mutated (enforce mode) and
-// tools the policy forbids (when filtering is enabled), logging integrity
-// violations to the audit trail.
-func (g *Gateway) processToolsList(server, client string, body []byte) ([]byte, bool) {
-	var rpc mcp.Response
-	if err := json.Unmarshal(body, &rpc); err != nil || rpc.Error != nil || len(rpc.Result) == 0 {
-		return body, false
-	}
-	tl, err := mcp.ParseToolsListResult(rpc.Result)
-	if err != nil {
-		return body, false
-	}
-
-	// Schema-integrity pinning: detect mutated tools.
-	drop := make(map[string]bool)
-	if g.tools != nil && g.tools.Enabled() {
-		enforce := g.tools.Mode() == integrity.ModeEnforce
-		for _, v := range g.tools.Check(server, tl.Tools) {
-			reason := "tool schema changed since pinned baseline (possible rug-pull/mutation)"
-			g.audit.Log(audit.Entry{
-				Timestamp: time.Now().UTC(),
-				Server:    server,
-				Method:    mcp.MethodToolsList,
-				Tool:      v.Tool,
-				Allowed:   !enforce,
-				Reason:    reason,
-			})
-			if enforce {
-				drop[v.Tool] = true
-			}
-		}
-	}
-
-	changed := false
-	kept := make([]json.RawMessage, 0, len(tl.Tools))
-	for _, raw := range tl.Tools {
-		name := mcp.ToolName(raw)
-		if drop[name] {
-			changed = true
-			continue
-		}
-		if g.filter && !g.policy.ToolAllowed(server, client, name) {
-			changed = true
-			continue
-		}
-		kept = append(kept, raw)
-	}
-	if !changed {
-		return body, false
-	}
-
-	tl.Tools = kept
-	newResult, err := json.Marshal(tl)
-	if err != nil {
-		return body, false
-	}
-	rpc.Result = newResult
-	newBody, err := json.Marshal(rpc)
-	if err != nil {
-		return body, false
-	}
-	return newBody, true
 }
 
 // dropClientHopHeaders removes the headers a client named in its Connection
