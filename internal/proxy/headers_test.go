@@ -71,11 +71,13 @@ func TestConnectionHeaderCannotStripInjectedHeaders(t *testing.T) {
 		"Authorization, X-Tenant, Accept",
 		"keep-alive, authorization",
 		"ACCEPT",
+		"upgrade, Authorization",
 	} {
 		got = nil
 		req := httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		req.Header.Set("Connection", conn)
+		req.Header.Set("Upgrade", "websocket")
 		req.Header.Set("X-Other", "kept")
 		rec := httptest.NewRecorder()
 		gw.ServeHTTP(rec, req)
@@ -93,6 +95,9 @@ func TestConnectionHeaderCannotStripInjectedHeaders(t *testing.T) {
 		}
 		if v := got.Get("X-Other"); v != "kept" {
 			t.Errorf("Connection: %s: unrelated client header dropped: X-Other = %q", conn, v)
+		}
+		if v := got.Get("Upgrade"); v != "" {
+			t.Errorf("Connection: %s: upstream got Upgrade = %q, want upgrades refused", conn, v)
 		}
 	}
 }

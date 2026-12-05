@@ -13,9 +13,9 @@ func TestDropClientHopHeaders(t *testing.T) {
 		gone     []string
 		kept     []string
 	}{
-		{"no connection header", nil, "", nil, []string{"Authorization", "Upgrade"}},
-		{"named headers removed", []string{"Authorization, X-Secret"}, "", []string{"Authorization", "X-Secret"}, []string{"Upgrade", "X-Other"}},
-		{"options kept", []string{"keep-alive, Upgrade, X-Secret"}, "keep-alive, Upgrade", []string{"X-Secret"}, []string{"Upgrade", "Authorization"}},
+		{"no connection header", nil, "", []string{"Upgrade"}, []string{"Authorization", "X-Secret"}},
+		{"named headers removed", []string{"Authorization, X-Secret"}, "", []string{"Authorization", "X-Secret"}, []string{"X-Other"}},
+		{"options kept, upgrade refused", []string{"keep-alive, Upgrade, X-Secret"}, "keep-alive", []string{"X-Secret", "Upgrade"}, []string{"Authorization"}},
 		{"several header lines, odd spacing and case", []string{" authorization ,", "CLOSE"}, "CLOSE", []string{"Authorization"}, []string{"X-Secret"}},
 		{"empty tokens only", []string{" , ,"}, "", nil, []string{"Authorization"}},
 	}

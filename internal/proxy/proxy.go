@@ -539,12 +539,17 @@ func (g *Gateway) processToolsList(server, client string, body []byte) ([]byte, 
 
 // dropClientHopHeaders removes the headers a client named in its Connection
 // header (RFC 9110 section 7.6.1) and keeps only the connection options
-// close, keep-alive and upgrade there. ReverseProxy does the same removal,
-// but after the director has run, so a client could otherwise name a header
-// the gateway sets (injected credentials, the tools/list Accept pin, trace
+// close and keep-alive there. ReverseProxy does the same removal, but after
+// the director has run, so a client could otherwise name a header the
+// gateway sets (injected credentials, the tools/list Accept pin, trace
 // context) and have it deleted before the request reaches the backend.
-// Upgrade is kept so protocol upgrades work as before.
+//
+// Protocol upgrades are refused: the Upgrade header and the upgrade option
+// are dropped. After a 101 response ReverseProxy splices the two connections
+// together, and nothing after that would pass policy checks, tool integrity
+// pinning or tools/list filtering. mcpx does not proxy WebSocket.
 func dropClientHopHeaders(h http.Header) {
+	h.Del("Upgrade")
 	vals := h.Values("Connection")
 	if len(vals) == 0 {
 		return
@@ -557,8 +562,10 @@ func dropClientHopHeaders(h http.Header) {
 				continue
 			}
 			switch strings.ToLower(tok) {
-			case "close", "keep-alive", "upgrade":
+			case "close", "keep-alive":
 				keep = append(keep, tok)
+			case "upgrade":
+				// dropped: see above
 			default:
 				h.Del(tok)
 			}
