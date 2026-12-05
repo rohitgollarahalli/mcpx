@@ -102,7 +102,9 @@ Check the [ROADMAP.md](ROADMAP.md) for planned work. High-impact areas:
 
 ## Code of Conduct
 
-Be respectful, be constructive, be kind. We're all here to build something useful.
+Be respectful, be constructive, be kind. We're all here to build something useful. This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
+
+Security issues: please use [private reporting](https://github.com/rohitgollarahalli/mcpx/security/advisories/new), not a public issue (see [SECURITY.md](SECURITY.md)).
 
 ## License
 
