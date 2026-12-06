@@ -521,8 +521,9 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 
 // stderrExitGrace bounds how long the stderr reader may keep reading after
 // the child has exited. What the child wrote is already buffered in the pipe
-// and is read in microseconds; only a grandchild that inherited stderr keeps
-// the pipe open past this point.
+// and is normally read in microseconds; only a grandchild that inherited stderr
+// keeps the pipe open past this point. A reader stuck in a slow OnStderr for
+// longer than this can lose the unread rest.
 const stderrExitGrace = 100 * time.Millisecond
 
 // stderrLineCap is the most of one stderr line that is kept; the rest of an
@@ -530,21 +531,29 @@ const stderrExitGrace = 100 * time.Millisecond
 const stderrLineCap = 4096
 
 // finishStderr gives the stderr reader a short grace after the child exited,
-// then closes the read end so the reader goroutine always ends.
+// then closes the read end. It never blocks for long: where read deadlines are
+// unsupported (pipes on Windows) Close may not interrupt a blocked read, and the
+// reader then ends by itself when the last holder of the pipe exits.
 func finishStderr(r *os.File, drained <-chan struct{}) {
-	t := time.NewTimer(stderrExitGrace)
-	defer t.Stop()
+	wait := stderrExitGrace
 	if err := r.SetReadDeadline(time.Now().Add(stderrExitGrace)); err == nil {
 		// The pending read fails at the deadline, so drained closes by itself;
-		// the timer below is only a backstop.
-		t = time.NewTimer(stderrExitGrace + time.Second)
+		// the timer is only a backstop.
+		wait += time.Second
 	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
 	select {
 	case <-drained:
 	case <-t.C:
 	}
 	_ = r.Close()
-	<-drained
+	t2 := time.NewTimer(stderrExitGrace)
+	defer t2.Stop()
+	select {
+	case <-drained:
+	case <-t2.C:
+	}
 }
 
 // drainStderr reads the child's stderr line by line until EOF or error. Each

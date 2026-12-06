@@ -63,7 +63,7 @@ func TestStderrUnterminatedLastLine(t *testing.T) {
 
 // A grandchild that inherits stderr must not make a failed start slow (#153).
 func TestStderrHeldOpenByGrandchildIsFast(t *testing.T) {
-	msg, took := failingFetch(t, `echo "boom before exit" >&2; (sleep 20 >/dev/null </dev/null) & exit 1`, nil)
+	msg, took := failingFetch(t, `echo "boom before exit" >&2; (sleep 3 >/dev/null </dev/null) & exit 1`, nil)
 	if !strings.Contains(msg, "boom before exit") {
 		t.Fatalf("tail missing: %q", msg)
 	}
@@ -75,7 +75,7 @@ func TestStderrHeldOpenByGrandchildIsFast(t *testing.T) {
 
 func TestStderrNormalFailureUnchanged(t *testing.T) {
 	msg, took := failingFetch(t, `echo one >&2; echo two >&2; exit 1`, nil)
-	if !strings.Contains(msg, "(server said: one | two)") && !strings.Contains(msg, "one") {
+	if !strings.Contains(msg, "(server said: one | two)") {
 		t.Fatalf("got %q", msg)
 	}
 	if took > 500*time.Millisecond {
