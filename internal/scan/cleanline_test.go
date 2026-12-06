@@ -25,7 +25,8 @@ func TestCleanLine(t *testing.T) {
 		{"nF escape", "a\x1b(Bb", "ab"},
 		{"c1 csi", "a\u009b31mb", "ab"},
 		{"c1 osc", "a\u009d0;pwned\u009cb", "ab"},
-		{"c1 other", "a\u0085b", "ab"},
+		{"c1 other", "a\u0086b", "ab"},
+		{"nel and vt ff to space", "a\u0085b\vc\fd", "a b c d"},
 		{"tab to space", "evil\ttext", "evil text"},
 		{"line separators to space", "a\u2028b\u2029c", "a b c"},
 		{"cr to space", "a\rb", "a b"},
@@ -53,6 +54,7 @@ func TestChildLine(t *testing.T) {
 		{"isolate", "a\u2066b", `[srv] a\u{2066}b`},
 		{"zero width", "a\u200bb", `[srv] a\u{200B}b`},
 		{"ansi and tab", "\x1b[31mRED\x1b[0m\tx", "[srv] RED x"},
+		{"name sanitized", "x", "[srv] x"},
 		{"empty after clean", "\x1b[0m", ""},
 	}
 	for _, tt := range tests {
@@ -80,5 +82,11 @@ func TestVerboseStderrIsSanitized(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `fake\u{202E}evil z`) || strings.ContainsAny(err.Error(), "\x1b\x07") {
 		t.Fatalf("tail not sanitized: %q", err)
+	}
+}
+
+func TestChildLineSanitizesName(t *testing.T) {
+	if got, want := childLine("\x1b[2Jfake\u202e", "x"), `[fake\u{202E}] x`; got != want {
+		t.Fatalf("childLine = %q, want %q", got, want)
 	}
 }
