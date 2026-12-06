@@ -176,7 +176,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   server stderr: escape sequences are removed and bidi or zero-width characters
   show as `\u{XXXX}`. A hostile config can no longer retitle or recolor the terminal.
   JSON and SARIF keep the raw names, and SARIF fingerprints are unchanged. (#156)
-
 - `mcpx scan`: a server that prints a banner or log line on stdout and then
   stays silent failed with only `no reply ... within 3s`, because the scan
   hides the `stdio backend sent invalid JSON` warning. The error now ends with
