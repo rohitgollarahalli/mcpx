@@ -16,22 +16,28 @@ update a gateway.
 
 ### Upgrading from 0.3.x
 
-Each change below can make a config or a client that worked on 0.3.x stop
-working. The fix is one line.
+These are the changes most likely to break a setup that worked on 0.3.x.
+The fix is one line each. Other behaviour changes are listed under Changed,
+Fixed and Security below; read those too if you parse audit logs, rely on
+metric labels, or use the policy engine without inspection.
 
 - **Loopback gateway reached under another name.** With `listen` on a loopback
   address and no `allowed_hosts`, a request whose `Host` is not `localhost`,
-  `127.0.0.1` or `[::1]` now gets `403` (`host_not_allowed`). This hits a
+  `127.0.0.1`, `[::1]` or the gateway's own listen IP now gets `403` (`host_not_allowed`). This hits a
   reverse proxy that forwards the public `Host`, and names such as
   `host.docker.internal`. Fix: list those names in `allowed_hosts`, or set
   `allowed_hosts: ["*"]` to keep the old behaviour.
-- **Explicit `cors.allowed_origins` list.** A request with an `Origin` that is
-  not on the list now gets `403` (`origin_not_allowed`) on every method, and
+- **`cors.enabled: true` with an `allowed_origins` list.** A request with an
+  `Origin` that is not on the list (or any `Origin`, when the list is empty)
+  now gets `403` (`origin_not_allowed`) on every method, and
   the check also covers `/health`, `/servers` and `/metrics`. Fix: add the
-  origin to the list. Requests with no `Origin` and configs that allow `*` are
-  unchanged.
+  origin to the list (`null` passes only if listed). Requests with no
+  `Origin` and configs that allow `*` are unchanged.
 - **Strict config keys.** An unknown or misspelled key anywhere in `mcpx.yaml`
   now fails the load. Fix: remove or correct the key named in the error.
+- **Audit `client_ip` is a bare IP.** It no longer includes the port
+  (`203.0.113.7`, not `203.0.113.7:51234`). Update log parsers; there is no
+  setting to get the old form back.
 - **4 MiB request body cap.** A larger client request body now gets `413`.
   Fix: raise `limits.max_request_bytes`.
 
