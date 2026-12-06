@@ -13,15 +13,12 @@ linters:
   settings:
     gosec:
       # G104 (unchecked errors) duplicates errcheck, which has the reviewed
-      # exclude list below. G304 (file path from a variable) and G204
-      # (subprocess from a variable) are how a gateway configured by its
-      # operator works: the config file names the files and the stdio
-      # command. Anything that takes these from a *client* must still be
-      # reviewed by hand.
+      # exclude list below. G204 and G304 (subprocess or file path from a
+      # variable) are suppressed one line at a time with //nolint:gosec on
+      # the few places that take them from operator config, so a new
+      # occurrence gets reviewed.
       excludes:
         - G104
-        - G204
-        - G304
     errcheck:
       # Error returns that are deliberately ignored throughout the gateway:
       # failures writing an HTTP response can't be reported to the client
@@ -60,6 +57,7 @@ linters:
       # is next touched, if the rule can be satisfied without noise.
       - path: internal/proxy/cache\.go
         text: "G705"
-      # G302: audit log created 0644. Real finding, tracked in #53.
+      # G302: audit log created 0644. Real finding, tracked in #53. Remove
+      # this exclusion when #53 is fixed.
       - path: internal/audit/audit\.go
         text: "G302"

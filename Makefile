@@ -30,4 +30,6 @@ fuzz:
 	go test ./internal/mcp -run '^$$' -fuzz '^FuzzParseRequest$$' -fuzztime $(FUZZTIME)
 	go test ./internal/mcp -run '^$$' -fuzz '^FuzzParseToolsListResult$$' -fuzztime $(FUZZTIME)
 
+	go test ./internal/config -run '^$$' -fuzz '^FuzzLoad$$' -fuzztime $(FUZZTIME)
+
 check: build vet test lint vuln

@@ -28,7 +28,7 @@ go test -race ./...          # the race detector is required, not optional
 golangci-lint run            # v2.15; includes gosec, see .golangci.yml
 make vuln                    # govulncheck
 make secrets                 # gitleaks over the git history
-make fuzz                    # short fuzz run of the input parsers
+make fuzz                    # short fuzz run of the JSON-RPC and config parsers
 ```
 
 ## Project Structure
@@ -81,7 +81,7 @@ Use the [feature request form](https://github.com/rohitgollarahalli/mcpx/issues/
 ### What happens after you open a PR
 
 - **CI waits for approval.** For pull requests from forks, the maintainer has to approve each CI run before it starts, as a safety measure. A check that says "waiting for approval" is normal.
-- CI runs the build, race tests, vet and golangci-lint with gosec (`build`), the tests on the oldest supported Go (`test-min-go`), `govulncheck`, a short fuzz run, gitleaks, and Dependency Review. GitHub runs CodeQL separately. `build` and `test-min-go` must pass to merge, and the rest are expected to be green. If `govulncheck` fails because of a new advisory that your change did not cause, say so in the PR.
+- CI runs the build, race tests, vet and golangci-lint with gosec (`build`), the tests on the oldest supported Go (`test-min-go`), `govulncheck`, a short fuzz run, gitleaks, and Dependency Review. GitHub runs CodeQL separately. CI must be green before merge: `build` and `test-min-go` at minimum, and the rest are expected to pass too. If `govulncheck` fails because of a new advisory that your change did not cause, say so in the PR.
 - The maintainer reviews the PR. Reply to comments and push fixes to the same branch. Review threads need to be resolved before merging.
 - PRs are squash-merged, so your PR title becomes the commit message on `main`. Use the [Conventional Commits](https://www.conventionalcommits.org/) style in the title.
 
@@ -102,7 +102,7 @@ mcpx sits between AI clients and tool servers and enforces security policy, so a
 
 **General**
 
-- Follow standard Go conventions (`gofmt`, `go vet`). Every exported identifier has a doc comment, and every new package has a package comment.
+- Follow standard Go conventions (`gofmt`, `go vet`). Every new exported identifier gets a doc comment, and every new package has a package comment.
 - Handle every error. Wrap with `fmt.Errorf("doing x: %w", err)` so the cause survives. Never discard an error from something that decides access (parsing a token, evaluating policy, reading a pinned hash). Ignoring a `Write` to an HTTP response is the accepted exception, see `.golangci.yml`.
 - No `panic` in request paths. Input from clients and backends is untrusted and must not crash the gateway.
 - Keep goroutines owned: something starts them, something stops them, and tests run clean under `-race`.
@@ -117,14 +117,14 @@ This covers auth, policy, tool integrity pinning, `tools/list` filtering, rate l
 - Compare secrets with `crypto/subtle`, and never log tokens, API keys or request bodies that may contain them.
 - Do not add a config option that turns a protection off without it being named clearly (for example `insecure_skip_verify`), documented as unsafe, and rejected in combinations that make no sense.
 - Operator-supplied values (config paths, the stdio command) are trusted. Values from a client request or a backend response never are: do not use them to build file paths, commands, URLs or headers without validating them.
-- File and directory modes for anything that can hold sensitive data are `0600` / `0700` unless there is a stated reason.
-- If gosec or another linter flags a line, fix it. A `//nolint:gosec` needs a comment saying why it is safe.
+- Files and directories that hold sensitive data (audit logs, secrets, caches) are created `0600` / `0700` unless there is a stated reason. The audit log does not do this yet, see #53.
+- If gosec or another linter flags a line, fix it. A `//nolint` is the exception and always carries a reason, as the existing ones do (`staticcheck`, with the tracking issue; `gosec`, for operator-supplied paths and commands).
 
 **Tests**
 
 - Every behavior change has a test. A bug fix starts with a test that fails without the fix.
 - Security-relevant code needs tests for the bad cases (malformed input, bypass attempts, the fail-closed path), not only the happy path.
-- Code that parses untrusted input should have a fuzz target next to its tests (see `internal/mcp/fuzz_test.go`).
+- New code that parses untrusted input should come with a fuzz target. Today the JSON-RPC message parsers (`internal/mcp/fuzz_test.go`) and config loading (`internal/config/fuzz_test.go`) are fuzzed; more targets are welcome.
 - Tests do not touch the network or depend on timing that varies by machine.
 
 **Dependencies**

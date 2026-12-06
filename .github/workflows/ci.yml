@@ -12,7 +12,7 @@ permissions:
 # A newer push to the same branch or PR makes the older run pointless.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # "build" is a required status check on main: keep this job name.
@@ -83,6 +83,8 @@ jobs:
         run: go test ./internal/mcp -run '^$' -fuzz '^FuzzParseRequest$' -fuzztime 30s
       - name: Fuzz FuzzParseToolsListResult
         run: go test ./internal/mcp -run '^$' -fuzz '^FuzzParseToolsListResult$' -fuzztime 30s
+      - name: Fuzz FuzzLoad
+        run: go test ./internal/config -run '^$' -fuzz '^FuzzLoad$' -fuzztime 30s
 
   # Scans the full git history for committed secrets. gitleaks is pinned.
   secrets:

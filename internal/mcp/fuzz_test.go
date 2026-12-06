@@ -19,10 +19,23 @@ func FuzzParseRequest(f *testing.F) {
 	f.Add([]byte(``))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		req, err := ParseRequest(data)
-		if err == nil && req != nil && req.Method == "" {
-			t.Fatalf("ParseRequest returned a request with no method for %q", data)
+		if err != nil && req != nil {
+			t.Fatalf("ParseRequest returned both a request and an error for %q", data)
 		}
 		if req != nil {
+			if req.Method == "" {
+				t.Fatalf("ParseRequest returned a request with no method for %q", data)
+			}
+			// A parsed request must survive a marshal and parse round trip
+			// with the same method.
+			out, merr := json.Marshal(req)
+			if merr != nil {
+				return // e.g. a value json cannot re-encode; not a parser bug
+			}
+			again, perr := ParseRequest(out)
+			if perr != nil || again == nil || again.Method != req.Method {
+				t.Fatalf("round trip changed the request: %q -> %q (%v)", data, out, perr)
+			}
 			// Must not panic whatever the params look like.
 			_, _ = ParseToolCall(req)
 		}

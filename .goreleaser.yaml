@@ -42,7 +42,7 @@ sboms:
 
 # Keyless cosign signature over checksums.txt. A snapshot build skips this.
 # Verify with `cosign verify-blob --bundle checksums.txt.sigstore.json
-# --certificate-identity-regexp 'https://github.com/rohitgollarahalli/mcpx/'
+# --certificate-identity-regexp '^https://github.com/rohitgollarahalli/mcpx/'
 # --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt`.
 signs:
   - cmd: cosign
