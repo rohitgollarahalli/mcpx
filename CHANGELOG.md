@@ -24,7 +24,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `null` or an empty string. Such a body was read as "not an MCP request" and
   skipped policy; it is now refused with 400 `invalid_message`, as it already
   was with inspection on (#70). Bodies with no `method` key at all (`{}`,
-  `null`, empty) are still passed through.
+  `null`, empty) are still passed through. A client response body that also
+  carries `"method": null` or `""` is refused the same way; responses are
+  otherwise not judged. With a policy, a method string with leading or
+  trailing whitespace or a control character (U+0000 to U+001F, U+007F), such
+  as `"tools/call "`, is refused the same way in both modes, since a backend
+  that trims it could run a method policy never saw.
 
 ## [0.3.0] - 2026-12-05
 

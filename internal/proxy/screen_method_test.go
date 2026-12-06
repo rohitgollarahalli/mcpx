@@ -7,7 +7,6 @@ func TestMethodKeyIsString(t *testing.T) {
 		body string
 		want bool
 	}{
-		{`{"method":"ping"}`, true},
 		{`{}`, true},
 		{`null`, true},
 		{`{"method":null}`, false},
@@ -18,6 +17,16 @@ func TestMethodKeyIsString(t *testing.T) {
 		{`{"method":{}}`, false},
 		{`{"method" : null }`, false},
 		{`{"method":"ping"}`, true},
+		{`{"method":"\u0070ing"}`, true},
+		{`{"method":"\u0000"}`, false},
+		{`{"method":"tools/call "}`, false},
+		{`{"method":"\ttools/call"}`, false},
+		{`{"method":"tools/\u007fcall"}`, false},
+		{`{"method":"\u00a0ping"}`, false},
+		{`{"method":"   "}`, false},
+		{`{"\u006dethod":null}`, false},
+		{`"x"`, true},
+		{`5`, true},
 	}
 	for _, tc := range tests {
 		if got := methodKeyIsString([]byte(tc.body)); got != tc.want {

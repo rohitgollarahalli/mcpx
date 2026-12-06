@@ -170,7 +170,9 @@ policy to judge. These are vectors in `failclosed.yaml`.
 
 A body whose `method` key is present but is not a non-empty string (`null`,
 a number, a boolean, an array, an object, `""`) is refused as
-`invalid_message` in both modes (#70). Duplicate `method` keys are refused as
+`invalid_message` in both modes (#70), and so is a string method with
+leading or trailing whitespace or any control character (U+0000 to U+001F,
+U+007F), such as `"tools/call "`. Duplicate `method` keys are refused as
 `ambiguous_keys` first, so a non-string value cannot hide in either position.
 
 Without inspection the gateway also reads `id` and a few other fields more
