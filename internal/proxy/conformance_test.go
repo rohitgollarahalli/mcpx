@@ -3,6 +3,7 @@ package proxy
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -122,6 +123,13 @@ func loadVectors(t *testing.T) map[string][]vectorCase {
 		if err := dec.Decode(&f); err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
+		var extra yaml.Node
+		if err := dec.Decode(&extra); err != io.EOF {
+			t.Fatalf("%s: must hold exactly one YAML document (cases after a --- line would be skipped)", p)
+		}
+		if len(f.Cases) == 0 {
+			t.Fatalf("%s: has no cases", p)
+		}
 		all[strings.TrimSuffix(filepath.Base(p), ".yaml")] = f.Cases
 	}
 	return all
@@ -209,7 +217,8 @@ func runVector(t *testing.T, c vectorCase, body []byte) {
 	}
 }
 
-// Every vector area must have cases, and the code strings must not drift.
+// The code strings must not drift, and every code (but one) must be
+// exercised by at least one vector.
 func TestConformanceCodesAreStable(t *testing.T) {
 	for code, want := range knownCodes {
 		if string(code) != want {

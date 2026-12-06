@@ -581,14 +581,18 @@ func ambiguousRequest(body []byte) (string, policy.Code, int) {
 
 // policyAmbiguousRequest is the part of ambiguousRequest that decides what
 // policy sees, applied when a policy is configured and inspection is off. It
-// returns why the body is refused, with its reason code and the JSON-RPC error code, or "". A body
-// is refused when it is a batch, is not valid UTF-8, or Go's decoder cannot
-// read it as one JSON-RPC message (a byte order mark, trailing data, invalid
-// JSON, jsonrpc or method of the wrong type, an id that is not a float64),
-// since policy would skip it as "not MCP" while a lenient backend may still
-// run it; or when its top-level jsonrpc, id, method or params keys are
-// duplicated or differ only in case. Duplicate keys elsewhere are not checked
-// here; tools/call params are checked at any depth by ambiguousToolCallParams.
+// returns why the body is refused, with its reason code and the JSON-RPC
+// error code, or "".
+//
+// A body is refused when it is a batch, is not valid UTF-8, or Go's decoder
+// cannot read it as one JSON-RPC message (a byte order mark, trailing data,
+// invalid JSON, jsonrpc or method of the wrong type, an id that is not a
+// float64), since policy would skip it as "not MCP" while a lenient backend
+// may still run it. It is also refused when its top-level jsonrpc, id, method
+// or params keys are duplicated or differ only in case. Duplicate keys
+// elsewhere are not checked here; tools/call params are checked at any depth
+// by ambiguousToolCallParams.
+//
 // It is deliberately narrower than ambiguousRequest: null ids and client
 // responses are not judged, so existing clients are not affected.
 func policyAmbiguousRequest(body []byte) (string, policy.Code, int) {

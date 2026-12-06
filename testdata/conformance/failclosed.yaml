@@ -202,6 +202,62 @@ cases:
     inspection: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e999,\"method\":\"ping\"}"}
     expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-65-digits-policy-mode
+    description: "Without inspection a 65-digit id is accepted (it fits a float64)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":11111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: id-65-digits-inspection
+    description: "With inspection on, an id longer than 64 characters is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":11111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-64-digits-inspection
+    description: "With inspection on, a 64-character id is accepted."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: id-exponent-401-policy-mode
+    description: "Without inspection 1e401 overflows a float64 and the body is unreadable."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e401,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: id-exponent-401-inspection
+    description: "With inspection on, 1e401 is refused as an invalid id."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e401,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-exponent-minus-401-policy-mode
+    description: "Without inspection 1e-401 is accepted (it underflows to 0)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-401,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: id-exponent-minus-401-inspection
+    description: "With inspection on, an exponent below -400 is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-401,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-exponent-400-inspection
+    description: "With inspection on, 1e-400 (exponent within +-400, finite float64) is accepted."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-400,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: method-null-policy-mode
+    description: "Without inspection a null method is read as no method and the body is passed through (see issue 70)."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":null,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: allow}
+  - id: method-null-inspection
+    description: "With inspection on, a null method is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":null,\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
   - id: inspection-empty-object
     description: "With inspection on, an object with no method, result or error is refused."
     policy: {"deny_tools": ["rm"]}

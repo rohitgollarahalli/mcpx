@@ -150,6 +150,26 @@ cases:
     policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0.5"}}}}}
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":0.5}}}"}
     expect: {decision: allow}
+  - id: number-large-exponent-plain-decimal
+    description: "1e21 compares as the full digit string; the normalized form never uses an exponent."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "1000000000000000000000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e21}}}"}
+    expect: {decision: allow}
+  - id: number-small-exponent-plain-decimal
+    description: "1e-7 compares as 0.0000001, not 1e-07."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0.0000001"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e-7}}}"}
+    expect: {decision: allow}
+  - id: number-negative-zero
+    description: "-0 compares as the string -0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "-0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-0}}}"}
+    expect: {decision: allow}
+  - id: number-negative-zero-not-zero
+    description: "-0 is not the string 0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-0}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
   - id: arg-case-variant-of-rule
     description: "An argument named Path when the rule is for path is denied."
     policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}

@@ -50,7 +50,7 @@ inspection the request is not examined at all.
 Set exactly one of:
 
 - `body`: the body as a UTF-8 string, written as a YAML double-quoted string.
-  Escapes such as ` `, `\t` and `\u000b` produce those characters,
+  Escapes such as `\u00a0`, `\t` and `\u000b` produce those characters,
   encoded as UTF-8.
 - `body_hex`: the body as lower-case hex, for bytes a string cannot hold
   (invalid UTF-8, a byte order mark).
@@ -118,7 +118,7 @@ Decision `reject`:
 | `invalid_json` | not exactly one valid JSON value: syntax error, trailing data, or non-JSON whitespace (anything but space, tab, CR, LF) around it | -32700 |
 | `invalid_message` | valid JSON that is not a readable JSON-RPC message (wrong-typed `jsonrpc`, `method` or `id`, not an object) | -32600 |
 | `ambiguous_keys` | duplicate or case-variant top-level `jsonrpc`, `id`, `method` or `params` (with inspection, a duplicate at any depth) | -32600 |
-| `invalid_id` | inspection only: null `id`, or one that is not a string or a float64-exact number | -32600 |
+| `invalid_id` | inspection only: `id` is null, or is a number that fails any of these: at most 64 raw characters, exponent between -400 and 400, a finite float64, parses exactly as a rational number (Go `big.Rat`); strings are always fine | -32600 |
 | `ambiguous_params` | `tools/call` params with duplicate or case-variant `name` or `arguments`, or a duplicate key at any depth | -32602 |
 | `invalid_tool_call` | `tools/call` params missing, wrong-typed, or with an empty or missing `name` | -32602 |
 
@@ -130,9 +130,30 @@ Decision `reject`:
 - Case folding for that check is Unicode simple folding (Go `strings.EqualFold`
   / `unicode.SimpleFold`), so U+017F matches `s` and U+212A matches `k`.
 - Argument values compare as strings: strings as is, booleans as `true` /
-  `false`, numbers as the shortest decimal form of the float64 value (`1.0` is
-  `1`, `1e2` is `100`).
-- `regex` uses Go RE2 syntax and matches anywhere unless anchored.
+  `false`. Numbers are decoded as a float64 and printed as plain decimal with
+  the shortest digits that round-trip (Go `strconv.FormatFloat(v, 'f', -1, 64)`),
+  never with an exponent: `1.0` is `1`, `1e2` is `100`, `1e21` is
+  `1000000000000000000000`, `1e-7` is `0.0000001`, and `-0` is `-0`. Because
+  of the float64 step, integers above 2^53 lose precision and can alias each
+  other (issue #69); implementations must reproduce this until that issue is
+  decided, and vectors avoid it.
+- `regex` uses Go RE2 syntax and matches anywhere unless anchored. Python's
+  `re` is not RE2: use the `re2` bindings, or stay inside the portable subset
+  (literals, character classes, anchors, groups, `*`, `+`, `?`, alternation;
+  no look-around, no back-references).
+
+## Deliberately lenient cases
+
+Without inspection, a body that is not a request is passed through as
+`allow` even when a policy is configured: an empty body, a body of only JSON
+whitespace, `null`, `{}`, and an object whose `method` is `null`. These are
+vectors in `failclosed.yaml` (the `method`: `null` pair is in the same file).
+The `"method":null` case is the questionable one and is tracked in #70.
+
+Without inspection the gateway also reads `id` and a few other fields more
+loosely than with it. Same body, different reason code or decision: see
+#71. Until that is settled, every such case carries an explicit `inspection`
+flag, and an implementation must support both modes.
 
 ## Adding a case
 
