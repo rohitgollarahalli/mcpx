@@ -53,6 +53,9 @@ type Gateway struct {
 	mux      *http.ServeMux
 
 	inspectTimeout time.Duration // read deadline for a tools/list reply under inspection
+
+	results   string // inspection.tool_results: "", "warn" or "enforce"
+	resultCap int64  // largest tools/call reply (or SSE event) scanned
 }
 
 type Backend struct {
@@ -77,14 +80,20 @@ type reqInfo struct {
 	client string
 	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
 
-	tool string // tools/call name, for inspection.dlp.allow_tools
-
 	// dlp collects inspection.dlp findings in the reply, for the audit entry.
 	dlp dlp.Findings
 
 	// Set by modifyResponse when it blocks a tools/list reply, so handleMCP
 	// writes the one audit entry for the request.
 	blockReason string
+
+	// tool is the tools/call tool name. findings and resultNote are set by
+	// tool result inspection for the audit entry: the rule ids found, and a
+	// reason for a reply that was flagged or could not be inspected but was
+	// forwarded (warn mode).
+	tool       string
+	findings   []string
+	resultNote string
 }
 
 // New builds a gateway. The policy engine and audit logger enforce/record
@@ -111,6 +120,13 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		g.filter = cfg.Inspection.FilterToolsList
 		if d := time.Duration(cfg.Inspection.ToolsListTimeout); d > 0 {
 			g.inspectTimeout = d
+		}
+		if m := cfg.Inspection.ToolResults; m == resultsWarn || m == resultsEnforce {
+			g.results = m
+		}
+		g.resultCap = cfg.Inspection.EffectiveMaxResultScanBytes()
+		if g.resultCap > g.limits.MaxResponseBytes {
+			g.resultCap = g.limits.MaxResponseBytes
 		}
 	}
 	if cfg.Inspection != nil {
@@ -188,16 +204,18 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					req.Header.Set(k, v)
 				}
 				tracing.InjectHeaders(req.Context(), req.Header)
-				if !g.inspect && !g.dlpResults() {
+				if !g.inspect && g.results == "" && !g.dlpResults() {
 					// Let Go's transport negotiate gzip and decode it, so
 					// the size limits count decoded bytes (limitResponse).
 					req.Header.Del("Accept-Encoding")
 				}
-				if g.inspect || g.dlpResults() {
+				if g.inspect || g.results != "" || g.dlpResults() {
 					// Explicit identity: with the header unset, Go's transport
 					// asks for gzip and decodes it with no size limit.
 					req.Header.Set("Accept-Encoding", "identity")
-					if info, _ := req.Context().Value(ctxKeyReqInfo).(*reqInfo); g.inspect && info != nil && info.method == mcp.MethodToolsList {
+				}
+				if g.inspect {
+					if info, _ := req.Context().Value(ctxKeyReqInfo).(*reqInfo); info != nil && info.method == mcp.MethodToolsList {
 						req.Header.Set("Accept", "application/json")
 					}
 				}
@@ -449,9 +467,12 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		entry.DurationMs = time.Since(start).Milliseconds()
 		entry.StatusCode = sw.status
 		addAudit(&entry, info.dlp)
+		entry.Findings = info.findings
 		if info.blockReason != "" {
 			entry.Allowed = false
 			entry.Reason = info.blockReason
+		} else if info.resultNote != "" {
+			entry.Reason = info.resultNote
 		}
 		g.audit.Log(entry)
 		if rec != nil {
@@ -756,6 +777,7 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 			httperr.Write(w, http.StatusBadGateway, httperr.CodeUpstreamError, "upstream error: "+err.Error())
 			return
 		}
+		entry.Allowed = true
 		finish(http.StatusAccepted)
 		w.WriteHeader(http.StatusAccepted)
 		return
@@ -820,6 +842,28 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		}
 		respBody = newBody
 	}
+	if g.results != "" && mreq.Method == mcp.MethodToolsCall {
+		rinfo := &reqInfo{server: b.Name, client: entry.Client, tool: entry.Tool, id: mcp.RawID(body)}
+		var rc resultCheck
+		if int64(len(respBody)) > g.resultCap {
+			rc.cannot = fmt.Sprintf("reply is over inspection.max_result_scan_bytes (%d)", g.resultCap)
+		} else {
+			rc = g.checkResult(b.Name, entry.Tool, respBody)
+		}
+		block, auditReason, clientMsg := g.resultVerdict(rinfo, rc)
+		entry.Findings = rinfo.findings
+		if block {
+			entry.Allowed = false
+			entry.Reason = auditReason
+			finish(http.StatusBadGateway)
+			httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, clientMsg)
+			return
+		}
+		if rinfo.resultNote != "" {
+			entry.Reason = rinfo.resultNote
+		}
+	}
+	entry.Allowed = true
 	if cop != nil {
 		w.Header().Set(CacheHeader, "miss")
 		if cop.lead {
@@ -860,9 +904,14 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		return limitErr
 	}
 	// info.method is empty for a request that is not an MCP message (a GET
-	// that resumes or opens a stream): its replies are checked too.
+	// that resumes or opens a stream): its replies are checked for secrets too.
 	if g.dlpResults() && (info.method == mcp.MethodToolsCall || info.method == "") && !g.dlp.allow[info.tool] {
-		return g.dlpResponse(resp, info)
+		if err := g.dlpResponse(resp, info); err != nil {
+			return err
+		}
+	}
+	if g.results != "" && info.method == mcp.MethodToolsCall && info.blockReason == "" {
+		return g.inspectToolResult(resp, info)
 	}
 	if inspecting {
 		return g.inspectToolsListResponse(resp, info)

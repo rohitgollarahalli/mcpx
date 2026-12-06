@@ -61,8 +61,8 @@ func (g *Gateway) recordDLP(server, direction, action string, f dlp.Findings) {
 	}
 }
 
-// describe lists findings as "rule x2, other x1", sorted, without any matched text.
-func describe(f dlp.Findings) string {
+// describeDLP lists findings as "rule x2, other x1", sorted, without any matched text.
+func describeDLP(f dlp.Findings) string {
 	rules := make([]string, 0, len(f))
 	for r := range f {
 		rules = append(rules, r)
@@ -110,7 +110,7 @@ func (g *Gateway) dlpArguments(entry *audit.Entry, server string, mreq *mcp.Requ
 	addAudit(entry, f)
 	g.recordDLP(server, "argument", g.dlp.args, f)
 	if g.dlp.args == "block" {
-		return fmt.Sprintf("%s: tool arguments contain a secret or sensitive value (%s); blocked by inspection.dlp.arguments: block", policy.CodeDLPArgument, describe(f)), true
+		return fmt.Sprintf("%s: tool arguments contain a secret or sensitive value (%s); blocked by inspection.dlp.arguments: block", policy.CodeDLPArgument, describeDLP(f)), true
 	}
 	return "", false
 }
@@ -135,7 +135,7 @@ func (g *Gateway) filterResult(body []byte) (out []byte, f dlp.Findings, reason 
 			return body, nil, ""
 		}
 		if mode == "block" && f.Total() > 0 {
-			return nil, f, fmt.Sprintf("%s: tool result contains a secret or sensitive value (%s); blocked by inspection.dlp.results: block", policy.CodeDLPResult, describe(f))
+			return nil, f, fmt.Sprintf("%s: tool result contains a secret or sensitive value (%s); blocked by inspection.dlp.results: block", policy.CodeDLPResult, describeDLP(f))
 		}
 		return body, f, ""
 	}
@@ -301,7 +301,7 @@ func (b *dlpSSEBody) nextEvent() {
 		out = strings.Split(joined, "\n")
 	}
 	if mode == "block" && f.Total() > 0 {
-		b.block(f, nil, fmt.Sprintf("%s: tool result contains a secret or sensitive value (%s); blocked by inspection.dlp.results: block", policy.CodeDLPResult, describe(f)))
+		b.block(f, nil, fmt.Sprintf("%s: tool result contains a secret or sensitive value (%s); blocked by inspection.dlp.results: block", policy.CodeDLPResult, describeDLP(f)))
 		return
 	}
 	addDLP(b.info, f)

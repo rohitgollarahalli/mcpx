@@ -33,6 +33,9 @@ type Entry struct {
 	// DLP counts inspection.dlp findings per rule id. It never holds the
 	// matched text.
 	DLP map[string]int `json:"dlp,omitempty"`
+	// Findings are the scan rule ids tool result inspection found in a
+	// tools/call reply (inspection.tool_results), e.g. ["MCPX002"].
+	Findings []string `json:"findings,omitempty"`
 }
 
 func New(cfg config.AuditConfig) (*Logger, error) {
@@ -89,6 +92,9 @@ func (l *Logger) Log(entry Entry) {
 	}
 	if len(entry.DLP) > 0 {
 		a = append(a, "dlp", entry.DLP)
+	}
+	if len(entry.Findings) > 0 {
+		a = append(a, "findings", entry.Findings)
 	}
 	if entry.StatusCode != 0 {
 		a = append(a, "status_code", entry.StatusCode)

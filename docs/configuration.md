@@ -54,6 +54,8 @@ inspection:
   dlp:                      # opt-in, see "Secret and PII detection" below
     arguments: block        # off | warn | block
     results: redact         # off | warn | redact | block
+  tool_results: warn        # off | warn | enforce - scan tools/call replies for hidden text and injection phrases
+  max_result_scan_bytes: 262144   # largest tools/call reply (or SSE event) that is scanned (default 256 KiB)
 
 limits:                            # size caps; every field optional, values shown are the defaults
   max_tools_list_bytes: 16777216   # one tools/list reply (16 MiB)
