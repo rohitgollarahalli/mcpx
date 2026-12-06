@@ -185,20 +185,40 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	}
 
 	c := r.Counts()
-	fmt.Fprintf(w, "\n%s  %s, %s inspected — ", p.bold("Summary"), plural(len(r.Servers), "server"), plural(r.ToolCount(), "tool"))
+	failed := 0
+	for _, s := range r.Servers {
+		if s.Error != "" && s.Skip == "" {
+			failed++
+		}
+	}
 	var parts []string
 	for s := SevCritical; s >= SevInfo; s-- {
 		if c[s] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", c[s], s))
 		}
 	}
-	switch {
-	case len(parts) == 0:
-		fmt.Fprintln(w, p.green("no issues found"))
-	case r.Worst() == SevInfo:
-		fmt.Fprintln(w, p.green("no warnings")+", "+plural(c[SevInfo], "info note"))
-	default:
-		fmt.Fprintln(w, strings.Join(parts, ", "))
+	if failed > 0 {
+		// Never use the green wording when part of the scan did not run.
+		fmt.Fprintf(w, "\n%s  %s — %s inspected in the rest", p.bold("Summary"),
+			p.red(fmt.Sprintf("%d of %s could not be scanned", failed, plural(len(r.Servers), "server"))), plural(r.ToolCount(), "tool"))
+		switch {
+		case len(parts) == 0:
+			fmt.Fprintln(w, ", no findings there")
+		case r.Worst() == SevInfo:
+			fmt.Fprintln(w, ", no warnings there, "+plural(c[SevInfo], "info note"))
+		default:
+			fmt.Fprintln(w, ": "+strings.Join(parts, ", "))
+		}
+	} else {
+		fmt.Fprintf(w, "\n%s  %s, %s inspected — ", p.bold("Summary"), plural(len(r.Servers), "server"), plural(r.ToolCount(), "tool"))
+		switch {
+		case len(parts) == 0:
+			fmt.Fprintln(w, p.green("no issues found"))
+		case r.Worst() == SevInfo:
+			fmt.Fprintln(w, p.green("no warnings")+", "+plural(c[SevInfo], "info note"))
+		default:
+			fmt.Fprintln(w, strings.Join(parts, ", "))
+		}
 	}
 	if hidden > 0 {
 		fmt.Fprintln(w, p.dim(fmt.Sprintf("         %s hidden; show with --min-severity info", plural(hidden, "lower-severity finding"))))

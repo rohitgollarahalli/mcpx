@@ -90,3 +90,57 @@ func TestMinSeverityHidesNoteCountOnStatusLine(t *testing.T) {
 		t.Errorf("notes advertised but hidden:\n%s", out)
 	}
 }
+
+func failedReport(failOnly bool) *Report {
+	r := &Report{Configs: []ConfigFile{{Path: "c.json", Client: "test", Servers: 2}}}
+	if !failOnly {
+		r = infoReport(map[string][]string{"good": {"a", "b"}})
+		r.Configs[0].Servers = 2
+	}
+	r.Servers = append(r.Servers, ServerResult{Server: Server{Name: "bad", Transport: "stdio", Command: "x"}, Error: "start: exit status 1"})
+	return r
+}
+
+func TestSummaryAdmitsFailedServer(t *testing.T) {
+	out := text(failedReport(false), TextOptions{})
+	for _, want := range []string{"1 of 2 servers could not be scanned", "2 tools inspected in the rest", "no warnings there, 2 info notes"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "no issues found") {
+		t.Errorf("green wording with a failed server:\n%s", out)
+	}
+	if strings.Contains(out, "inspected — no warnings") {
+		t.Errorf("old summary wording:\n%s", out)
+	}
+}
+
+func TestSummaryOnlyFailingServer(t *testing.T) {
+	out := text(failedReport(true), TextOptions{})
+	if !strings.Contains(out, "1 of 1 server could not be scanned") || strings.Contains(out, "no issues found") {
+		t.Errorf("summary:\n%s", out)
+	}
+}
+
+func TestSummaryFailedServerWithFindingsAndMinSeverity(t *testing.T) {
+	r := failedReport(false)
+	r.Findings = append(r.Findings, Finding{RuleID: "X", Rule: "x", Severity: SevHigh, Server: "good", Tool: "a", Message: "m"})
+	out := text(r, TextOptions{MinSeverity: SevHigh})
+	if !strings.Contains(out, "1 of 2 servers could not be scanned") || !strings.Contains(out, "1 high") {
+		t.Errorf("summary:\n%s", out)
+	}
+	// Info-only plus --min-severity must still say a server failed.
+	out = text(failedReport(false), TextOptions{MinSeverity: SevHigh})
+	if !strings.Contains(out, "could not be scanned") || strings.Contains(out, "no issues found") {
+		t.Errorf("summary:\n%s", out)
+	}
+}
+
+func TestSummarySkippedServerIsNotFailed(t *testing.T) {
+	r := infoReport(map[string][]string{"good": {"a"}})
+	r.Servers = append(r.Servers, ServerResult{Server: Server{Name: "sk", Transport: "http", Skip: "remote"}, Error: "x"})
+	if out := text(r, TextOptions{}); strings.Contains(out, "could not be scanned") {
+		t.Errorf("skipped server counted as failed:\n%s", out)
+	}
+}
