@@ -88,9 +88,8 @@ func (t *stderrTail) String() string {
 // SARIF output. It removes whole escape sequences, not just the ESC byte that
 // starts them: CSI (ESC [ ... final byte 0x40-0x7E), OSC, DCS, SOS, PM and APC
 // strings (ended by BEL, ESC \ or the C1 ST), other ESC sequences, and the C1
-// controls. Tab, line breaks (CR, LF, VT, FF, NEL, U+2028, U+2029)
-// become a space; other control characters
-// are dropped. Valid UTF-8 text is left as is; invalid bytes become U+FFFD.
+// controls. Tab and line breaks (CR, LF, VT, FF, NEL, U+2028, U+2029) become
+// a space; other control characters are dropped. Valid UTF-8 text is left as is; invalid bytes become U+FFFD.
 // Bidi and zero-width characters survive here; visible escapes them.
 func cleanLine(s string) string {
 	rs := []rune(s)

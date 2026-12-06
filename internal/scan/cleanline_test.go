@@ -26,7 +26,7 @@ func TestCleanLine(t *testing.T) {
 		{"c1 csi", "a\u009b31mb", "ab"},
 		{"c1 osc", "a\u009d0;pwned\u009cb", "ab"},
 		{"c1 other", "a\u0086b", "ab"},
-		{"nel and vt ff to space", "a\u0085b\vc\fd", "a b c d"},
+		{"nel lf vt ff to space", "a\u0085b\vc\fd\ne", "a b c d e"},
 		{"tab to space", "evil\ttext", "evil text"},
 		{"line separators to space", "a\u2028b\u2029c", "a b c"},
 		{"cr to space", "a\rb", "a b"},
@@ -54,7 +54,6 @@ func TestChildLine(t *testing.T) {
 		{"isolate", "a\u2066b", `[srv] a\u{2066}b`},
 		{"zero width", "a\u200bb", `[srv] a\u{200B}b`},
 		{"ansi and tab", "\x1b[31mRED\x1b[0m\tx", "[srv] RED x"},
-		{"name sanitized", "x", "[srv] x"},
 		{"empty after clean", "\x1b[0m", ""},
 	}
 	for _, tt := range tests {
