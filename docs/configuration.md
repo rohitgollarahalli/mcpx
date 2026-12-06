@@ -1,6 +1,6 @@
 # Configuration
 
-mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Keys are checked: an unknown or misspelled key (for example `deny_toolz`) stops the load with an error that names the key and its line, so a typo cannot silently switch off a setting. Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
+mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Keys are checked: an unknown or misspelled key (for example `deny_toolz`) stops the load with an error that names the key and its line, so a typo cannot silently switch off a setting. This includes a top-level key used only to hold a YAML anchor (`x-defaults: &d`): define the anchor on a real key instead, for example on the first server (`- &base`), and reuse it with `<<: *base`. `mcpx scan` reads an `mcpx.yaml` the same way. Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
 
 ## Full example
 

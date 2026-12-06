@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // An unknown key in mcpx.yaml must fail the load, naming the key and its
@@ -103,7 +104,7 @@ clients:
 	}
 }
 
-// Known keys, durations and an empty document still load as before.
+// Known keys and an empty document still load as before.
 func TestLoadKnownKeysStillWork(t *testing.T) {
 	cfg := loadFromString(t, `servers:
   - name: a
@@ -125,5 +126,55 @@ func TestLoadKnownKeysStillWork(t *testing.T) {
 		if cfg.Listen != ":8080" {
 			t.Errorf("empty document %q: listen = %q, want default", doc, cfg.Listen)
 		}
+	}
+}
+
+// Shapes that loaded before strict decoding and must keep loading: aliases
+// and merge keys under known keys, durations, a null document, a UTF-8 BOM,
+// and extra YAML documents after the first (which are not read).
+func TestStrictDecodingKeepsValidShapes(t *testing.T) {
+	cfg := loadFromString(t, `servers:
+  - &base
+    name: a
+    url: http://127.0.0.1:1/mcp
+    policy:
+      deny_tools: [rm]
+  - <<: *base
+    name: b
+inspection:
+  tools_list_timeout: 45s
+`)
+	if len(cfg.Servers) != 2 || cfg.Servers[1].Name != "b" || cfg.Servers[1].Policy == nil ||
+		cfg.Servers[1].Policy.DenyTools[0] != "rm" {
+		t.Errorf("merge key not applied: %+v", cfg.Servers)
+	}
+	if cfg.Inspection == nil || time.Duration(cfg.Inspection.ToolsListTimeout) != 45*time.Second {
+		t.Errorf("duration not parsed: %+v", cfg.Inspection)
+	}
+
+	for _, doc := range []string{"null\n", "~\n", "\ufefflisten: \":9090\"\n"} {
+		if _, err := loadFromStringErr(doc); err != nil {
+			t.Errorf("%q: %v", doc, err)
+		}
+	}
+
+	multi := loadFromString(t, "listen: \":9091\"\n---\nnot_a_key: 1\n")
+	if multi.Listen != ":9091" {
+		t.Errorf("first document not read: listen = %q", multi.Listen)
+	}
+}
+
+// A top-level key that only holds an anchor is an unknown key too. This is
+// documented in docs/configuration.md: define the anchor on a real key.
+func TestStrictDecodingRejectsAnchorHolderKey(t *testing.T) {
+	_, err := loadFromStringErr(`x-defaults: &d
+  deny_tools: [rm]
+servers:
+  - name: a
+    url: http://127.0.0.1:1/mcp
+    policy: *d
+`)
+	if err == nil || !strings.Contains(err.Error(), "x-defaults") {
+		t.Errorf("expected x-defaults to be rejected as unknown, got %v", err)
 	}
 }

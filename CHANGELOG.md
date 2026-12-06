@@ -47,7 +47,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   key and its line, instead of being ignored and leaving the setting off.
   A config that starts today but contains such a key will no longer start;
   on `-watch` or `SIGHUP` reload it is rejected and the previous config keeps
-  running. (#82)
+  running. `mcpx scan` and the GitHub Action read an `mcpx.yaml` the same
+  way. A top-level key that only holds a YAML anchor (`x-defaults: &d`) is
+  also unknown now; define the anchor on a real key instead. (#82)
 - Docs: the README is now a short front door with a tested quick start. The
   feature reference moved to `docs/` (configuration, policy, transports,
   observability, scanning, architecture, comparison), and the threat model
