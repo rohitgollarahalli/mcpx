@@ -34,12 +34,14 @@ metric labels, or use the policy engine without inspection.
   origin to the list (`null` passes only if listed). Requests with no
   `Origin` and configs that allow `*` are unchanged.
 - **Strict config keys.** An unknown or misspelled key anywhere in `mcpx.yaml`
-  now fails the load. Fix: remove or correct the key named in the error.
+  now fails the load. A top-level key that only holds a YAML anchor (`x-defaults: &d`) counts as
+  unknown too. Fix: remove or correct the key named in the error.
 - **Audit `client_ip` is a bare IP.** It no longer includes the port
   (`203.0.113.7`, not `203.0.113.7:51234`). Update log parsers; there is no
   setting to get the old form back.
-- **4 MiB request body cap.** A larger client request body now gets `413`.
-  Fix: raise `limits.max_request_bytes`.
+- **4 MiB request body cap.** A larger client request body now gets `413`
+  (`request_too_large`). Fix: raise `limits.max_request_bytes`, for example
+  `33554432` for 32 MiB.
 
 ### Added
 
@@ -738,6 +740,7 @@ backends. Single static binary, single YAML config.
 - Structured JSON audit logging with `X-Request-ID` correlation.
 - CORS support and hot config reload (SIGHUP + `-watch`).
 
-[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rohitgollarahalli/mcpx/releases/tag/v0.2.0
