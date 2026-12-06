@@ -1,8 +1,11 @@
 package proxy_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/audit"
+	"github.com/rohitgollarahalli/mcpx/internal/breaker"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
 	"github.com/rohitgollarahalli/mcpx/internal/metrics"
@@ -317,6 +321,154 @@ func TestResponseOverLimitAbortsRealConnection(t *testing.T) {
 		}
 	}
 	if e := lastAudit(t, read); e["allowed"] != false || !strings.Contains(e["reason"].(string), "limits.max_response_bytes") {
+		t.Errorf("audit entry = %v", e)
+	}
+}
+
+func TestOverLimitReplyCountsAsBreakerFailure(t *testing.T) {
+	payload := `{"jsonrpc":"2.0","id":1,"result":"` + strings.Repeat("x", 5000) + `"}`
+	up := replyServer(t, reply{200, hdr("Content-Type", "application/json", "Content-Length", strconv.Itoa(len(payload))), payload})
+	cfg := &config.Config{
+		Servers: []config.ServerConfig{{Name: "up", URL: up.URL, Transport: "http"}},
+		Limits:  &config.LimitsConfig{MaxResponseBytes: 1024},
+	}
+	al, _ := audit.New(config.AuditConfig{})
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), breaker.NewManager(breaker.Config{FailureThreshold: 2}, true), nil, metrics.New(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`
+	for i := 0; i < 2; i++ {
+		if rec := post(gw, call); rec.Code != http.StatusBadGateway {
+			t.Fatalf("request %d: status %d", i, rec.Code)
+		}
+	}
+	rec := post(gw, call)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("third request: status %d, want 503 (breaker open); body %s", rec.Code, rec.Body)
+	}
+}
+
+func TestStdioOverLimitReplyCountsAsBreakerFailure(t *testing.T) {
+	sc := stdioServer(t)
+	sc.Name = "up"
+	cfg := &config.Config{Servers: []config.ServerConfig{sc}, Limits: &config.LimitsConfig{MaxResponseBytes: 1024}}
+	al, _ := audit.New(config.AuditConfig{})
+	sm := stdio.NewManager()
+	t.Cleanup(sm.CloseAll)
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), breaker.NewManager(breaker.Config{FailureThreshold: 2}, true), sm, metrics.New(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := `{"jsonrpc":"2.0","id":1,"method":"test/big","params":5000}`
+	for i := 0; i < 2; i++ {
+		if rec := post(gw, big); rec.Code != http.StatusBadGateway {
+			t.Fatalf("request %d: status %d", i, rec.Code)
+		}
+	}
+	if rec := post(gw, big); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("third request: status %d, want 503 (breaker open)", rec.Code)
+	}
+}
+
+// A client that asks for gzip must not get around the cap: the limit counts
+// decoded bytes.
+func TestResponseLimitCountsDecodedBytes(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var out io.Writer = w
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			zw := gzip.NewWriter(w)
+			defer zw.Close()
+			out = zw
+		}
+		io.WriteString(out, `{"jsonrpc":"2.0","id":9,"result":"`+strings.Repeat("x", 1<<20)+`"}`)
+	}))
+	t.Cleanup(up.Close)
+	gw, read := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, &config.LimitsConfig{MaxResponseBytes: 10000})
+	front := httptest.NewServer(gw)
+	t.Cleanup(front.Close)
+
+	req, _ := http.NewRequest(http.MethodPost, front.URL+"/mcp/up/", strings.NewReader(`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x"}}`))
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		b, rerr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if rerr == nil && len(b) > 10000 {
+			t.Errorf("client got %d decoded bytes through a 10000 byte cap", len(b))
+		}
+	}
+	if e := lastAudit(t, read); e["allowed"] != false || !strings.Contains(e["reason"].(string), "limits.max_response_bytes") {
+		t.Errorf("audit entry = %v", e)
+	}
+}
+
+// A backend that compresses although the gateway did not ask for it cannot
+// be measured, so its reply is refused.
+func TestResponseWithUnrequestedEncodingBlocked(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "br")
+		io.WriteString(w, "not really brotli")
+	}))
+	t.Cleanup(up.Close)
+	gw, read := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, nil)
+	rec := post(gw, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x"}}`)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+	if e := lastAudit(t, read); e["allowed"] != false || !strings.Contains(e["reason"].(string), "Content-Encoding") {
+		t.Errorf("audit entry = %v", e)
+	}
+}
+
+// An event of limit+1 bytes (terminator included) is over the limit.
+func TestSSEEventExactlyAtLimit(t *testing.T) {
+	// "data: " (6) + 90 bytes + "\n\n" (2) = 98
+	ev := "data: " + strings.Repeat("e", 90) + "\n\n"
+	for limit, wantCut := range map[int64]bool{98: false, 97: true} {
+		up := sseServer(t, ev)
+		gw, _ := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, &config.LimitsConfig{MaxSSEEventBytes: limit})
+		rec := post(gw, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x"}}`, "Accept", "text/event-stream")
+		complete := strings.HasSuffix(rec.Body.String(), "\n\n")
+		if complete == wantCut {
+			t.Errorf("limit %d: complete=%v, want cut=%v (body %d bytes)", limit, complete, wantCut, rec.Body.Len())
+		}
+	}
+}
+
+func TestMaxToolsPerServerWithoutInspectionWarns(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	limitGateway(t, config.ServerConfig{URL: "http://127.0.0.1:1", Transport: "http"}, nil, &config.LimitsConfig{MaxToolsPerServer: 5})
+	if !strings.Contains(buf.String(), "max_tools_per_server") {
+		t.Errorf("no warning logged: %q", buf.String())
+	}
+	buf.Reset()
+	limitGateway(t, config.ServerConfig{URL: "http://127.0.0.1:1", Transport: "http"}, &config.InspectionConfig{FilterToolsList: true}, &config.LimitsConfig{MaxToolsPerServer: 5})
+	limitGateway(t, config.ServerConfig{URL: "http://127.0.0.1:1", Transport: "http"}, nil, nil)
+	if strings.Contains(buf.String(), "max_tools_per_server") {
+		t.Errorf("unexpected warning: %q", buf.String())
+	}
+}
+
+func TestToolsListSSEEventOverEventLimitBlocked(t *testing.T) {
+	big := `{"name":"t","description":"` + strings.Repeat("a", 3000) + `"}`
+	up := sseServer(t, "data: "+plainList(big)+"\n\n")
+	gw, read := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, &config.InspectionConfig{FilterToolsList: true}, &config.LimitsConfig{MaxSSEEventBytes: 1000})
+	rec := post(gw, listReq)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502; body %s", rec.Code, rec.Body)
+	}
+	if msg := rpcErrorMessage(t, rec.Body.String()); !strings.Contains(msg, "limits.max_sse_event_bytes") {
+		t.Errorf("message %q does not name the limit", msg)
+	}
+	if e := lastAudit(t, read); e["allowed"] != false {
 		t.Errorf("audit entry = %v", e)
 	}
 }

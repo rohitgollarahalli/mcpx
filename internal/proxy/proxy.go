@@ -110,6 +110,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		g.rules = buildCacheRules(cfg.Servers, cs.DefaultTTL())
 	}
 	g.inspect = g.filter || (ts != nil && ts.Enabled())
+	if cfg.Limits != nil && cfg.Limits.MaxToolsPerServer > 0 && !g.inspect {
+		slog.Warn("limits.max_tools_per_server is set but not enforced: it needs inspection.tool_integrity or inspection.filter_tools_list, because the gateway only parses tools/list replies then")
+	}
 
 	for _, sc := range cfg.Servers {
 		switch sc.Transport {
@@ -171,6 +174,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					req.Header.Set(k, v)
 				}
 				tracing.InjectHeaders(req.Context(), req.Header)
+				if !g.inspect {
+					// Let Go's transport negotiate gzip and decode it, so
+					// the size limits count decoded bytes (limitResponse).
+					req.Header.Del("Accept-Encoding")
+				}
 				if g.inspect {
 					// Explicit identity: with the header unset, Go's transport
 					// asks for gzip and decodes it with no size limit.
@@ -189,7 +197,10 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				return nil, fmt.Errorf("server %q: stdio transport requires a stdio manager", sc.Name)
 			}
 			scfg := stdio.FromServerConfig(sc)
-			scfg.MaxLineBytes = int(max(g.limits.MaxResponseBytes, g.limits.MaxToolsListBytes))
+			scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxResponseBytes), "limits.max_response_bytes"
+			if g.limits.MaxToolsListBytes > g.limits.MaxResponseBytes {
+				scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxToolsListBytes), "limits.max_tools_list_bytes"
+			}
 			client := sm.Ensure(sc.Name, scfg)
 			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: "stdio:" + sc.Command, Stdio: client, Config: sc}
 		}
@@ -649,21 +660,22 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, "upstream error: "+err.Error())
 		return
 	}
-	if br := g.breakers.Get(b.Name); br != nil {
-		br.RecordSuccess()
-		g.setBreakerMetric(b.Name, br)
-	}
 	limit, name := g.limits.MaxResponseBytes, "limits.max_response_bytes"
 	if mreq.Method == mcp.MethodToolsList {
 		limit, name = g.limits.MaxToolsListBytes, "limits.max_tools_list_bytes"
 	}
 	if int64(len(respBody)) > limit {
 		reason := fmt.Sprintf("%s reply of %d bytes is over %s (%d)", mreq.Method, len(respBody), name, limit)
+		g.recordBackendFailure(b.Name)
 		entry.Allowed = false
 		entry.Reason = "reply blocked: " + reason
 		finish(http.StatusBadGateway)
 		httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, "reply blocked: "+reason)
 		return
+	}
+	if br := g.breakers.Get(b.Name); br != nil {
+		br.RecordSuccess()
+		g.setBreakerMetric(b.Name, br)
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
 		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil)
@@ -698,9 +710,16 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 // All other responses pass through untouched.
 func (g *Gateway) modifyResponse(resp *http.Response) error {
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	inspecting := g.inspect && info != nil && info.method == mcp.MethodToolsList
+	// A reply over a size limit is refused before the breaker is fed, so it
+	// counts as a failure (the 502 it becomes is >= 500).
+	var limitErr error
+	if info != nil && !inspecting {
+		limitErr = g.limitResponse(resp, info)
+	}
 	// Feed the circuit breaker: a 5xx counts as a backend failure, anything
 	// else proves the backend alive.
-	if info != nil {
+	if info != nil && info.blockReason == "" {
 		if br := g.breakers.Get(info.server); br != nil {
 			if resp.StatusCode >= http.StatusInternalServerError {
 				g.recordBackendFailure(info.server)
@@ -710,13 +729,13 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			}
 		}
 	}
-	if info == nil {
-		return nil
+	if limitErr != nil || info == nil {
+		return limitErr
 	}
-	if g.inspect && info.method == mcp.MethodToolsList {
+	if inspecting {
 		return g.inspectToolsListResponse(resp, info)
 	}
-	return g.limitResponse(resp, info)
+	return nil
 }
 
 // dropClientHopHeaders removes the headers a client named in its Connection

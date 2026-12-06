@@ -89,7 +89,7 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 	var body []byte
 	var err error
 	if isEventStream(resp.Header.Get("Content-Type")) {
-		body, err = selectSSEResponse(resp.Body, info.id, g.limits.MaxToolsListBytes)
+		body, err = selectSSEResponse(resp.Body, info.id, g.limits.MaxToolsListBytes, g.limits.MaxSSEEventBytes)
 		if err != nil {
 			return blockErr(err)
 		}
@@ -107,6 +107,8 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 	setJSONBody(resp, out)
 	return nil
 }
+
+var errEventTooLarge = errors.New("event larger than limits.max_sse_event_bytes")
 
 var errTooLarge = errors.New("reply larger than limits.max_tools_list_bytes")
 
@@ -280,7 +282,7 @@ func (l *sseLines) line(sb []byte) string {
 // Notifications and server-to-client requests are skipped. It is an error if
 // the stream ends or exceeds the size cap first, is malformed, or contains an
 // event that is not a single JSON-RPC message.
-func selectSSEResponse(r io.Reader, id json.RawMessage, limit int64) ([]byte, error) {
+func selectSSEResponse(r io.Reader, id json.RawMessage, limit, eventLimit int64) ([]byte, error) {
 	if len(bytes.TrimSpace(id)) == 0 {
 		return nil, errors.New("request has no id to match a response against")
 	}
@@ -292,11 +294,16 @@ func selectSSEResponse(r io.Reader, id json.RawMessage, limit int64) ([]byte, er
 		hasData  bool
 		evType   string
 		hasEvent bool
+		// eventStart is where the current event began in the stream.
+		eventStart int
 	)
 	for {
 		line, err := lines.next()
 		if int64(lines.consumed) > limit {
 			return nil, errTooLarge
+		}
+		if int64(lines.consumed-eventStart) > eventLimit {
+			return nil, errEventTooLarge
 		}
 		if err == io.EOF {
 			if hasData || hasEvent {
@@ -321,6 +328,7 @@ func selectSSEResponse(r io.Reader, id json.RawMessage, limit int64) ([]byte, er
 				}
 			}
 			data, hasData, evType, hasEvent = nil, false, "", false
+			eventStart = lines.consumed
 			continue
 		}
 		if line[0] == ':' {

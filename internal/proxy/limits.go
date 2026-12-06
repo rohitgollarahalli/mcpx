@@ -22,9 +22,21 @@ var errOverLimit = errors.New("backend reply over the size limit")
 //     error (502 for a 2xx reply) before any of it is sent.
 //   - A body of unknown length is cut off once it passes the limit.
 //   - An event stream is not capped as a whole, only each event.
+//
+// Sizes are counted on the bytes the client receives. The director drops the
+// client's Accept-Encoding so Go's transport asks for gzip itself and decodes
+// it, which keeps the count on decoded bytes. A reply that still carries a
+// Content-Encoding (the backend compressed without being asked) cannot be
+// measured and is refused.
 func (g *Gateway) limitResponse(resp *http.Response, info *reqInfo) error {
+	if enc := unsupportedEncoding(resp.Header); enc != "" {
+		reason := "backend sent Content-Encoding " + enc + " that was not requested, so its size cannot be limited"
+		g.recordBackendFailure(info.server)
+		return blockReply(resp, info, "reply blocked: "+reason, "reply blocked: "+reason)
+	}
+	onHit := func() { g.recordBackendFailure(info.server) }
 	if isEventStream(resp.Header.Get("Content-Type")) {
-		resp.Body = &sseCapBody{rc: resp.Body, limit: g.limits.MaxSSEEventBytes, info: info}
+		resp.Body = &sseCapBody{rc: resp.Body, limit: g.limits.MaxSSEEventBytes, info: info, onHit: onHit}
 		return nil
 	}
 	limit, name := g.limits.MaxResponseBytes, "limits.max_response_bytes"
@@ -33,9 +45,10 @@ func (g *Gateway) limitResponse(resp *http.Response, info *reqInfo) error {
 	}
 	if resp.ContentLength > limit {
 		reason := fmt.Sprintf("backend reply of %d bytes is over %s (%d)", resp.ContentLength, name, limit)
+		g.recordBackendFailure(info.server)
 		return blockReply(resp, info, "reply blocked: "+reason, "reply blocked: "+reason)
 	}
-	resp.Body = &capBody{rc: resp.Body, limit: limit, name: name, info: info}
+	resp.Body = &capBody{rc: resp.Body, limit: limit, name: name, info: info, onHit: onHit}
 	return nil
 }
 
@@ -47,6 +60,7 @@ type capBody struct {
 	name  string
 	info  *reqInfo
 	hit   bool
+	onHit func() // counts the breach against the backend's circuit breaker
 }
 
 func (c *capBody) Read(p []byte) (int, error) {
@@ -58,6 +72,7 @@ func (c *capBody) Read(p []byte) (int, error) {
 	if c.n > c.limit {
 		n -= int(c.n - c.limit)
 		c.hit = true
+		c.onHit()
 		c.info.blockReason = fmt.Sprintf("reply cut off: backend reply is over %s (%d)", c.name, c.limit)
 		return n, errOverLimit
 	}
@@ -78,6 +93,7 @@ type sseCapBody struct {
 	lineLen int64 // bytes of the current line, without its terminator
 	prevCR  bool
 	hit     bool
+	onHit   func()
 }
 
 func (s *sseCapBody) Read(p []byte) (int, error) {
@@ -87,7 +103,15 @@ func (s *sseCapBody) Read(p []byte) (int, error) {
 	n, err := s.rc.Read(p)
 	for i := 0; i < n; i++ {
 		b := p[i]
+		// The byte counts toward the event, terminators included, before
+		// a blank line ends the event.
 		s.event++
+		if s.event > s.limit {
+			s.hit = true
+			s.onHit()
+			s.info.blockReason = fmt.Sprintf("stream cut off: an event is over limits.max_sse_event_bytes (%d)", s.limit)
+			return i, errOverLimit
+		}
 		switch {
 		case b == '\n' && s.prevCR:
 			// second half of CRLF, the line already ended at the CR
@@ -101,11 +125,6 @@ func (s *sseCapBody) Read(p []byte) (int, error) {
 		default:
 			s.prevCR = false
 			s.lineLen++
-		}
-		if s.event > s.limit {
-			s.hit = true
-			s.info.blockReason = fmt.Sprintf("stream cut off: an event is over limits.max_sse_event_bytes (%d)", s.limit)
-			return i, errOverLimit
 		}
 	}
 	return n, err

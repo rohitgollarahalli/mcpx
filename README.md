@@ -402,7 +402,18 @@ A broken or malicious backend can send a huge `tools/list` or an event that neve
 | `max_response_bytes` | 64 MiB | any other non-streaming reply body |
 | `max_sse_event_bytes` | 16 MiB | one server-sent event; the stream itself may run as long as it likes |
 
-What happens on a breach: a reply that declares a `Content-Length` over the limit, an inspected `tools/list` that is too big or has too many tools, and a stdio reply over the limit are replaced by a JSON-RPC error with the request id (`502` for a `2xx` reply). A body of unknown length or an event stream is already being sent when it goes over, so the connection is cut instead (the client sees an incomplete reply; an event cut mid-way is never delivered). Every breach writes an audit entry with `allowed: false` and a reason that names the limit. A stdio backend that sends a line over the limit is stopped and started again on the next call. `mcpx scan` applies the same defaults: a server that breaks a limit is reported as not checked, never as clean. The OpenAPI transport keeps its own `max_response_bytes` (per server, under `openapi:`).
+What happens on a breach:
+
+- A reply that declares a `Content-Length` over the limit, an inspected `tools/list` that is too big or has too many tools, and a stdio reply over the limit are replaced by a JSON-RPC error with the request id (`502` for a `2xx` reply).
+- A body of unknown length is already being sent when it goes over, so it is cut off at the limit and the connection is closed. The client sees an incomplete reply.
+- An event stream is cut the same way. The bytes of the oversized event up to the limit have already been forwarded; what stops the client from acting on it is the missing blank line that ends an event, so an event cut midway is never dispatched. An event of exactly the limit (terminator included) passes; one byte more is cut.
+- Sizes count decoded bytes. The gateway lets its HTTP client negotiate gzip with the backend and decode it (the client's own `Accept-Encoding` is not forwarded), so compression cannot hide a large reply. A backend that sends a `Content-Encoding` it was not asked for cannot be measured, and its reply is refused with a `502`.
+- Every breach writes an audit entry with `allowed: false` and a reason that names the limit, and counts as a failure for the circuit breaker.
+- A stdio backend that sends a line over the limit is stopped and started again on the next call. The line is never parsed, so the gateway can only tell which call it answered when one call is in flight; with several in flight, all of them fail with an error that says so. The line cap is the larger of `max_response_bytes` and `max_tools_list_bytes` (64 MiB by default), and the reply is then checked against the limit for its method.
+- `max_tools_per_server` is not enforced without inspection. The gateway logs a warning at startup when it is set and inspection is off.
+- `mcpx scan` always uses the default limits. They cannot be configured for it, and a `limits:` block in `mcpx.yaml` does not affect it. A server that breaks one is reported as not checked, never as clean.
+
+The OpenAPI transport keeps its own `max_response_bytes` (per server, under `openapi:`).
 
 ### 🖥️ Stdio Transport (Local MCP Servers)
 

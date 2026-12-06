@@ -491,3 +491,14 @@ func TestFetchStdioToolCountLimit(t *testing.T) {
 		t.Fatalf("servers = %+v", rep.Servers)
 	}
 }
+
+func TestReadSSEResponseReportsTotalLimit(t *testing.T) {
+	stream := strings.Repeat("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n", 100)
+	_, err := readSSEResponse(strings.NewReader(stream), 1, 500, 1000)
+	if err == nil || !strings.Contains(err.Error(), "limits.max_response_bytes") && !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("err = %v, want a limit error", err)
+	}
+	if strings.Contains(err.Error(), "ended without") {
+		t.Errorf("err = %v, reported as a plain end of stream", err)
+	}
+}

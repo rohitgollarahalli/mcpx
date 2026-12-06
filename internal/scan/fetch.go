@@ -58,6 +58,7 @@ func FetchWithLimits(ctx context.Context, s Server, timeout time.Duration, clien
 			Dir:            s.Dir,
 			RequestTimeout: timeout,
 			MaxLineBytes:   int(max(lim.MaxResponseBytes, lim.MaxToolsListBytes)),
+			LimitName:      "limits.max_response_bytes or limits.max_tools_list_bytes",
 		})
 		defer func() { _ = c.Close() }()
 		var seq int
@@ -270,7 +271,8 @@ func (h *httpSession) close() {
 // response whose id matches want. Notifications and server requests that
 // arrive first on the stream are skipped.
 func readSSEResponse(r io.Reader, want int, limit, eventLimit int64) ([]byte, error) {
-	sc := bufio.NewScanner(io.LimitReader(r, limit+1))
+	cr := &countingReader{r: io.LimitReader(r, limit+1)}
+	sc := bufio.NewScanner(cr)
 	// A line cannot be longer than the event it belongs to.
 	sc.Buffer(make([]byte, 0, min(64*1024, eventLimit)), int(eventLimit)+1)
 	var data strings.Builder
@@ -320,5 +322,20 @@ func readSSEResponse(r io.Reader, want int, limit, eventLimit int64) ([]byte, er
 		}
 		return nil, err
 	}
+	if cr.n > limit {
+		return nil, fmt.Errorf("event stream is over the reply size limit (%d bytes) without a response", limit)
+	}
 	return nil, errors.New("event stream ended without a response")
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
