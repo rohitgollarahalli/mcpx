@@ -21,7 +21,6 @@ curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install
 ~/.local/bin/mcpx scan
 ```
 
-
 <sub>Above: the real output (long quoted lines cut to fit) from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a>, via <code>mcpx scan examples/scan/mcp.json</code> (run from a clone of this repo, with Go installed). On Windows, download the zip from <a href="https://github.com/rohitgollarahalli/mcpx/releases">Releases</a>.</sub>
 
 ---
@@ -173,7 +172,7 @@ mcpx scan ~/.cursor/mcp.json                 # one config (JSON, JSONC, or an mc
 mcpx scan --baseline .mcpx-baseline.json     # pin tool hashes; later scans flag rug pulls
 mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning
 mcpx scan --fail-on medium                   # CI gate: exit 1 at or above this severity
-mcpx scan --emit-config > mcpx.yaml          # a gateway config that blocks every flagged tool
+mcpx scan --emit-config > mcpx.yaml          # a gateway config that blocks every tool with a high or critical finding
 ```
 
 The scanner only runs the MCP handshake and `tools/list`, and never calls a tool. stdio servers are started the way your client starts them, so scan only configs you would run anyway. Try it on the bundled malicious demo servers from a clone of this repo: `go run ./cmd/mcpx scan examples/scan/mcp.json`.

@@ -39,8 +39,24 @@ mcpx scan --baseline .mcpx-baseline.json     # pin tool hashes; later scans flag
 mcpx scan --format json                      # machine-readable output
 mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning / any SARIF viewer
 mcpx scan --fail-on medium                   # CI gate (exit 1 at or above this severity)
-mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that blocks every flagged tool
+mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that blocks every tool with a high or critical finding
 ```
+
+### Flags
+
+`mcpx scan [flags] [config ...]`. With no config path it looks for the client configs listed above.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--format` | `text` | Output format: `text`, `json` or `sarif` |
+| `--fail-on` | `high` | Exit 1 when a finding is at or above this severity: `info`, `low`, `medium`, `high`, `critical` or `none` |
+| `--min-severity` | `info` | Text output only: hide findings below this severity (they still count in the summary) |
+| `--baseline` | none | Baseline file of tool hashes. Created on the first run; later scans flag changed tools (rug pulls) |
+| `--update-baseline` | off | With `--baseline`: re-pin changed tools to their current definition |
+| `--emit-config` | off | Write an `mcpx.yaml` that fronts the scanned servers and denies tools with a high or critical finding, instead of a report |
+| `--timeout` | `45s` | Per-request timeout for each server |
+| `--concurrency` | `4` | Servers to scan at once |
+| `--no-color` | off | Disable colored text output |
 
 The scanner only runs the MCP handshake and `tools/list`, and **never calls a tool**. Note that stdio servers are started just as your client would start them, so only scan configs you would run anyway. `--emit-config` never copies secret values: it writes `${env:NAME}` references instead.
 

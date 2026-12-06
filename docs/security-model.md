@@ -38,7 +38,7 @@ The gateway is the resource server only. It does not broker the authorization-co
 mcpx does **not**:
 
 - Scan tool descriptions or tool **output** for prompt injection with regex/LLM heuristics. These are bypassable and miss runtime-output attacks (ATPA). The right mitigations are least-privilege scoping and breaking the lethal trifecta at the agent layer: not gateway content matching.
-- Detect a *first-seen* poisoned tool. Integrity pinning detects **changes** from a baseline; if a tool is malicious on first sighting, pinning will faithfully pin the malicious schema. Pair pinning with explicit allow-lists for tools you trust.
+- Detect a *first-seen* poisoned tool. Integrity pinning detects **changes** from a baseline; if a tool is malicious on first sighting, pinning will faithfully pin the malicious schema. The gateway's baseline is in memory and is lost on restart, so "first sighting" also means the first `tools/list` after each restart. `mcpx scan --baseline` keeps a baseline in a file. Pair pinning with explicit allow-lists for tools you trust.
 - Prove a server safe. `mcpx scan` is a separate review aid for humans. It flags suspicious tool definitions with fixed rules, so a clean scan is not proof that a server is safe.
 - Sandbox or isolate the backend MCP servers (cf. Docker MCP Gateway's container isolation). mcpx is a network gateway, not a runtime.
 
@@ -47,7 +47,7 @@ mcpx does **not**:
 - Set `auth.enabled: true` (prefer `oauth` with audience validation in production).
 - Use `policy.allow_tools` (allow-list) rather than only deny-lists.
 - Enable `inspection.tool_integrity: enforce` and `inspection.filter_tools_list: true`.
-- Enable audit logging and ship it somewhere durable.
+- Enable audit logging and ship it somewhere durable. It records requests that reach the gateway; alert on `mcpx_auth_failures_total` and `mcpx_rate_limit_hits_total` for the ones rejected before it.
 - Put expensive/destructive tools behind tighter per-tool rate limits.
 - Terminate TLS in front of mcpx; never accept bearer tokens over plaintext.
 - `/health`, `/servers` and `/metrics` need no credentials. Keep them off the public network.

@@ -26,8 +26,6 @@ A server (or the calling client) has a policy when it sets at least one of `read
 - whitespace other than space, tab, CR and LF around the message
 - duplicate or case-variant top-level `jsonrpc`, `id`, `method` or `params` keys
 
-Requests that fail to parse used to be forwarded. With a policy they now get `400`.
-
 Two more rules:
 
 - For a tool with argument rules, an argument whose name differs from a rule's only in case (`Path` for `path`), or two arguments that collide when case is ignored, is denied with `403`. Tools without rules are unaffected.
@@ -87,6 +85,6 @@ inspection:
 - **`warn`**: log a violation to the audit trail, pass the tool through.
 - **`enforce`**: log it and drop the mutated tool from `tools/list` so clients can't invoke it.
 
-The baseline lives in memory and survives config hot-reloads. Hashing is canonical (key-order independent), so legitimate re-serialization doesn't trigger false positives.
+The baseline lives in memory. It survives config hot-reloads but is lost when the gateway restarts, so a tool that is already poisoned at the first `tools/list` after a restart is pinned as it is. For a baseline that persists, use `mcpx scan --baseline <file>` and commit the file (see [scanning](scanning.md)). Hashing is canonical (key-order independent), so legitimate re-serialization doesn't trigger false positives.
 
 > **Scope:** pinning defends *static* tool-schema integrity, which can be checked exactly. The gateway does not scan tool descriptions or runtime tool *output* for prompt injection with regexes or an LLM. Those checks can be bypassed and are better handled by least-privilege scoping. (`mcpx scan` does flag suspicious tool definitions, as a review aid; see [scanning](scanning.md).)

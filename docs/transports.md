@@ -65,7 +65,7 @@ What happens on a breach:
 - The check runs after authentication and the global rate limiter, and before the per-tool rate limiter. So a request over the global rate limit gets `429` without its body being read, an oversized request still costs one global token (repeated ones get `429`), and it never reaches the per-tool limiter, which needs the parsed body.
 - The gateway never decompresses a request body, so the limit counts bytes on the wire. A backend that decodes a `Content-Encoding` itself sees the decoded size, which the gateway cannot bound. With policy or inspection on, a compressed body is not valid JSON and is refused.
 
-The 4 MiB default is a behaviour change: a client that sent more used to get through. MCP tool calls carry small JSON arguments. Raise the limit if your tools take base64 files or images.
+The default is 4 MiB. MCP tool calls carry small JSON arguments. Raise the limit if your tools take base64 files or images.
 
 The OpenAPI transport keeps its own `max_response_bytes` (per server, under `openapi:`).
 

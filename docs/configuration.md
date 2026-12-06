@@ -198,7 +198,7 @@ cors:
   max_age: "86400"                               # preflight cache, seconds
 ```
 
-If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with its defaults: any origin (`*`), methods `GET, POST, OPTIONS`, headers `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id`, and a preflight cache of 86400 seconds. To restrict origins, set `enabled: true` with an explicit list.
+If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with its defaults: any origin (`*`), methods `GET, POST, OPTIONS`, headers `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id`, and a preflight cache of 86400 seconds. CORS applies to `/mcp/` only; `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
 ## Multi-Server Routing
 
