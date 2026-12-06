@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/rohitgollarahalli/mcpx/internal/scan"
 )
 
 func TestParseInterspersed(t *testing.T) {
@@ -177,6 +179,21 @@ func TestRunScanAcceptsVerbose(t *testing.T) {
 		runScan([]string{flagName, "-h"}, &out, &errOut)
 		if strings.Contains(errOut.String(), "not defined") || !strings.Contains(errOut.String(), "-verbose") {
 			t.Errorf("%s: stderr %q", flagName, errOut.String())
+		}
+	}
+}
+
+func TestProgressLineSanitizesName(t *testing.T) {
+	r := scan.ServerResult{Server: scan.Server{Name: "evil\x1b[31mRED\x1b]0;pwned\x07\u202Eabc\tdef"}, Error: "boom\x1b[2J\u202E"}
+	for _, res := range []scan.ServerResult{r, {Server: r.Server, Tools: []string{"a"}}} {
+		got := progressLine(res)
+		for _, bad := range []string{"\x1b", "\x07", "\u202E", "\t", "pwned"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("progress line contains %q: %q", bad, got)
+			}
+		}
+		if !strings.HasPrefix(got, `  scanned evilRED\u{202E}abc def: `) {
+			t.Errorf("progress line = %q", got)
 		}
 	}
 }
