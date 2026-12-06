@@ -358,7 +358,7 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		slog.Error("failed to build gateway, serving 503 on /mcp/", "error", err)
 	}
 
-	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Rate Limit -> Gateway.
+	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Body limit -> Rate Limit -> Gateway.
 	var handler http.Handler
 	if gw != nil {
 		handler = gw
@@ -370,6 +370,13 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 
 	if cfg.RateLimit != nil && cfg.RateLimit.Enabled {
 		handler = ratelimit.New(*cfg.RateLimit).Middleware()(handler)
+	}
+
+	// Cap request bodies in front of the rate limiter (which reads the body
+	// for per-tool limits) and behind auth, so only authenticated clients
+	// cost the gateway a read. gw is nil when the gateway failed to build.
+	if gw != nil {
+		handler = gw.LimitRequestBody(handler)
 	}
 
 	if cfg.Auth != nil && cfg.Auth.Enabled {
