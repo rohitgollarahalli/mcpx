@@ -39,12 +39,13 @@ func TestActionScanScript(t *testing.T) {
 		wantSarif string
 		wantArgs  string
 	}{
-		{"clean", 0, false, ".mcp.json  a.json", "", "", "true", "scan|--format|sarif|--fail-on|high|.mcp.json|a.json"},
-		{"findings", 1, false, "x.json", "", "medium", "true", "scan|--format|sarif|--fail-on|medium|x.json"},
-		{"error", 2, true, "x.json", "", "none", "false", "scan|--format|sarif|--fail-on|none|x.json"},
-		{"baseline", 0, false, "x.json", "bl.json", "high", "true", "scan|--format|sarif|--fail-on|high|--baseline|bl.json|x.json"},
+		{"clean", 0, false, ".mcp.json  a.json", "", "", "true", "scan|--format|sarif|--fail-on|high|--|.mcp.json|a.json"},
+		{"findings", 1, false, "x.json", "", "medium", "true", "scan|--format|sarif|--fail-on|medium|--|x.json"},
+		{"error", 2, true, "x.json", "", "none", "false", "scan|--format|sarif|--fail-on|none|--|x.json"},
+		{"baseline", 0, false, "x.json", "bl.json", "high", "true", "scan|--format|sarif|--fail-on|high|--baseline|bl.json|--|x.json"},
 		{"no paths means discover", 0, false, "", "", "high", "true", "scan|--format|sarif|--fail-on|high"},
-		{"glob chars are not expanded", 0, false, "*.json", "", "high", "true", "scan|--format|sarif|--fail-on|high|*.json"},
+		{"dash path is not a flag", 0, false, "--fail-on=none", "", "high", "true", "scan|--format|sarif|--fail-on|high|--|--fail-on=none"},
+		{"glob chars are not expanded", 0, false, "*.json", "", "high", "true", "scan|--format|sarif|--fail-on|high|--|*.json"},
 	}
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "action-scan.sh"))
 	if err != nil {
@@ -109,7 +110,7 @@ func TestActionYAML(t *testing.T) {
 	if a.Name == "" || a.Runs.Using != "composite" {
 		t.Fatalf("name/using: %q %q", a.Name, a.Runs.Using)
 	}
-	for _, in := range []string{"paths", "fail-on", "version", "upload-sarif"} {
+	for _, in := range []string{"paths", "fail-on", "version", "upload-sarif", "baseline"} {
 		if a.Inputs[in]["description"] == nil {
 			t.Errorf("input %q missing or undocumented", in)
 		}
@@ -137,5 +138,58 @@ func TestActionYAML(t *testing.T) {
 	}
 	if uploads != 1 {
 		t.Errorf("want exactly one upload-sarif step, got %d", uploads)
+	}
+}
+
+func TestActionInstallScriptValidatesVersion(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "action-install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		version string
+		ok      bool
+	}{
+		{"", false}, {"latest", false}, {"v0.2", false}, {"0.2.0", false}, {"v0.2.0; rm -rf /", false},
+		{"v0.2.0 extra", false}, {"main", false},
+	} {
+		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd.Env = append(os.Environ(), "MCPX_VERSION_INPUT="+tc.version, "ACTION_PATH="+t.TempDir(), "BIN_DIR="+t.TempDir())
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			t.Errorf("version %q accepted; output %s", tc.version, out)
+		} else if !strings.Contains(string(out), "mcpx action:") {
+			t.Errorf("version %q failed for another reason: %s", tc.version, out)
+		}
+	}
+	// Valid forms get past validation: they fail later on the missing
+	// install.sh / go module in the empty ACTION_PATH, not on the version.
+	for _, v := range []string{"v0.2.0", "v1.10.3-rc.1", "source"} {
+		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd.Env = append(os.Environ(), "MCPX_VERSION_INPUT="+v, "ACTION_PATH="+t.TempDir(), "BIN_DIR="+t.TempDir())
+		out, _ := cmd.CombinedOutput()
+		if strings.Contains(string(out), "invalid version") || strings.Contains(string(out), "is empty") {
+			t.Errorf("version %q rejected: %s", v, out)
+		}
+	}
+}
+
+// The README workflow is a copy of examples/ci/mcpx-scan.yml, which CI
+// lints with actionlint, so the copy-paste text cannot rot.
+func TestREADMEWorkflowMatchesExample(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex, err := os.ReadFile(filepath.Join("..", "..", "examples", "ci", "mcpx-scan.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := strings.Index(string(readme), "### Scan your MCP configs in CI")
+	if i < 0 {
+		t.Fatal("README section missing")
+	}
+	if !strings.Contains(string(readme)[i:], "```yaml\n"+string(ex)+"```") {
+		t.Error("README workflow differs from examples/ci/mcpx-scan.yml; copy the file into the README block")
 	}
 }

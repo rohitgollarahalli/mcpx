@@ -243,8 +243,9 @@ func ParseClientConfig(data []byte, source, client string) ([]Server, error) {
 		return nil, fmt.Errorf("parsing JSON: %w", err)
 	}
 
+	lines := keyLines(data)
 	var out []Server
-	addMap := func(raw json.RawMessage, prefix string) error {
+	addMap := func(raw json.RawMessage, prefix string, path ...string) error {
 		if len(raw) == 0 {
 			return nil
 		}
@@ -263,16 +264,16 @@ func ParseClientConfig(data []byte, source, client string) ([]Server, error) {
 				continue
 			}
 			srv := entryToServer(prefix+n, e, source, client)
-			srv.Line = keyLine(data, n)
+			srv.Line = lines.line(append(path[:len(path):len(path)], n)...)
 			out = append(out, srv)
 		}
 		return nil
 	}
 
-	if err := addMap(root["mcpServers"], ""); err != nil {
+	if err := addMap(root["mcpServers"], "", "mcpServers"); err != nil {
 		return nil, err
 	}
-	if err := addMap(root["servers"], ""); err != nil {
+	if err := addMap(root["servers"], "", "servers"); err != nil {
 		return nil, err
 	}
 	if raw, ok := root["mcp"]; ok {
@@ -280,7 +281,7 @@ func ParseClientConfig(data []byte, source, client string) ([]Server, error) {
 			Servers json.RawMessage `json:"servers"`
 		}
 		if json.Unmarshal(raw, &mcp) == nil {
-			if err := addMap(mcp.Servers, ""); err != nil {
+			if err := addMap(mcp.Servers, "", "mcp", "servers"); err != nil {
 				return nil, err
 			}
 		}
@@ -297,7 +298,7 @@ func ParseClientConfig(data []byte, source, client string) ([]Server, error) {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				if err := addMap(projects[k].MCPServers, filepath.Base(k)+"/"); err != nil {
+				if err := addMap(projects[k].MCPServers, filepath.Base(k)+"/", "projects", k, "mcpServers"); err != nil {
 					return nil, err
 				}
 			}
@@ -389,52 +390,164 @@ func stripJSONC(data []byte) []byte {
 	return out.Bytes()
 }
 
-// keyLine returns the 1-based line of the first object key named name in
-// JSON/JSONC data, or 0 when it cannot be found. It skips comments and
-// string contents, so a "//" inside a URL does not confuse the count.
-func keyLine(data []byte, name string) int {
-	line := 1
-	for i := 0; i < len(data); i++ {
-		switch ch := data[i]; {
-		case ch == '\n':
-			line++
-		case ch == '/' && i+1 < len(data) && data[i+1] == '/':
-			for i < len(data) && data[i] != '\n' {
-				i++
-			}
-			i-- // let the newline be counted
-		case ch == '/' && i+1 < len(data) && data[i+1] == '*':
-			for i += 2; i+1 < len(data) && (data[i] != '*' || data[i+1] != '/'); i++ {
-				if data[i] == '\n' {
-					line++
-				}
-			}
-			i++
-		case ch == '"':
-			start, startLine := i, line
-			for i++; i < len(data) && data[i] != '"'; i++ {
-				switch data[i] {
-				case '\\':
-					i++
-				case '\n':
-					line++
-				}
-			}
-			if i >= len(data) {
-				return 0
-			}
-			var key string
-			if json.Unmarshal(data[start:i+1], &key) != nil || key != name {
-				continue
-			}
-			j := i + 1
-			for j < len(data) && (data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r') {
-				j++
-			}
-			if j < len(data) && data[j] == ':' {
-				return startLine
-			}
-		}
+// keyLineIndex maps an object-key path in a JSON/JSONC file to its line.
+type keyLineIndex map[string]int
+
+const ambiguousLine = -1
+
+// line returns the 1-based line of the key at path (for example
+// "mcpServers", "name"), or 0 when it is absent or defined more than once.
+// A wrong line is worse than none, so ambiguity yields 0.
+func (m keyLineIndex) line(path ...string) int {
+	if l := m[strings.Join(path, "\x00")]; l > 0 {
+		return l
 	}
 	return 0
+}
+
+// keyLines records the line of every object key at most four levels deep
+// (enough for projects.<path>.mcpServers.<name>), keyed by its full path
+// from the root, so a lookup only matches the exact location. It skips
+// comments and string contents and stops quietly on malformed input.
+func keyLines(data []byte) keyLineIndex {
+	s := &lineScanner{data: data, line: 1, keys: keyLineIndex{}}
+	s.value([]string{})
+	return s.keys
+}
+
+type lineScanner struct {
+	data []byte
+	i    int
+	line int
+	keys keyLineIndex
+}
+
+func (s *lineScanner) skipSpace() {
+	for s.i < len(s.data) {
+		switch c := s.data[s.i]; {
+		case c == '\n':
+			s.line++
+			s.i++
+		case c == ' ' || c == '\t' || c == '\r':
+			s.i++
+		case c == '/' && s.i+1 < len(s.data) && s.data[s.i+1] == '/':
+			for s.i < len(s.data) && s.data[s.i] != '\n' {
+				s.i++
+			}
+		case c == '/' && s.i+1 < len(s.data) && s.data[s.i+1] == '*':
+			for s.i += 2; s.i+1 < len(s.data) && (s.data[s.i] != '*' || s.data[s.i+1] != '/'); s.i++ {
+				if s.data[s.i] == '\n' {
+					s.line++
+				}
+			}
+			s.i += 2
+		default:
+			return
+		}
+	}
+}
+
+// str reads the string starting at the opening quote and returns its value.
+func (s *lineScanner) str() (string, bool) {
+	start := s.i
+	for s.i++; s.i < len(s.data) && s.data[s.i] != '"'; s.i++ {
+		switch s.data[s.i] {
+		case '\\':
+			s.i++
+		case '\n':
+			s.line++
+		}
+	}
+	if s.i >= len(s.data) {
+		return "", false
+	}
+	s.i++
+	var v string
+	if json.Unmarshal(s.data[start:s.i], &v) != nil {
+		return "", false
+	}
+	return v, true
+}
+
+// value scans one JSON value. path is nil below the tracked depth.
+func (s *lineScanner) value(path []string) {
+	s.skipSpace()
+	if s.i >= len(s.data) {
+		return
+	}
+	switch s.data[s.i] {
+	case '{':
+		s.i++
+		for {
+			s.skipSpace()
+			if s.i >= len(s.data) {
+				return
+			}
+			switch s.data[s.i] {
+			case '}':
+				s.i++
+				return
+			case ',':
+				s.i++
+				continue
+			case '"':
+			default:
+				s.i = len(s.data) // malformed: give up
+				return
+			}
+			keyLine := s.line
+			key, ok := s.str()
+			if !ok {
+				s.i = len(s.data)
+				return
+			}
+			s.skipSpace()
+			if s.i >= len(s.data) || s.data[s.i] != ':' {
+				s.i = len(s.data)
+				return
+			}
+			s.i++
+			var child []string
+			if path != nil && len(path) < 4 {
+				child = append(path[:len(path):len(path)], key)
+				k := strings.Join(child, "\x00")
+				if _, dup := s.keys[k]; dup {
+					s.keys[k] = ambiguousLine
+				} else {
+					s.keys[k] = keyLine
+				}
+			}
+			s.value(child)
+		}
+	case '[':
+		s.i++
+		for {
+			s.skipSpace()
+			if s.i >= len(s.data) {
+				return
+			}
+			switch s.data[s.i] {
+			case ']':
+				s.i++
+				return
+			case ',':
+				s.i++
+				continue
+			}
+			before := s.i
+			s.value(nil)
+			if s.i == before {
+				s.i = len(s.data)
+				return
+			}
+		}
+	case '"':
+		if _, ok := s.str(); !ok {
+			s.i = len(s.data)
+		}
+	default: // number, true, false, null
+		for s.i < len(s.data) && !strings.ContainsRune(",]} \t\r\n/", rune(s.data[s.i])) {
+			s.i++
+		}
+	}
 }

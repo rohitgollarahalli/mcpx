@@ -16,7 +16,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `mcpx scan --format sarif`: results point at the line of the server entry
   in JSON/JSONC client configs, use repo-relative URIs, and every rule has a
   `helpUri` and help text. New `docs/scan-rules.md` explains each rule.
-  `--format json` findings gain a `line` field when known.
+  `--format json` findings gain a `line` field when known. In SARIF, a rule's
+  `shortDescription` is now its name and the one-line summary moved to
+  `fullDescription`. The line is left out when it is ambiguous (a server name
+  defined twice in one file).
+  Until v0.3.0 is released, the action's default `version` installs v0.2.0,
+  which lacks line numbers and help links; use `version: source` to get them.
 
 ### Repository
 

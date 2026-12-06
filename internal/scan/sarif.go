@@ -74,19 +74,27 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 		if f.Evidence != "" {
 			text += " — " + f.Evidence
 		}
-		art := sarifArtifact(f.Source, root)
-		phys := map[string]any{"artifactLocation": art}
-		if f.Line > 0 {
-			phys["region"] = map[string]int{"startLine": f.Line}
+		loc := map[string]any{
+			"logicalLocations": []map[string]string{{"name": f.Tool, "fullyQualifiedName": f.Server + "/" + f.Tool + "#" + f.Location, "kind": "function"}},
+		}
+		// Code scanning wants a file. Findings always carry their config
+		// file; for one that does not, use the first scanned config.
+		src := f.Source
+		if src == "" && len(r.Configs) > 0 {
+			src = r.Configs[0].Path
+		}
+		if src != "" {
+			phys := map[string]any{"artifactLocation": sarifArtifact(src, root)}
+			if f.Line > 0 && f.Source != "" {
+				phys["region"] = map[string]int{"startLine": f.Line}
+			}
+			loc["physicalLocation"] = phys
 		}
 		res := map[string]any{
-			"ruleId":  f.RuleID,
-			"level":   level(f.Severity),
-			"message": msg{Text: text},
-			"locations": []map[string]any{{
-				"physicalLocation": phys,
-				"logicalLocations": []map[string]string{{"name": f.Tool, "fullyQualifiedName": f.Server + "/" + f.Tool + "#" + f.Location, "kind": "function"}},
-			}},
+			"ruleId":              f.RuleID,
+			"level":               level(f.Severity),
+			"message":             msg{Text: text},
+			"locations":           []map[string]any{loc},
 			"partialFingerprints": map[string]string{"mcpx/v1": f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location},
 		}
 		if i, ok := index[f.RuleID]; ok {
@@ -111,9 +119,6 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 // root-relative URI with uriBaseId when the file is inside root, a file://
 // URI for anything else (such as ~/.cursor/mcp.json).
 func sarifArtifact(source, root string) map[string]string {
-	if source == "" {
-		return map[string]string{"uri": "mcp"}
-	}
 	abs, err := filepath.Abs(source)
 	if err != nil {
 		abs = source

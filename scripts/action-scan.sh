@@ -19,11 +19,18 @@ set -f
 set -- ${SCAN_PATHS:-}
 set +f
 
+# "--" ends flag parsing, so a path that starts with "-" is never a flag.
 if [ -n "${BASELINE:-}" ]; then
-	set -- --baseline "$BASELINE" "$@"
+	if [ $# -gt 0 ]; then
+		mcpx scan --format sarif --fail-on "$FAIL_ON" --baseline "$BASELINE" -- "$@" >"$SARIF_FILE"
+	else
+		mcpx scan --format sarif --fail-on "$FAIL_ON" --baseline "$BASELINE" >"$SARIF_FILE"
+	fi
+elif [ $# -gt 0 ]; then
+	mcpx scan --format sarif --fail-on "$FAIL_ON" -- "$@" >"$SARIF_FILE"
+else
+	mcpx scan --format sarif --fail-on "$FAIL_ON" >"$SARIF_FILE"
 fi
-
-mcpx scan --format sarif --fail-on "$FAIL_ON" "$@" >"$SARIF_FILE"
 code=$?
 
 if [ -s "$SARIF_FILE" ]; then

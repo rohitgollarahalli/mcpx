@@ -146,12 +146,59 @@ func TestSarifArtifactEscapesAndRejectsParent(t *testing.T) {
 	}
 }
 
-func TestKeyLine(t *testing.T) {
+func TestKeyLines(t *testing.T) {
 	data := []byte("{\n  // \"a\": comment\n  /* multi\n line */\n  \"mcpServers\": {\n    \"url\": \"http://x//y\",\n    \"a\": {},\n    \"b\": {\"a\": 1}\n  }\n}\n")
-	for name, want := range map[string]int{"mcpServers": 5, "a": 7, "b": 8, "missing": 0} {
-		if got := keyLine(data, name); got != want {
-			t.Errorf("keyLine(%q) = %d, want %d", name, got, want)
+	m := keyLines(data)
+	for _, tc := range []struct {
+		path []string
+		want int
+	}{
+		{[]string{"mcpServers"}, 5},
+		{[]string{"mcpServers", "a"}, 7},
+		{[]string{"mcpServers", "b"}, 8},
+		{[]string{"mcpServers", "b", "a"}, 8},
+		{[]string{"a"}, 0}, // only a comment mentions it at the top level
+		{[]string{"mcpServers", "missing"}, 0},
+	} {
+		if got := m.line(tc.path...); got != tc.want {
+			t.Errorf("line(%v) = %d, want %d", tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestParseClientConfigLineIsUnambiguousOrOmitted(t *testing.T) {
+	lines := func(cfg string) map[string]int {
+		t.Helper()
+		got, err := ParseClientConfig([]byte(cfg), ".mcp.json", "Claude Code")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]int{}
+		for _, s := range got {
+			m[s.Name] = s.Line
+		}
+		return m
+	}
+	// A name that also appears earlier as a nested key (env.b) must not
+	// take that earlier line.
+	nested := lines("{\n \"mcpServers\": {\n  \"a\": {\"command\": \"x\", \"env\": {\"b\": \"1\"}},\n  \"b\": {\"command\": \"y\"}\n }\n}")
+	if nested["a"] != 3 || nested["b"] != 4 {
+		t.Errorf("nested key confusion: %v", nested)
+	}
+	// Duplicate server names: the line is ambiguous, so it is omitted.
+	dup := lines("{\n \"mcpServers\": {\n  \"a\": {\"command\": \"x\"},\n  \"a\": {\"command\": \"y\"}\n }\n}")
+	if dup["a"] != 0 {
+		t.Errorf("duplicate name got line %d, want none", dup["a"])
+	}
+	// Claude Code per-project servers, and the same name at top level.
+	proj := lines("{\n \"mcpServers\": {\n  \"s\": {\"command\": \"x\"}\n },\n \"projects\": {\n  \"/p/one\": {\n   \"mcpServers\": {\n    \"s\": {\"command\": \"y\"}\n   }\n  }\n }\n}")
+	if proj["s"] != 3 || proj["one/s"] != 8 {
+		t.Errorf("projects: %v", proj)
+	}
+	// VS Code settings: mcp.servers.
+	vs := lines("{\n \"mcp\": {\n  \"servers\": {\n   \"v\": {\"command\": \"x\"}\n  }\n }\n}")
+	if vs["v"] != 4 {
+		t.Errorf("mcp.servers: %v", vs)
 	}
 }
 
@@ -173,5 +220,28 @@ func TestRulesDocCoversEveryRule(t *testing.T) {
 		if !strings.Contains(string(doc), "\n## "+r.ID+" "+r.Name+"\n") {
 			t.Errorf("docs/scan-rules.md has no heading %q", "## "+r.ID+" "+r.Name)
 		}
+	}
+}
+
+func TestSARIFFindingWithoutSourceUsesFirstConfig(t *testing.T) {
+	r := &Report{
+		Configs:  []ConfigFile{{Path: "/repo/.mcp.json"}},
+		Findings: []Finding{{RuleID: "MCPX002", Rule: "prompt-injection", Severity: SevHigh, Server: "s", Line: 9, Message: "m"}},
+	}
+	var buf bytes.Buffer
+	if err := r.WriteSARIFRoot(&buf, "/repo"); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `"uri": ".mcp.json"`) || strings.Contains(out, `"uri": "mcp"`) || strings.Contains(out, "startLine") {
+		t.Errorf("fallback location wrong (no line may be claimed for a guessed file):\n%s", out)
+	}
+	buf.Reset()
+	r.Configs = nil
+	if err := r.WriteSARIFRoot(&buf, "/repo"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "physicalLocation") {
+		t.Errorf("no known file: physicalLocation must be omitted:\n%s", buf.String())
 	}
 }

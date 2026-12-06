@@ -47,17 +47,10 @@ runs:
       env:
         MCPX_VERSION_INPUT: ${{ inputs.version }}
         ACTION_PATH: ${{ github.action_path }}
-        RUNNER_TEMP_DIR: ${{ runner.temp }}
+        BIN_DIR: ${{ runner.temp }}/mcpx-bin
       run: |
-        set -euo pipefail
-        bin="$RUNNER_TEMP_DIR/mcpx-bin"
-        mkdir -p "$bin"
-        if [ "$MCPX_VERSION_INPUT" = "source" ]; then
-          (cd "$ACTION_PATH" && go build -trimpath -o "$bin/mcpx" ./cmd/mcpx)
-        else
-          MCPX_VERSION="$MCPX_VERSION_INPUT" INSTALL_DIR="$bin" sh "$ACTION_PATH/install.sh"
-        fi
-        echo "$bin" >> "$GITHUB_PATH"
+        "$ACTION_PATH/scripts/action-install.sh"
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
 
     - name: Scan
       id: scan
