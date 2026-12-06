@@ -5,7 +5,9 @@ package ratelimit
 import (
 	"io"
 	"net/http"
+	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/time/rate"
 
@@ -20,23 +22,31 @@ import (
 // tools than this.
 const maxToolLimiters = 1024
 
-// maxToolNameLen is the longest name kept as a map key. The MCP spec says
-// tool names SHOULD be 1 to 128 characters; a longer name shares the overflow
-// limiter so one stored key can't pin up to a whole request body in memory.
+// maxToolNameLen is the longest name, in bytes, kept as a map key. The MCP
+// spec says tool names SHOULD be 1 to 128 characters from an ASCII set; a
+// longer name shares the overflow limiter so one stored key can't pin up to a
+// whole request body in memory.
 const maxToolNameLen = 128
+
+// sweepInterval is the least time between two sweeps of a full table.
+const sweepInterval = time.Second
 
 type Limiter struct {
 	cfg    config.RateLimitConfig
 	global *rate.Limiter
 	// tools holds one limiter per tool name, at most maxToolLimiters of them.
-	// Names first seen after the map is full share overflow.
-	tools    map[string]*rate.Limiter
-	overflow *rate.Limiter
-	toolsMu  sync.RWMutex
+	// When the table is full, a sweep drops entries whose bucket has refilled
+	// (they behave exactly like a new limiter), at most once per
+	// sweepEvery. Names that still find no room share overflow.
+	tools      map[string]*rate.Limiter
+	overflow   *rate.Limiter
+	toolsMu    sync.RWMutex
+	lastSweep  time.Time
+	sweepEvery time.Duration
 }
 
 func New(cfg config.RateLimitConfig) *Limiter {
-	l := &Limiter{cfg: cfg, tools: make(map[string]*rate.Limiter)}
+	l := &Limiter{cfg: cfg, tools: make(map[string]*rate.Limiter), sweepEvery: sweepInterval}
 	l.overflow = l.newToolLimiter()
 	if cfg.RPS > 0 {
 		l.global = rate.NewLimiter(rate.Limit(cfg.RPS), max(cfg.Burst, 1))
@@ -90,7 +100,7 @@ func (l *Limiter) PerTool() func(http.Handler) http.Handler {
 					tc, _ := mcp.ParseToolCall(req)
 					if tc != nil && !l.getToolLimiter(tc.Name).Allow() {
 						w.Header().Set("Retry-After", "1")
-						httperr.WriteRPC(w, http.StatusTooManyRequests, req.ID, -32000, "rate limit exceeded for tool: "+tc.Name)
+						httperr.WriteRPC(w, http.StatusTooManyRequests, req.ID, -32000, "rate limit exceeded for tool: "+quoteToolName(tc.Name))
 						return
 					}
 				}
@@ -104,15 +114,17 @@ func (l *Limiter) getToolLimiter(tool string) *rate.Limiter {
 	if len(tool) > maxToolNameLen {
 		return l.overflow
 	}
+	now := time.Now()
 	l.toolsMu.RLock()
 	lim, ok := l.tools[tool]
-	full := len(l.tools) >= maxToolLimiters
+	// A full table only frees room in a sweep, so until the next sweep is
+	// due an unknown name can go to overflow without the write lock.
+	noRoom := len(l.tools) >= maxToolLimiters && now.Sub(l.lastSweep) < l.sweepEvery
 	l.toolsMu.RUnlock()
 	if ok {
 		return lim
 	}
-	if full {
-		// The map never shrinks, so a full map stays full: skip the write lock.
+	if noRoom {
 		return l.overflow
 	}
 	l.toolsMu.Lock()
@@ -120,12 +132,28 @@ func (l *Limiter) getToolLimiter(tool string) *rate.Limiter {
 	if lim, ok = l.tools[tool]; ok {
 		return lim
 	}
+	if len(l.tools) >= maxToolLimiters && now.Sub(l.lastSweep) >= l.sweepEvery {
+		l.sweepLocked(now)
+	}
 	if len(l.tools) >= maxToolLimiters {
 		return l.overflow
 	}
 	lim = l.newToolLimiter()
 	l.tools[tool] = lim
 	return lim
+}
+
+// sweepLocked drops limiters whose bucket is full again. Such a limiter is
+// indistinguishable from a new one, so dropping it changes no decision; it
+// only frees room, so names sent once and then left idle can't hold the
+// table and push real tools into overflow. Callers hold toolsMu for writing.
+func (l *Limiter) sweepLocked(now time.Time) {
+	l.lastSweep = now
+	for name, lim := range l.tools {
+		if lim.TokensAt(now) >= float64(lim.Burst()) {
+			delete(l.tools, name)
+		}
+	}
 }
 
 // newToolLimiter builds a limiter with tool_rps and tool_burst, falling back
@@ -140,6 +168,15 @@ func (l *Limiter) newToolLimiter() *rate.Limiter {
 		burst = max(l.cfg.Burst, 1)
 	}
 	return rate.NewLimiter(rate.Limit(rps), burst)
+}
+
+// quoteToolName returns the name for an error message, cut to the longest
+// name that gets its own limiter so a huge name isn't echoed back in full.
+func quoteToolName(name string) string {
+	if len(name) <= maxToolNameLen {
+		return name
+	}
+	return strings.ToValidUTF8(name[:maxToolNameLen], "") + "..."
 }
 
 type bytesReader struct {
