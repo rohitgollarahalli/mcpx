@@ -451,3 +451,10 @@ func TestEnsureTreatsEmptyEnvAllowAsAbsent(t *testing.T) {
 		t.Fatal("empty env_allow vs absent restarted the child")
 	}
 }
+
+func TestChildEnvCleanNeverNil(t *testing.T) {
+	got := ChildEnv(Config{CleanEnv: true}, []string{"SECRET_TOKEN=x"})
+	if got == nil || len(got) != 0 {
+		t.Fatalf("got %#v, want empty non-nil slice (nil would make exec inherit the gateway environment)", got)
+	}
+}

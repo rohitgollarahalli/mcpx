@@ -605,7 +605,9 @@ func BaseEnvNames() []string {
 // and replace an inherited variable of the same name (case-insensitively on
 // Windows). Variables unset in the parent stay unset.
 func ChildEnv(cfg Config, parent []string) []string {
-	var env []string
+	// Never nil: exec treats a nil Env as "inherit everything", which would
+	// defeat CleanEnv when nothing survives the filter.
+	env := []string{}
 	if !cfg.CleanEnv {
 		env = append(env, parent...)
 	} else {

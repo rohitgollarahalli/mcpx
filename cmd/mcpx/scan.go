@@ -31,7 +31,9 @@ their tools, and check every tool definition for poisoning, prompt
 injection, hidden Unicode, exfiltration, shadowing, and rug pulls.
 
 The scanner runs only the MCP handshake and tools/list; it never calls a
-tool. stdio servers are started the way your client starts them.
+tool. stdio servers are started the way your client starts them (with
+--clean-env, with only PATH, HOME and their own env entries; a server taken
+from an mcpx config also keeps its own env_allow).
 
 Exit status: 0 clean, 1 a finding at or above --fail-on, 2 an error,
 including no configs found or a server that could not be scanned (so a
