@@ -218,7 +218,15 @@ func findWindowed(p pattern, text, lower string) []int {
 			if a[0] >= 'a' && a[0] <= 'z' && i > 0 && isWordByte(lower[i-1]) {
 				continue
 			}
-			wins = append(wins, [2]int{i - windowPad, i + len(a) + windowPad})
+			start := i
+			if a == "@" {
+				// The local part before the @ has no length limit in the
+				// pattern, so the window reaches back over all of it.
+				for start > 0 && isLocalPartByte(text[start-1]) {
+					start--
+				}
+			}
+			wins = append(wins, [2]int{start - windowPad, i + len(a) + windowPad})
 		}
 	}
 	if len(wins) == 0 {
@@ -263,7 +271,12 @@ func findWindowed(p pattern, text, lower string) []int {
 func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 
 func isWordByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c >= 0x80
+	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
+}
+
+// isLocalPartByte is a byte of an e-mail local part, as the pattern reads it.
+func isLocalPartByte(c byte) bool {
+	return isWordByte(c) || c >= 'A' && c <= 'Z' || c == '.' || c == '+' || c == '-' || c >= 0x80
 }
 
 // longBase64Run finds the first run of 120 or more base64-alphabet characters

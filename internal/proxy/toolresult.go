@@ -226,6 +226,7 @@ type sseResultBody struct {
 	hasDat bool
 	prevCR bool
 	over   bool // current event passed the scan cap
+	began  bool // the first line has been read (a leading BOM is dropped there)
 }
 
 func (s *sseResultBody) Read(p []byte) (int, error) {
@@ -280,7 +281,7 @@ func (s *sseResultBody) trackLine(b byte, isBlank func([]byte) bool, onBlank fun
 		return
 	case b == '\r' || b == '\n':
 		s.prevCR = b == '\r'
-		line := s.line
+		line := s.firstLine(s.line)
 		s.line = nil
 		if isBlank != nil {
 			if isBlank(line) {
@@ -297,6 +298,16 @@ func (s *sseResultBody) trackLine(b byte, isBlank func([]byte) bool, onBlank fun
 		s.prevCR = false
 		s.line = append(s.line, b)
 	}
+}
+
+// firstLine drops a byte order mark at the start of the stream, which an SSE
+// client strips before it reads the first field.
+func (s *sseResultBody) firstLine(line []byte) []byte {
+	if !s.began {
+		s.began = true
+		return bytes.TrimPrefix(line, []byte("\xef\xbb\xbf"))
+	}
+	return line
 }
 
 // field records the data of one complete line.
@@ -335,7 +346,7 @@ func (s *sseResultBody) reset() {
 func (s *sseResultBody) finishEvent() {
 	defer s.reset()
 	if len(s.line) > 0 {
-		s.field(s.line)
+		s.field(s.firstLine(s.line))
 	}
 	if len(s.raw) == 0 {
 		return

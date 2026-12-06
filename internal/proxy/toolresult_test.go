@@ -233,6 +233,7 @@ func TestToolResult_SSE(t *testing.T) {
 			"event: other\ndata: " + textResult(poison) + "\n\n", true, "MCPX002"},
 		{"enforce: unterminated final event is scanned", "enforce",
 			"data: " + textResult(poison), true, "MCPX002"},
+		{"enforce: leading BOM before data", "enforce", "\xef\xbb\xbfdata: " + textResult(poison) + "\n\n", true, "MCPX002"},
 		{"enforce: event that is not JSON", "enforce", "data: hello there\n\n", true, ""},
 		{"enforce: comments and priming events pass", "enforce", ": hi\n\nid: 1\ndata:\n\n" + event(textResult("ok")), false, ""},
 		{"enforce: duplicate keys in an event", "enforce",
