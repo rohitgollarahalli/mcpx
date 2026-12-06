@@ -159,7 +159,16 @@ func (g *Gateway) dlpResponse(resp *http.Response, info *reqInfo) error {
 			fmt.Sprintf("%s: backend sent Content-Encoding %s that was not requested, so the result cannot be checked", policy.CodeDLPUninspectable, enc),
 			fmt.Sprintf("%s: reply could not be checked and was blocked", policy.CodeDLPUninspectable))
 	}
+	if info.method == "" && !isEventStream(resp.Header.Get("Content-Type")) && !isJSONType(resp.Header.Get("Content-Type")) {
+		return nil // a GET answered with something that is not a message
+	}
 	if isEventStream(resp.Header.Get("Content-Type")) {
+		// The stream is rewritten event by event, so the backend's length,
+		// digest and validators no longer describe it.
+		for _, h := range []string{"Content-Length", "Content-Md5", "Digest", "Etag"} {
+			resp.Header.Del(h)
+		}
+		resp.ContentLength = -1
 		resp.Body = &dlpSSEBody{g: g, src: resp.Body, lines: &sseLines{br: bufio.NewReader(resp.Body)}, info: info}
 		return nil
 	}
@@ -188,6 +197,12 @@ func (g *Gateway) dlpResponse(resp *http.Response, info *reqInfo) error {
 	}
 	setJSONBody(resp, out)
 	return nil
+}
+
+func isJSONType(ct string) bool {
+	mt, _, _ := strings.Cut(ct, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	return mt == "application/json" || strings.HasSuffix(mt, "+json")
 }
 
 func addDLP(info *reqInfo, f dlp.Findings) {

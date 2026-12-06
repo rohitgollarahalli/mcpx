@@ -54,7 +54,7 @@ mcpx does **not**:
 - A secret a model has paraphrased, or a value that is sensitive only in context (a name, an address, a diagnosis).
 - Anything sent outside the gateway. A client or server that does not go through mcpx is not covered, and stdio server stderr and logs are not read.
 
-It also runs only on `tools/call` arguments and replies; other methods (`resources/read`, `prompts/get`) are not checked. Treat a finding as evidence worth acting on, and a clean result as "nothing matched".
+It also runs only on `tools/call` arguments and their replies, and on stream replies to a `GET`; other methods (`resources/read`, `prompts/get`) are not checked. A secret the client sends as a JSON-RPC `id` is checked like any other string. Treat a finding as evidence worth acting on, and a clean result as "nothing matched".
 
 ## Hardening checklist
 

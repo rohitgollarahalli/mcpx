@@ -37,9 +37,13 @@ type CustomRule struct {
 }
 
 type rule struct {
-	id       string
-	re       *regexp.Regexp
-	validate func(string) bool // nil: every regex match counts
+	id string
+	re *regexp.Regexp
+	// validate, when set, checks a regex match at text[start:end] and returns
+	// the length of the part that counts (0: none). It may accept a shorter
+	// prefix, so a card number followed by a CVV, or an IBAN followed by a
+	// currency code, is still found.
+	validate func(text string, start, end int) int
 	// hints, when set, are literals of which at least one must occur in a
 	// string for the regex to be tried: a substring check is far cheaper
 	// than running the regex over every string.
@@ -77,42 +81,42 @@ var builtin = map[string][]rule{
 	// the rest of the string, so a truncated key is not left behind.
 	"private_key": {{
 		id:    "private_key",
-		hints: []string{"PRIVATE KEY-----"},
-		re:    regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|[\s\S]*)`),
+		hints: []string{"PRIVATE KEY"},
+		re:    regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*)`),
 	}},
 	// RFC 7519: base64url header and payload are JSON objects, so both start
 	// with eyJ ({"). The signature part may be empty (alg none).
 	"jwt": {{
 		id:    "jwt",
 		hints: []string{"eyJ"},
-		re:    regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*`),
+		re:    regexp.MustCompile(`eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*`),
 	}},
 	// AWS IAM identifiers: AKIA is a long-term access key id, ASIA a temporary
 	// (STS) one. 20 characters in total.
 	"cloud_keys": {{
 		id:    "aws_access_key_id",
 		hints: []string{"AKIA", "ASIA"},
-		re:    regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`),
+		re:    regexp.MustCompile(`(?:AKIA|ASIA)[A-Z0-9]{16}`),
 	}},
 	// GitHub token prefixes (docs.github.com, "About authentication to
 	// GitHub"): ghp_, gho_, ghu_, ghs_, ghr_ and github_pat_. GitLab: glpat-.
 	"vcs_tokens": {{
 		id:    "github_token",
 		hints: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"},
-		re:    regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9_]{22,255})`),
+		re:    regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9_]{22,255})`),
 	}, {
 		id:    "gitlab_token",
 		hints: []string{"glpat-"},
-		re:    regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`),
+		re:    regexp.MustCompile(`glpat-[A-Za-z0-9_-]{20,}`),
 	}},
 	"payment_card": {{
 		id:       "payment_card",
-		re:       regexp.MustCompile(`\b\d(?:[ -]?\d){12,18}\b`),
+		re:       regexp.MustCompile(`\d(?:[ -]?\d){12,18}`),
 		validate: validCard,
 	}},
 	"iban": {{
 		id:       "iban",
-		re:       regexp.MustCompile(`\b[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{1,4}){3,8}\b`),
+		re:       regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{1,4}){3,8}`),
 		validate: validIBAN,
 	}},
 }
@@ -184,10 +188,15 @@ func (s *Scanner) matches(text string) []span {
 			continue
 		}
 		for _, loc := range r.re.FindAllStringIndex(text, -1) {
-			if r.validate != nil && !r.validate(text[loc[0]:loc[1]]) {
-				continue
+			end := loc[1]
+			if r.validate != nil {
+				n := r.validate(text, loc[0], loc[1])
+				if n == 0 {
+					continue
+				}
+				end = loc[0] + n
 			}
-			all = append(all, span{loc[0], loc[1], r.id})
+			all = append(all, span{loc[0], end, r.id})
 		}
 	}
 	if len(all) < 2 {
@@ -258,9 +267,7 @@ func (s *Scanner) ScanJSON(raw []byte) (Findings, error) {
 
 // RedactJSON redacts every string value and object key of raw. The output
 // keeps key order and duplicate keys; strings are re-encoded without HTML
-// escaping. A top-level "id" string (the JSON-RPC request id, chosen by the
-// client) is left alone so a reply still matches its request. When nothing
-// matches, raw is returned unchanged.
+// escaping. When nothing matches, raw is returned unchanged.
 func (s *Scanner) RedactJSON(raw []byte) ([]byte, Findings, error) {
 	f := Findings{}
 	out, err := walk(raw, true, func(str string) string {
@@ -291,10 +298,9 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 		out.Truncate(out.Len() - 1)
 	}
 	type frame struct {
-		obj       bool
-		wantKey   bool
-		n         int
-		skipValue bool // top-level "id": the value is left alone
+		obj     bool
+		wantKey bool
+		n       int
 	}
 	var stack []frame
 	started := false
@@ -338,7 +344,6 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 				// A closed value completes a key/value pair in the parent.
 				if top > 0 && stack[top-1].obj {
 					stack[top-1].wantKey = true
-					stack[top-1].skipValue = false
 				}
 				continue
 			}
@@ -350,7 +355,6 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 		case string:
 			if top >= 0 && stack[top].obj && stack[top].wantKey {
 				stack[top].wantKey = false
-				stack[top].skipValue = top == 0 && v == "id"
 				if write {
 					putString(fn(v))
 				} else {
@@ -358,11 +362,7 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 				}
 				continue
 			}
-			if top >= 0 && stack[top].obj && stack[top].skipValue {
-				if write {
-					putString(v)
-				}
-			} else if write {
+			if write {
 				putString(fn(v))
 			} else {
 				fn(v)
@@ -382,7 +382,6 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 		}
 		if top >= 0 && stack[top].obj {
 			stack[top].wantKey = true
-			stack[top].skipValue = false
 		}
 	}
 	if len(stack) != 0 || !started {
@@ -410,10 +409,25 @@ func digitsOnly(s string) string {
 	return string(b)
 }
 
-// validCard checks length (13-19 digits), that the digits are not all the
-// same, and the Luhn checksum (ISO/IEC 7812-1).
-func validCard(m string) bool {
-	d := digitsOnly(m)
+// validCard accepts the longest prefix of the candidate that is 13-19 digits,
+// not all the same digit, passes the Luhn checksum (ISO/IEC 7812-1) and ends
+// at a separator or the end of the candidate, never in the middle of a digit run.
+func validCard(text string, start, end int) int {
+	for e := end; e > start; e-- {
+		if e < end && text[e] != ' ' && text[e] != '-' {
+			continue
+		}
+		if text[e-1] < '0' || text[e-1] > '9' {
+			continue
+		}
+		if luhnOK(digitsOnly(text[start:e])) {
+			return e - start
+		}
+	}
+	return 0
+}
+
+func luhnOK(d string) bool {
 	if len(d) < 13 || len(d) > 19 || strings.Count(d, d[:1]) == len(d) {
 		return false
 	}
@@ -432,9 +446,22 @@ func validCard(m string) bool {
 	return sum%10 == 0
 }
 
-// validIBAN checks length (15-34) and the ISO 13616 mod 97 checksum.
-func validIBAN(m string) bool {
-	s := strings.ReplaceAll(m, " ", "")
+// validIBAN accepts the longest prefix of the candidate that is 15-34
+// characters (spaces not counted), passes the ISO 13616 mod 97 checksum and
+// ends at a space or the end of the candidate.
+func validIBAN(text string, start, end int) int {
+	for e := end; e > start; e-- {
+		if e < end && text[e] != ' ' {
+			continue
+		}
+		if ibanOK(strings.ReplaceAll(text[start:e], " ", "")) {
+			return e - start
+		}
+	}
+	return 0
+}
+
+func ibanOK(s string) bool {
 	if len(s) < 15 || len(s) > 34 {
 		return false
 	}

@@ -192,29 +192,30 @@ inspection:
 | Field | Meaning |
 |---|---|
 | `arguments` | Applies to `tools/call`. `warn` forwards the call and records the finding. `block` refuses it with `403`, the reason code `dlp_argument` and no backend call. There is no `redact` for arguments: changing what the model asked for without telling it is worse than refusing. |
-| `results` | Applies to the reply to a `tools/call`. `warn` records only. `redact` replaces each match with `[REDACTED:<rule>]`. `block` replaces the whole reply with a JSON-RPC error (`502`, reason code `dlp_result`). |
+| `results` | Applies to the reply to a `tools/call`. `warn` records only. `redact` replaces each match with `[REDACTED:<rule>]`. `block` replaces the whole reply with a JSON-RPC error (reason code `dlp_result`): `502` for a reply that was a success, and the backend's own status when it was already an error. |
 | `builtin` | Rule groups. Unset means `private_key`, `jwt`, `cloud_keys`, `vcs_tokens`. `payment_card` and `iban` are opt-in, because a checksum on a long digit string still matches about one random number in ten. An empty list means no built-in rules. |
 | `custom` | Your own [RE2](https://github.com/google/re2/wiki/Syntax) patterns (linear time, at most 64). `name` is 1 to 64 characters of `a-z`, `0-9`, `_`, `-` and is the rule id in audit, metrics and the redaction marker. A pattern that can match the empty string is refused. |
-| `allow_tools` | Tool names that skip both checks, for a tool whose job is to handle credentials. |
+| `allow_tools` | Tool names that skip both checks, for a tool whose job is to handle credentials. Matched on the bare tool name, so a tool of that name on any server is exempt. |
 
 Built-in rules:
 
 | Group | Rule id | Matches |
 |---|---|---|
-| `private_key` | `private_key` | A PEM block whose label ends in `PRIVATE KEY` ([RFC 7468](https://www.rfc-editor.org/rfc/rfc7468)); the whole block when it has an END line, otherwise everything after the header |
+| `private_key` | `private_key` | A PEM or PGP block whose label ends in `PRIVATE KEY` or `PRIVATE KEY BLOCK` ([RFC 7468](https://www.rfc-editor.org/rfc/rfc7468)); the whole block when it has an END line, otherwise everything after the header |
 | `jwt` | `jwt` | Three dot-separated base64url parts, the first two starting `eyJ` ([RFC 7519](https://www.rfc-editor.org/rfc/rfc7519)) |
 | `cloud_keys` | `aws_access_key_id` | `AKIA` or `ASIA` followed by 16 upper-case letters or digits ([AWS IAM identifiers](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html#identifiers-prefixes)) |
 | `vcs_tokens` | `github_token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_` tokens ([GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github#githubs-token-formats)) |
 | `vcs_tokens` | `gitlab_token` | `glpat-` tokens ([GitLab](https://docs.gitlab.com/ee/security/tokens/)) |
-| `payment_card` | `payment_card` | 13 to 19 digits, optionally grouped by spaces or dashes, that pass the Luhn check |
+| `payment_card` | `payment_card` | 13 to 19 digits, optionally grouped by spaces or dashes, that pass the Luhn check; a longer digit run is not cut up |
 | `iban` | `iban` | An upper-case IBAN of 15 to 34 characters that passes the ISO 13616 mod 97 check |
 
 How it works:
 
-- Strings are checked after JSON decoding, in every string value and object key, so `\u0041`-style escaping does not hide a match. Arguments are checked as a whole (`params`). For results the whole reply is checked, including `content[].text`, `structuredContent` and error messages. A top-level `id` is left alone so the reply still matches its request.
+- Strings are checked after JSON decoding, in every string value and object key, so `\u0041`-style escaping does not hide a match. Arguments are checked as a whole (`params`). For results the whole reply is checked, including `content[].text`, `structuredContent` and error messages.
 - Both plain JSON replies and `text/event-stream` replies are checked; a stream is checked one event at a time. Non-text content (images, audio, base64 blobs) is not decoded.
-- With `redact` the reply is rewritten with its key order and duplicate keys kept. A reply with no findings is forwarded byte for byte.
-- A reply the gateway cannot read as JSON is refused with the reason code `dlp_uninspectable` when `results` is `block` or `redact`, the same fail-closed rule as the rest of inspection. With `warn` it is forwarded unchecked. The gateway asks backends for uncompressed replies so it can read them.
+- With `redact` the reply is rewritten with its key order and duplicate keys kept. A plain JSON reply with no findings is forwarded byte for byte. An event stream is always re-emitted event by event, so line endings become LF and `data:` fields are normalised, and a `data:` line that is not JSON (a keepalive such as `data: ping`) ends the stream with `dlp_uninspectable` when `results` is `block` or `redact`.
+- A request that is not a tool call but opens or resumes a stream (a `GET`) has its JSON and event-stream replies checked the same way. Batches, duplicate or case-variant keys and a byte order mark are refused with `400` while `inspection.dlp` is on, so a request cannot be read one way by the gateway and another by the backend.
+- A reply the gateway cannot read as JSON is refused with the reason code `dlp_uninspectable` when `results` is `block` or `redact`, the same fail-closed rule as the rest of inspection. With `warn` it is forwarded unchecked, which also applies to JSON nested deeper than 10,000 levels. The gateway asks backends for uncompressed replies so it can read them.
 - The response cache stores the body the client received: after `redact`, and never a blocked reply. With `warn`, a cached reply is checked again on each hit so the audit entry still carries the finding.
 - On an SSE stream `block` cannot change the status that was already sent: the stream ends with a JSON-RPC error event instead.
 - Findings are written to the audit entry as `"dlp": {"<rule id>": <count>}` and counted in `mcpx_dlp_findings_total`. The matched text is never logged. See [observability](observability.md).

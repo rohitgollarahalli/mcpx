@@ -42,8 +42,8 @@ const (
 	// CodeDLPResult: inspection.dlp.results is block and a tool result
 	// matched a rule (HTTP 502; the reply is replaced by a JSON-RPC error).
 	CodeDLPResult Code = "dlp_result"
-	// CodeDLPUninspectable: inspection.dlp is block and the gateway could not
-	// read the message as JSON, so it could not be checked (fail closed).
+	// CodeDLPUninspectable: inspection.dlp is block (or results is redact) and
+	// the gateway could not read the message as JSON, so it could not be checked (fail closed).
 	CodeDLPUninspectable Code = "dlp_uninspectable"
 )
 

@@ -308,7 +308,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		g.audit.Log(entry)
 		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
 	}
-	mreq, rej := screen(body, g.policy.Configured(sn, client), g.inspect)
+	mreq, rej := screen(body, g.policy.Configured(sn, client) || g.dlp != nil, g.inspect)
 	if rej != nil {
 		reject(rej.method, rej.reason, rej.rpcCode)
 		return
@@ -859,7 +859,9 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	if limitErr != nil || info == nil {
 		return limitErr
 	}
-	if g.dlpResults() && info.method == mcp.MethodToolsCall && !g.dlp.allow[info.tool] {
+	// info.method is empty for a request that is not an MCP message (a GET
+	// that resumes or opens a stream): its replies are checked too.
+	if g.dlpResults() && (info.method == mcp.MethodToolsCall || info.method == "") && !g.dlp.allow[info.tool] {
 		return g.dlpResponse(resp, info)
 	}
 	if inspecting {

@@ -411,3 +411,71 @@ func TestDLP_CustomRule(t *testing.T) {
 		t.Fatalf("body %s", body)
 	}
 }
+
+func TestDLP_AmbiguousRequestsCannotSkipTheArgumentCheck(t *testing.T) {
+	e := newDLPEnv(t, &config.DLPConfig{Arguments: "block", Results: "block"}, false, jsonReply("ok"))
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"a":"` + secret + `"}}`
+	for name, body := range map[string]string{
+		"batch":            `[` + call + `}]`,
+		"duplicate method": strings.TrimSuffix(call, "}") + `,"method":"ping"}`,
+		"case variant key": strings.TrimSuffix(call, "}") + `,"Params":{"name":"echo"}}`,
+		"bom":              "\xef\xbb\xbf" + call + `}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		e.gw.ServeHTTP(rec, req)
+		if rec.Code < 400 {
+			t.Errorf("%s: status %d, want a refusal", name, rec.Code)
+		}
+	}
+	if e.calls.Load() != 0 {
+		t.Fatalf("backend reached %d times", e.calls.Load())
+	}
+}
+
+func TestDLP_StreamResumeGetIsChecked(t *testing.T) {
+	e := newDLPEnv(t, &config.DLPConfig{Results: "block"}, false, sseReply(
+		"data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"t\":\""+secret+"\"}}\n\n"))
+	req := httptest.NewRequest(http.MethodGet, "/mcp/up/", nil)
+	req.Header.Set("Last-Event-ID", "4")
+	rec := httptest.NewRecorder()
+	e.gw.ServeHTTP(rec, req)
+	if strings.Contains(rec.Body.String(), secret) {
+		t.Fatalf("secret reached the client: %s", rec.Body)
+	}
+}
+
+func TestDLP_SSEWithContentLengthIsServedWhole(t *testing.T) {
+	ev := "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"t\":\"" + secret + "\"}}\r\n\r\n"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", fmt.Sprint(len(ev)))
+		io.WriteString(w, ev)
+	}))
+	t.Cleanup(up.Close)
+	e := buildDLPEnv(t, config.ServerConfig{Name: "up", URL: up.URL, Transport: "http"}, &config.DLPConfig{Results: "redact"}, false, &atomic.Int64{})
+	front := httptest.NewServer(e.gw)
+	t.Cleanup(front.Close)
+	resp, err := http.Post(front.URL+"/mcp/up/", "application/json",
+		strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echo"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || !strings.Contains(string(b), "[REDACTED:aws_access_key_id]") || strings.Contains(string(b), secret) {
+		t.Fatalf("body %q err %v", b, err)
+	}
+}
+
+func TestDLP_SecretInIDAndErrorStatusKept(t *testing.T) {
+	e := newDLPEnv(t, &config.DLPConfig{Results: "redact"}, false, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, `{"jsonrpc":"2.0","id":7,"id":"`+secret+`","error":{"code":-1,"message":"bad `+secret+`"}}`)
+	})
+	rec := e.call("up", "echo", `{}`)
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), secret) {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body)
+	}
+}

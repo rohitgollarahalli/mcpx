@@ -24,7 +24,7 @@ func TestBuiltinRules(t *testing.T) {
 		{"aws asia", "ASIAIOSFODNN7EXAMPLE", "aws_access_key_id", true},
 		{"aws too short", "AKIAIOSFODNN7EXAM", "aws_access_key_id", false},
 		{"aws lowercase", "akiaiosfodnn7example", "aws_access_key_id", false},
-		{"aws embedded in word", "XAKIAIOSFODNN7EXAMPLE", "aws_access_key_id", false},
+
 		{"github ghp", "ghp_" + strings.Repeat("a1B2", 9), "github_token", true},
 		{"github pat", "github_pat_11ABCDEFG0abcdefghijkl_" + strings.Repeat("x", 30), "github_token", true},
 		{"github too short", "ghp_abc123", "github_token", false},
@@ -41,6 +41,15 @@ func TestBuiltinRules(t *testing.T) {
 		{"pem certificate is fine", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----", "private_key", false},
 		{"card visa test", "card 4111 1111 1111 1111 ok", "payment_card", true},
 		{"card dashes", "4111-1111-1111-1111", "payment_card", true},
+		{"card then cvv", "4111111111111111 123", "payment_card", true},
+		{"card inside long digit run", "41111111111111111234", "payment_card", false},
+		{"card after letter", "x4111111111111111", "payment_card", true},
+		{"iban then currency", "IBAN DE89370400440532013000 EUR", "iban", true},
+		{"iban spaced then code", "DE89 3704 0044 0532 0130 00 ABCD", "iban", true},
+		{"aws after underscore", "key_AKIAIOSFODNN7EXAMPLE_x", "aws_access_key_id", true},
+		{"github after underscore", "tok_ghp_" + strings.Repeat("a1B2", 9), "github_token", true},
+		{"pgp private key", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nabc\n-----END " + "PGP PRIVATE KEY BLOCK-----", "private_key", true},
+		{"pgp public key", "-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----", "private_key", false},
 		{"card bad luhn", "4111 1111 1111 1112", "payment_card", false},
 		{"card all same", "0000000000000000", "payment_card", false},
 		{"card too short", "411111111111", "payment_card", false},
@@ -103,12 +112,12 @@ func TestCustomRules(t *testing.T) {
 
 func TestRedactJSON(t *testing.T) {
 	s := scanner(t, nil)
-	in := `{"id":"AKIAIOSFODNN7EXAMPLE","jsonrpc":"2.0","result":{"content":[{"type":"text","text":"k=AKIAIOSFODNN7EXAMPLE <b>"}],"n":1.50,"ok":true,"z":null}}`
+	in := `{"id":7,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"k=AKIAIOSFODNN7EXAMPLE <b>"}],"n":1.50,"ok":true,"z":null}}`
 	out, f, err := s.RedactJSON([]byte(in))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"id":"AKIAIOSFODNN7EXAMPLE","jsonrpc":"2.0","result":{"content":[{"type":"text","text":"k=[REDACTED:aws_access_key_id] <b>"}],"n":1.50,"ok":true,"z":null}}`
+	want := `{"id":7,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"k=[REDACTED:aws_access_key_id] <b>"}],"n":1.50,"ok":true,"z":null}}`
 	if string(out) != want || f["aws_access_key_id"] != 1 {
 		t.Fatalf("got  %s\nwant %s\nf=%v", out, want, f)
 	}
