@@ -33,6 +33,8 @@ func TestDispatchCommand(t *testing.T) {
 		{name: "unknown shows usage on stderr", args: []string{"nope", "-c", "x"}, handled: true, code: 2, wantErr: "USAGE-TEXT", notInOut: "USAGE-TEXT"},
 		{name: "empty word is unknown", args: []string{""}, handled: true, code: 2, wantErr: "unknown command"},
 		{name: "config path after flag is not a command", args: []string{"-c", "scan"}, handled: false},
+		{name: "lone dash is unknown", args: []string{"-"}, handled: true, code: 2, wantErr: "unknown command"},
+		{name: "help scan shows scan usage", args: []string{"help", "scan"}, handled: true, code: 0, wantErr: "Usage: mcpx scan"},
 		{name: "scan help exits 0", args: []string{"scan", "-h"}, handled: true, code: 0},
 	}
 	for _, tc := range tests {
@@ -68,5 +70,19 @@ func TestUsageListsSubcommands(t *testing.T) {
 		if !strings.Contains(b.String(), want) {
 			t.Errorf("usage missing %q:\n%s", want, b.String())
 		}
+	}
+}
+
+func TestRejectExtraArgs(t *testing.T) {
+	usage := func(w io.Writer) { io.WriteString(w, "USAGE-TEXT\n") }
+	var b bytes.Buffer
+	if rejectExtraArgs(nil, &b, usage) || b.Len() != 0 {
+		t.Fatal("no extra args must pass silently")
+	}
+	if !rejectExtraArgs([]string{"scna"}, &b, usage) {
+		t.Fatal("stray word must be rejected")
+	}
+	if !strings.Contains(b.String(), `unexpected argument "scna"`) || !strings.Contains(b.String(), "USAGE-TEXT") {
+		t.Errorf("bad message: %q", b.String())
 	}
 }

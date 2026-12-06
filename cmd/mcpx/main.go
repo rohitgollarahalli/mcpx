@@ -72,6 +72,9 @@ func main() {
 		os.Exit(code)
 	}
 	flag.Parse()
+	if rejectExtraArgs(flag.Args(), os.Stderr, writeUsage) {
+		os.Exit(cliExitUsage)
+	}
 
 	if *showVersion {
 		fmt.Println(versionString())

@@ -87,7 +87,7 @@ mcpx -version                    # print the version (also: mcpx version)
 mcpx --help                      # list commands and flags (also: mcpx help)
 ```
 
-The first word may be a command: `scan`, `version` or `help`. Any other bare word (for example a typo such as `mcpx scna`) prints `unknown command`, the usage and exits with status 2 instead of starting the gateway.
+The first word may be a command: `scan`, `version` or `help`. Any other first word (for example a typo such as `mcpx scna`) prints `unknown command`, the usage and exits with status 2 instead of starting the gateway. A stray word after the flags (`mcpx -c x.yaml scna`) is rejected the same way (`unexpected argument`).
 
 | Flag | Default | Meaning |
 |---|---|---|
