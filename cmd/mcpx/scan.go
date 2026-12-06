@@ -137,7 +137,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return scanExitSignal
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "mcpx scan: %v\n", err)
+		fmt.Fprintf(stderr, "mcpx scan: %s\n", scan.SafeText(err.Error()))
 		return scanExitError
 	}
 

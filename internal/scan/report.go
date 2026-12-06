@@ -407,7 +407,7 @@ func (r *Report) WriteGatewayConfig(w io.Writer) {
 		wrote++
 
 		fmt.Fprintf(w, "  - name: %s\n", q(name))
-		fmt.Fprintf(w, "    # from %s (%s)\n", tildify(s.Source), s.Client)
+		fmt.Fprintf(w, "    # from %s (%s)\n", SafeText(tildify(s.Source)), SafeText(s.Client))
 		if s.Transport == "stdio" {
 			fmt.Fprintln(w, "    transport: stdio")
 			fmt.Fprintf(w, "    command: %s\n", q(s.Command))

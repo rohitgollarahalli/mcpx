@@ -69,3 +69,32 @@ func TestSarifFingerprintKeepsRawServerName(t *testing.T) {
 		t.Errorf("SARIF fingerprint changed, want the raw server name:\n%s", b.String())
 	}
 }
+
+func TestTextReportSanitizesAllBranches(t *testing.T) {
+	r := &Report{
+		Configs: []ConfigFile{{Path: "/x/" + hostileName + ".json", Client: hostileName, Servers: -1}, {Path: "/y/" + hostileName, Client: hostileName, Servers: 1}},
+		Servers: []ServerResult{
+			{Server: Server{Name: hostileName, Transport: "http", URL: "http://h/" + hostileName}, Tools: []string{"a" + hostileName, "b" + hostileName}, Error: "late " + hostileName},
+		},
+		Findings: []Finding{
+			{RuleID: "MCPX012", Rule: "high-risk-capability", Severity: SevInfo, Server: hostileName, Tool: "a" + hostileName, Location: "loc" + hostileName, Message: "m" + hostileName},
+			{RuleID: "MCPX001", Rule: "hidden-unicode", Severity: SevHigh, Server: hostileName, Location: "loc" + hostileName, Message: "m", Evidence: "ev" + hostileName},
+		},
+	}
+	for _, o := range []TextOptions{{}, {Verbose: true}} {
+		assertSafeTerminalText(t, text(r, o))
+	}
+	r.Servers[0].Source, r.Servers[0].Client = "/z/"+hostileName, hostileName
+	var b strings.Builder
+	r.WriteGatewayConfig(&b)
+	// The config is data (quoted values keep the name); comments must not
+	// carry raw control characters or break onto a new YAML line.
+	for _, bad := range []string{"\x1b", "\x07", "\u202E", "\t"} {
+		if strings.Contains(b.String(), bad) {
+			t.Errorf("emit-config contains %q:\n%q", bad, b.String())
+		}
+	}
+	if strings.Contains(b.String(), "# from /z/evilRED") == false {
+		t.Errorf("emit-config comment not sanitized:\n%s", b.String())
+	}
+}
