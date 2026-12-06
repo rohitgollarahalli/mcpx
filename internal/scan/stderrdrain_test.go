@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 
 func failingFetch(t *testing.T, script string, verbose *bytes.Buffer) (string, time.Duration) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
 	s := Server{Name: "x", Transport: "stdio", Command: "sh", Args: []string{"-c", script}}
 	start := time.Now()
 	var w io.Writer // stay a nil interface when not verbose
@@ -63,7 +67,7 @@ func TestStderrUnterminatedLastLine(t *testing.T) {
 
 // A grandchild that inherits stderr must not make a failed start slow (#153).
 func TestStderrHeldOpenByGrandchildIsFast(t *testing.T) {
-	msg, took := failingFetch(t, `echo "boom before exit" >&2; (sleep 3 >/dev/null </dev/null) & exit 1`, nil)
+	msg, took := failingFetch(t, `echo "boom before exit" >&2; (exec sleep 3 >/dev/null </dev/null) & exit 1`, nil)
 	if !strings.Contains(msg, "boom before exit") {
 		t.Fatalf("tail missing: %q", msg)
 	}

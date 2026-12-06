@@ -171,7 +171,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - `mcpx scan` and stdio backends: one over-long stderr line no longer hides
-  the lines after it. Each line is cut to 4 KiB and reading continues, so the
+  the lines after it. A line over 4 KiB keeps its first 1 KiB and last 3 KiB and reading continues, so the
   `(server said: ...)` text and `-v` output include the server's final error.
   When the text does not fit, the error keeps the end of it, not the start.
   (#150)

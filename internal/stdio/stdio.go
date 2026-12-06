@@ -328,6 +328,7 @@ func (c *Client) ensureStartedLocked() error {
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		c.lastErr = err
 		return err
 	}
@@ -337,6 +338,7 @@ func (c *Client) ensureStartedLocked() error {
 	// stall the exit path.
 	stderr, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		c.lastErr = err
 		return err
 	}
@@ -526,9 +528,12 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 // longer than this can lose the unread rest.
 const stderrExitGrace = 100 * time.Millisecond
 
-// stderrLineCap is the most of one stderr line that is kept; the rest of an
+// stderrLineCap is the most of one stderr line that is kept; the middle of an
 // over-long line is skipped and reading continues with the next line.
 const stderrLineCap = 4096
+
+// stderrLineHead is how much of the start of an over-long line is kept.
+const stderrLineHead = 1024
 
 // finishStderr gives the stderr reader a short grace after the child exited,
 // then closes the read end. It never blocks for long: where read deadlines are
@@ -556,9 +561,11 @@ func finishStderr(r *os.File, drained <-chan struct{}) {
 	}
 }
 
-// drainStderr reads the child's stderr line by line until EOF or error. Each
-// line is cut to stderrLineCap bytes and the remainder skipped, so memory stays
-// bounded while later lines still reach OnStderr. A final line without a
+// drainStderr reads the child's stderr line by line until EOF or error. A line
+// longer than stderrLineCap keeps its first stderrLineHead bytes and its last
+// stderrLineCap-stderrLineHead bytes with "..." between, and the middle is
+// skipped, so memory stays bounded while later lines still reach OnStderr and
+// an error printed at the end of a long line survives. A final line without a
 // newline is delivered too.
 func (c *Client) drainStderr(r io.Reader) {
 	deliver := func(b []byte) {
@@ -568,28 +575,49 @@ func (c *Client) drainStderr(r io.Reader) {
 		}
 		c.log().Info("stdio backend stderr", "server", c.name, "line", string(b))
 	}
+	const tailCap = stderrLineCap - stderrLineHead
 	br := bufio.NewReaderSize(r, 64*1024)
-	line := make([]byte, 0, stderrLineCap)
+	head := make([]byte, 0, stderrLineHead)
+	tail := make([]byte, 0, 2*tailCap)
+	cut := false
 	for {
 		chunk, err := br.ReadSlice('\n')
-		if room := stderrLineCap - len(line); room > 0 {
-			line = append(line, chunk[:min(room, len(chunk))]...)
+		if room := stderrLineHead - len(head); room > 0 {
+			n := min(room, len(chunk))
+			head = append(head, chunk[:n]...)
+			chunk = chunk[n:]
+		}
+		if len(chunk) > 0 {
+			tail = append(tail, chunk...)
+			if len(tail) > tailCap {
+				tail = append(tail[:0], tail[len(tail)-tailCap:]...)
+				cut = true
+			}
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
-			continue // still inside one long line; keep skipping
+			continue // still inside one long line
 		}
-		if n := len(line); n > 0 && line[n-1] == '\n' {
-			line = line[:n-1]
+		var line []byte
+		if cut {
+			line = append(append(append(make([]byte, 0, stderrLineCap+8), head...), " ... "...), trimEOL(tail)...)
+		} else {
+			line = trimEOL(append(append(make([]byte, 0, len(head)+len(tail)), head...), tail...))
 		}
 		if len(line) > 0 {
 			deliver(line)
 		}
-		line = line[:0]
+		head, tail, cut = head[:0], tail[:0], false
 		if err != nil {
 			// EOF, a read deadline or a closed pipe: nothing more to read.
 			return
 		}
 	}
+}
+
+// trimEOL removes one trailing "\n" and then one trailing "\r".
+func trimEOL(b []byte) []byte {
+	b = bytes.TrimSuffix(b, []byte("\n"))
+	return bytes.TrimSuffix(b, []byte("\r"))
 }
 
 // Probe reports backend health for /health: a running child is healthy and
