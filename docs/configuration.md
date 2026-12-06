@@ -193,7 +193,7 @@ inspection:
 |---|---|
 | `arguments` | Applies to `tools/call`. `warn` forwards the call and records the finding. `block` refuses it with `403`, the reason code `dlp_argument` and no backend call. There is no `redact` for arguments: changing what the model asked for without telling it is worse than refusing. |
 | `results` | Applies to the reply to a `tools/call`. `warn` records only. `redact` replaces each match with `[REDACTED:<rule>]`. `block` replaces the whole reply with a JSON-RPC error (reason code `dlp_result`): `502` for a reply that was a success, and the backend's own status when it was already an error. |
-| `builtin` | Rule groups. Unset means `private_key`, `jwt`, `cloud_keys`, `vcs_tokens`. `payment_card` and `iban` are opt-in, because a checksum on a long digit string still matches about one random number in ten. An empty list means no built-in rules. |
+| `builtin` | Rule groups. Unset means `private_key`, `jwt`, `cloud_keys`, `vcs_tokens`. `payment_card` and `iban` are opt-in, because a checksum on a long digit string still matches roughly one random number in ten, and more for lists of short numbers. An empty list means no built-in rules. |
 | `custom` | Your own [RE2](https://github.com/google/re2/wiki/Syntax) patterns (linear time, at most 64). `name` is 1 to 64 characters of `a-z`, `0-9`, `_`, `-` and is the rule id in audit, metrics and the redaction marker. A pattern that can match the empty string is refused. |
 | `allow_tools` | Tool names that skip both checks, for a tool whose job is to handle credentials. Matched on the bare tool name, so a tool of that name on any server is exempt. |
 

@@ -187,16 +187,26 @@ func (s *Scanner) matches(text string) []span {
 		if len(r.hints) > 0 && !containsAny(text, r.hints) {
 			continue
 		}
-		for _, loc := range r.re.FindAllStringIndex(text, -1) {
-			end := loc[1]
+		// A validator may accept less than the regex matched, so the search
+		// resumes where the accepted part ends: what follows may be another match.
+		for pos := 0; pos < len(text); {
+			loc := r.re.FindStringIndex(text[pos:])
+			if loc == nil {
+				break
+			}
+			start, end := pos+loc[0], pos+loc[1]
+			next := end
 			if r.validate != nil {
-				n := r.validate(text, loc[0], loc[1])
+				n := r.validate(text, start, end)
 				if n == 0 {
+					pos = start + 1
 					continue
 				}
-				end = loc[0] + n
+				end = start + n
+				next = end
 			}
-			all = append(all, span{loc[0], end, r.id})
+			all = append(all, span{start, end, r.id})
+			pos = next
 		}
 	}
 	if len(all) < 2 {
@@ -413,9 +423,16 @@ func digitsOnly(s string) string {
 // not all the same digit, passes the Luhn checksum (ISO/IEC 7812-1) and ends
 // at a separator or the end of the candidate, never in the middle of a digit run.
 func validCard(text string, start, end int) int {
+	if start > 0 && isDigit(text[start-1]) {
+		return 0 // the middle of a longer digit run
+	}
 	for e := end; e > start; e-- {
-		if e < end && text[e] != ' ' && text[e] != '-' {
-			continue
+		if e == end {
+			if end < len(text) && isDigit(text[end]) {
+				continue // the regex stopped inside a longer digit run
+			}
+		} else if (text[e] != ' ' && text[e] != '-') || len(digitsOnly(text[e:end])) > 4 {
+			continue // cut only at a separator, and drop at most a short tail (a CVV, a year)
 		}
 		if text[e-1] < '0' || text[e-1] > '9' {
 			continue
@@ -426,6 +443,8 @@ func validCard(text string, start, end int) int {
 	}
 	return 0
 }
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func luhnOK(d string) bool {
 	if len(d) < 13 || len(d) > 19 || strings.Count(d, d[:1]) == len(d) {

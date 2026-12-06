@@ -67,6 +67,25 @@ func TestBuiltinRules(t *testing.T) {
 	}
 }
 
+func TestSecondNumberAfterAcceptedPrefixIsFound(t *testing.T) {
+	s := scanner(t, Groups)
+	for in, want := range map[string]int{
+		"4111111111111111 4111111111111111":             2,
+		"4111 1111 1111 1111 4111 1111 1111 1111":       2,
+		"DE89370400440532013000 DE89370400440532013000": 2,
+		"order 41111111111111111109 shipped":            0, // Luhn-valid first 19 digits of a 20-digit run
+	} {
+		got := s.Scan(in)["payment_card"] + s.Scan(in)["iban"]
+		if got != want {
+			t.Errorf("%q: %d findings, want %d", in, got, want)
+		}
+	}
+	out, _ := s.Redact("4111111111111111 4111111111111111")
+	if strings.Contains(out, "4111") {
+		t.Errorf("second card leaked: %q", out)
+	}
+}
+
 func TestDefaultGroupsExcludeNumbers(t *testing.T) {
 	s := scanner(t, nil)
 	if n := s.Scan("4111 1111 1111 1111 DE89370400440532013000").Total(); n != 0 {
