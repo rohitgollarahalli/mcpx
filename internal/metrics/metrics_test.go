@@ -193,3 +193,24 @@ func TestCacheLookupToolLabelBounded(t *testing.T) {
 		t.Fatalf("cache series grew to %d", n)
 	}
 }
+
+func TestToolLabelLongNameFolds(t *testing.T) {
+	c := New()
+	c.RecordToolCall("fs", strings.Repeat("x", MaxToolLabelBytes+1), "allow", "")
+	c.RecordToolCall("fs", strings.Repeat("y", MaxToolLabelBytes), "allow", "")
+	body := getMetrics(t, c)
+	if strings.Contains(body, "xxxx") || !strings.Contains(body, `tool="other",decision="allow"} 1`) {
+		t.Fatalf("long name not folded:\n%s", body)
+	}
+	if !strings.Contains(body, strings.Repeat("y", MaxToolLabelBytes)) {
+		t.Fatal("name at the limit should keep its label")
+	}
+}
+
+func TestRealToolNamedOther(t *testing.T) {
+	c := New()
+	c.RecordToolCall("fs", "other", "allow", "")
+	if !strings.Contains(getMetrics(t, c), `tool="other",decision="allow"} 1`) {
+		t.Fatal("tool named other should be counted")
+	}
+}

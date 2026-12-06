@@ -26,9 +26,9 @@ type Collector struct {
 	authFailures    atomic.Int64
 	rateLimitHits   atomic.Int64
 	breakerTrips    atomic.Int64
-	breakerState    map[string]*atomic.Int64 // label: server; 0 closed, 1 open, 2 half-open
-	cacheLookups    map[string]*atomic.Int64 // label: server,tool,result (hit/miss)
-	dlpFindings     map[string]*atomic.Int64 // label: server,direction,rule,action
+	breakerState    map[string]*atomic.Int64       // label: server; 0 closed, 1 open, 2 half-open
+	cacheLookups    map[string]*atomic.Int64       // label: server,tool,result (hit/miss)
+	dlpFindings     map[string]*atomic.Int64       // label: server,direction,rule,action
 	toolLabels      map[string]map[string]struct{} // server -> tool names that own a label
 	cacheEvictions  atomic.Int64
 	cacheEntries    atomic.Int64
@@ -110,12 +110,17 @@ const MaxToolLabelsPerServer = 256
 // over the per-server cap.
 const OverflowToolLabel = "other"
 
+// MaxToolLabelBytes is the longest tool name that can be a label. A longer
+// name is counted as OverflowToolLabel, so a client cannot spend memory with
+// a few huge names (request bodies may be megabytes).
+const MaxToolLabelBytes = 128
+
 // boundTool returns the tool label to use: the name itself while the server
 // has fewer than MaxToolLabelsPerServer labelled names (or the name already
 // has one), else OverflowToolLabel.
 func (c *Collector) boundTool(server, tool string) string {
-	if tool == OverflowToolLabel {
-		return tool
+	if tool == OverflowToolLabel || len(tool) > MaxToolLabelBytes {
+		return OverflowToolLabel
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

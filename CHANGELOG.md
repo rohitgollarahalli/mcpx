@@ -146,7 +146,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on, only tools in the server's latest `tools/list` get their own series; other
   names, including calls refused as `tool_not_pinned` (which were not counted
   before), are counted as `tool="other"`. In all modes a server has at most 256
-  tool labels, the rest fold into `other`. Dashboards that list tools will show
+  tool labels, the rest fold into `other`. Deny-rate panels can rise because the
+  `tool_not_pinned` refusals are now counted. Dashboards that list tools will show
   an `other` entry. See
   [docs/observability.md](docs/observability.md#prometheus-metrics) (#84).
 
