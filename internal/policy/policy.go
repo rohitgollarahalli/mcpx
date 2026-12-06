@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -187,6 +188,11 @@ func evalArgRules(rules map[string]compiledArgRule, serverName string, tc *mcp.T
 			continue
 		}
 		s, scalar := normalize(val)
+		if scalar && s == "" {
+			if _, isNum := val.(json.Number); isNum {
+				return Result{Allowed: false, Code: CodeArgNumberUnsupported, Reason: fmt.Sprintf("tool %q argument %q is a number outside the range rules can compare exactly", tc.Name, arg)}
+			}
+		}
 		if !scalar {
 			return Result{Allowed: false, Code: CodeArgNonScalar, Reason: fmt.Sprintf("tool %q argument %q has a non-scalar value, which rules cannot evaluate", tc.Name, arg)}
 		}
@@ -261,10 +267,68 @@ func normalize(v any) (string, bool) {
 		return x, true
 	case bool:
 		return strconv.FormatBool(x), true
+	case json.Number:
+		// "" with ok=true marks a number that cannot be compared exactly; a
+		// real number never normalizes to the empty string.
+		s, _ := canonicalNumber(string(x))
+		return s, true
 	case float64:
 		return strconv.FormatFloat(x, 'f', -1, 64), true
 	default:
 		return "", false
+	}
+}
+
+// maxNumberExponent bounds the scientific exponent of a number the engine will
+// expand. Larger values would need unbounded memory and no backend reads them
+// as the same finite number anyway.
+const maxNumberExponent = 400
+
+// canonicalNumber rewrites a JSON number as plain decimal without changing its
+// value: no exponent, no leading zeros, no trailing zeros after the point, no
+// "+" sign, and a "-" kept (so -0 stays "-0"). It works on the digits, never
+// on float64, so every digit the client sent is kept. ok is false when the
+// scientific exponent is outside -400..400; the caller must fail closed.
+// The input must already be a valid JSON number.
+func canonicalNumber(text string) (string, bool) {
+	neg := strings.HasPrefix(text, "-")
+	text = strings.TrimPrefix(text, "-")
+	exp := 0
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		es := text[i+1:]
+		text = text[:i]
+		if len(strings.TrimLeft(strings.TrimLeft(es, "+-"), "0")) > 4 {
+			return "", false // exponent far out of range; avoids overflow
+		}
+		n, err := strconv.Atoi(es)
+		if err != nil {
+			return "", false
+		}
+		exp = n
+	}
+	intPart, frac, _ := strings.Cut(text, ".")
+	digits := intPart + frac
+	point := len(intPart) + exp // value = 0.<digits> * 10^... i.e. digits[:point] . digits[point:]
+	trimmed := strings.TrimLeft(digits, "0")
+	point -= len(digits) - len(trimmed)
+	digits = strings.TrimRight(trimmed, "0")
+	sign := ""
+	if neg {
+		sign = "-"
+	}
+	if digits == "" {
+		return sign + "0", true
+	}
+	if sci := point - 1; sci > maxNumberExponent || sci < -maxNumberExponent {
+		return "", false
+	}
+	switch {
+	case point <= 0:
+		return sign + "0." + strings.Repeat("0", -point) + digits, true
+	case point >= len(digits):
+		return sign + digits + strings.Repeat("0", point-len(digits)), true
+	default:
+		return sign + digits[:point] + "." + digits[point:], true
 	}
 }
 
