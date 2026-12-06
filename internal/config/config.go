@@ -68,8 +68,9 @@ type Config struct {
 	// cacheable is per-server and does reload. Enabling it globally caches
 	// nothing on its own: every cached tool is opted in under servers[].cache.
 	Cache *CacheConfig `yaml:"cache"`
-	// Limits caps backend replies so a broken or malicious backend cannot
-	// exhaust memory. Unset fields take safe defaults; see EffectiveLimits.
+	// Limits caps client requests and backend replies so a broken or malicious
+	// client or backend cannot exhaust memory. Unset fields take safe
+	// defaults; see EffectiveLimits.
 	Limits *LimitsConfig `yaml:"limits"`
 
 	// loadStarted is when Load began reading the file; see LoadStarted.
@@ -90,10 +91,9 @@ const (
 	MaxLimitValue = 1 << 30
 )
 
-// LimitsConfig caps what the gateway buffers or forwards, from a backend or
-// from a client. Zero
-// or unset means the default; negative values and values above MaxLimitValue
-// are config errors. There is no way to switch a limit off.
+// LimitsConfig caps what the gateway buffers or forwards, from a backend or a
+// client. Zero or unset means the default; negative values and values above
+// MaxLimitValue are config errors. There is no way to switch a limit off.
 type LimitsConfig struct {
 	// MaxToolsListBytes caps the size of one tools/list reply (default 16 MiB).
 	MaxToolsListBytes int64 `yaml:"max_tools_list_bytes"`

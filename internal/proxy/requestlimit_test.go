@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/proxy"
 	"github.com/rohitgollarahalli/mcpx/internal/ratelimit"
 )
 
@@ -178,13 +179,20 @@ func TestRequestBodyLimitStdio(t *testing.T) {
 	checkTooLarge(t, post(gw, callBody(t, reqLimit+1)), read)
 }
 
-// LimitRequestBody sits in front of the rate limiter, which reads the body
-// itself when per_tool is on. The limiter must never see an oversized body.
-func TestRequestBodyLimitMiddlewareBeforeRateLimit(t *testing.T) {
+// chain builds the production order: global limit, body cap, per-tool limit.
+func chain(gw *proxy.Gateway, rl *ratelimit.Limiter) http.Handler {
+	return rl.Global()(gw.LimitRequestBody(rl.PerTool()(gw)))
+}
+
+func newRL(rps float64, burst int) *ratelimit.Limiter {
+	return ratelimit.New(config.RateLimitConfig{Enabled: true, RPS: rps, Burst: burst, PerTool: true, ToolRPS: 1000, ToolBurst: 1000})
+}
+
+// The cap sits in front of the per-tool limiter, which reads the body itself.
+func TestRequestBodyLimitBeforePerToolLimit(t *testing.T) {
 	up, rec := bodyCountingUpstream(t)
 	gw, read := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, &config.LimitsConfig{MaxRequestBytes: reqLimit})
-	rl := ratelimit.New(config.RateLimitConfig{Enabled: true, RPS: 1000, Burst: 1000, PerTool: true, ToolRPS: 1000, ToolBurst: 1000})
-	h := gw.LimitRequestBody(rl.Middleware()(gw))
+	h := chain(gw, newRL(1000, 1000))
 
 	src := &countingReader{r: io.LimitReader(zeros{}, 1<<30)}
 	req := httptest.NewRequest(http.MethodPost, "/mcp/up/", src)
@@ -200,5 +208,85 @@ func TestRequestBodyLimitMiddlewareBeforeRateLimit(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(callBody(t, reqLimit))))
 	if w.Code != http.StatusOK || rec.bytes.Load() != reqLimit {
 		t.Fatalf("exact limit through the chain: %d, upstream got %d bytes", w.Code, rec.bytes.Load())
+	}
+}
+
+// A request over the global rate limit is refused before its body is read.
+func TestGlobalRateLimitBeforeBodyRead(t *testing.T) {
+	up, _ := bodyCountingUpstream(t)
+	gw, _ := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, &config.LimitsConfig{MaxRequestBytes: reqLimit})
+	h := chain(gw, newRL(0.001, 1))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(callBody(t, 100)))) // spends the token
+
+	src := &countingReader{r: io.LimitReader(zeros{}, 1<<20)}
+	req := httptest.NewRequest(http.MethodPost, "/mcp/up/", src)
+	req.ContentLength = -1
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", w.Code)
+	}
+	if n := src.n.Load(); n != 0 {
+		t.Errorf("read %d body bytes of a rate-limited request", n)
+	}
+}
+
+// An oversized request costs a global token, so spamming them gets throttled.
+func TestOversizedRequestsCostRateLimitTokens(t *testing.T) {
+	up, _ := bodyCountingUpstream(t)
+	gw, _ := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, &config.LimitsConfig{MaxRequestBytes: reqLimit})
+	h := chain(gw, newRL(0.001, 3))
+	var codes []int
+	for i := 0; i < 5; i++ {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(callBody(t, reqLimit+1))))
+		codes = append(codes, w.Code)
+	}
+	want := []int{413, 413, 413, 429, 429}
+	for i := range want {
+		if codes[i] != want[i] {
+			t.Fatalf("statuses = %v, want %v", codes, want)
+		}
+	}
+}
+
+// The audit entry never carries a client-chosen server name.
+func TestRequestTooLargeAuditServerName(t *testing.T) {
+	up, _ := bodyCountingUpstream(t)
+	gw, read := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, &config.LimitsConfig{MaxRequestBytes: reqLimit})
+	h := gw.LimitRequestBody(gw)
+	for path, want := range map[string]string{"/mcp/up/": "up", "/mcp/evil%0Aname/": "", "/mcp/nope": ""} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, path, strings.NewReader(callBody(t, reqLimit+1))))
+		if got := lastAudit(t, read)["server"]; got != want {
+			t.Errorf("%s: audit server = %q, want %q", path, got, want)
+		}
+	}
+}
+
+type failingReader struct{ sent bool }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if !f.sent {
+		f.sent = true
+		return copy(p, `{"jsonrpc":"2.0","id":1,"met`), nil
+	}
+	return 0, io.ErrUnexpectedEOF
+}
+
+// A body that breaks part-way is answered 400 and never handed on.
+func TestRequestBodyReadErrorNotForwarded(t *testing.T) {
+	up, rec := bodyCountingUpstream(t)
+	gw, _ := limitGateway(t, config.ServerConfig{URL: up.URL, Transport: "http"}, nil, nil)
+	reached := false
+	h := gw.LimitRequestBody(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	req := httptest.NewRequest(http.MethodPost, "/mcp/up/", &failingReader{})
+	req.ContentLength = -1
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "failed to read request body") {
+		t.Fatalf("status %d body %s", w.Code, w.Body)
+	}
+	if reached || rec.hits.Load() != 0 {
+		t.Fatal("a half-read body was passed on")
 	}
 }

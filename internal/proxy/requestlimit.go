@@ -11,11 +11,13 @@ import (
 
 	"github.com/rohitgollarahalli/mcpx/internal/audit"
 	"github.com/rohitgollarahalli/mcpx/internal/auth"
+	"github.com/rohitgollarahalli/mcpx/internal/httperr"
 	"github.com/rohitgollarahalli/mcpx/internal/policy"
 )
 
-// readRequestBody reads the whole request body, at most limit bytes. tooBig is true
-// when the body is longer than limit: a declared Content-Length over the limit
+// readRequestBody reads the whole request body, which may be up to limit bytes
+// long (a body of exactly limit bytes is allowed). tooBig is true when it is
+// longer than limit: a declared Content-Length over the limit
 // is refused without reading anything, and a body with no length stops at
 // limit+1 bytes (http.MaxBytesReader). Nothing of an oversized body is returned.
 func readRequestBody(w http.ResponseWriter, r *http.Request, limit int64) (body []byte, tooBig bool, err error) {
@@ -33,23 +35,30 @@ func readRequestBody(w http.ResponseWriter, r *http.Request, limit int64) (body 
 	return body, false, err
 }
 
-// LimitRequestBody enforces limits.max_request_bytes on every request to the
-// gateway, with policy and inspection on or off. It reads the body once, up to
-// the limit, and hands the handlers behind it a bounded copy, so nothing
-// behind it (the per-tool rate limiter, the gateway, the stdio and OpenAPI
-// bridges) can be made to buffer more. Place it behind authentication and in
-// front of the rate limiter. Request bodies are never decompressed by the
-// gateway, so the limit counts the bytes on the wire.
+// LimitRequestBody enforces limits.max_request_bytes on every request that
+// reaches it (in the gateway, every request to /mcp/), with policy and
+// inspection on or off. It reads the body once, up to the limit, and hands the
+// handlers behind it a bounded copy, so nothing behind it (the per-tool rate
+// limiter, the gateway, the stdio and OpenAPI bridges) can be made to buffer
+// more. Place it behind authentication and the global rate limiter and in
+// front of the per-tool rate limiter. Request bodies are never decompressed
+// by the gateway, so the limit counts the bytes on the wire.
 func (g *Gateway) LimitRequestBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		body, tooBig, err := readRequestBody(w, r, g.limits.MaxRequestBytes)
 		if tooBig {
 			name := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/mcp/"), "/", 2)[0]
-			g.refuseTooLarge(w, r, name, time.Now())
+			if _, ok := g.servers[name]; !ok {
+				name = "" // never log a client-chosen name
+			}
+			g.refuseTooLarge(w, r, name, start)
 			return
 		}
 		if err != nil {
-			next.ServeHTTP(w, r) // let the handler report the read failure its own way
+			// The client went away or sent a broken body part-way. Never hand
+			// a half-read body to the handlers behind.
+			httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "failed to read request body")
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
