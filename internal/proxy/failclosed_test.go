@@ -80,7 +80,7 @@ func TestGateway_PolicyFailsClosed(t *testing.T) {
 		"trailing NEL":            `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}` + "\u0085",
 		"only FF":                 "\x0c",
 		// (c) duplicate argument keys (case variants are policy denials, see TestGateway_ArgumentCaseVariantsDenied)
-		"argument duplicate":      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/etc/shadow","path":"/safe"}}}`,
+		"argument duplicate": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/etc/shadow","path":"/safe"}}}`,
 	}
 	modes := map[string]func() *config.InspectionConfig{
 		"inspection off": func() *config.InspectionConfig { return nil },
