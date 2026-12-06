@@ -425,6 +425,12 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	g.audit.Log(entry)
 }
 
+// jsonSpace is the whitespace JSON allows around a value (RFC 8259). Trimming
+// anything more (bytes.TrimSpace also strips \v, \f, U+0085 and U+00A0) would
+// validate bytes that the later parse of the untrimmed body rejects, so the
+// request would skip policy while a lenient backend still reads it.
+const jsonSpace = " \t\r\n"
+
 // safeRPCID returns the request's id exactly as sent when it is a string, a
 // number the gateway accepts as an id, or null, and nil (null) otherwise, so a
 // rejection can be matched by the client without echoing an odd value.
@@ -485,7 +491,7 @@ func ambiguousRequest(body []byte) (string, int) {
 	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
 		return "request body starts with a byte order mark", parseErr
 	}
-	t := bytes.TrimSpace(body)
+	t := bytes.Trim(body, jsonSpace)
 	if len(t) == 0 {
 		return "", 0
 	}
@@ -551,7 +557,7 @@ func ambiguousRequest(body []byte) (string, int) {
 // responses are not judged, so existing clients are not affected.
 func policyAmbiguousRequest(body []byte) (string, int) {
 	const parseErr, invalid = -32700, -32600
-	t := bytes.TrimSpace(body)
+	t := bytes.Trim(body, jsonSpace)
 	if len(t) == 0 {
 		return "", 0
 	}

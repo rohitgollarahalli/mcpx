@@ -90,8 +90,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
       `arguments` `null` or absent still works);
     - a body that is not one JSON-RPC message Go can read: a batch array,
       invalid UTF-8, a byte order mark, trailing data, invalid JSON, `jsonrpc`
-      or `method` of the wrong type, an `id` that is not a float64 such as
-      `1e999`;
+      or `method` of the wrong type, an `id` that overflows a float64
+      such as `1e999`, or whitespace other than space, tab, CR and LF around
+      the message (`\f`, `\v`, NBSP, NEL);
     - top-level `jsonrpc`, `id`, `method` or `params` keys that are duplicated
       or differ only in case (`Params`).
     Compatibility: requests that fail to parse used to be forwarded and now

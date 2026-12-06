@@ -70,6 +70,15 @@ func TestGateway_PolicyFailsClosed(t *testing.T) {
 		"method number":           `{"jsonrpc":"2.0","id":1,"method":5,"params":{"name":"rm"}}`,
 		"invalid utf-8":           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\xff\"}}",
 		"params nested duplicate": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"o":{"a":1,"a":2}}}}`,
+		"leading VT":       "\x0b" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"leading FF":       "\x0c" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"leading NBSP":     "\u00a0" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"leading NEL":      "\u0085" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"trailing VT":      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}` + "\x0b",
+		"trailing FF":      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}` + "\x0c",
+		"trailing NBSP":    `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}` + "\u00a0",
+		"trailing NEL":     `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}` + "\u0085",
+		"only FF":          "\x0c",
 		"argument duplicate":      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/etc/shadow","path":"/safe"}}}`,
 	}
 	modes := map[string]func() *config.InspectionConfig{
@@ -125,6 +134,7 @@ func TestGateway_PolicyAllowsLegitimateTraffic(t *testing.T) {
 		"tools/call empty args":   `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"other","arguments":{}}}`,
 		"tools/call unicode":      `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"other","arguments":{"q":"héllo wörld 日本語 😀","é":1,"É2":2}}}`,
 		"tools/call nested keys":  `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"other","arguments":{"o":{"a":1,"A":2}}}}`,
+		"JSON whitespace around": " \t\r\n" + `{"jsonrpc":"2.0","id":13,"method":"ping"}` + " \t\r\n",
 		"leading whitespace":      "  \n" + `{"jsonrpc":"2.0","id":10,"method":"ping"}`,
 		"client result":           `{"jsonrpc":"2.0","id":11,"result":{"roots":[]}}`,
 		"params with other cases": `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"other","_meta":{"progressToken":1}}}`,

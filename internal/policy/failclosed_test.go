@@ -54,3 +54,23 @@ func TestEngine_Configured(t *testing.T) {
 		}
 	}
 }
+
+// Only tools with tool_rules get the case-folding check; other tools keep
+// working with keys that differ only in case.
+func TestEvaluate_CaseVariantArgsWithoutRules(t *testing.T) {
+	e := policy.New([]config.ServerConfig{{Name: "s", Policy: &config.Policy{
+		DenyTools: []string{"rm"},
+		ToolRules: map[string]config.ToolRule{"ruled": {Args: map[string]config.ArgRule{"path": {Prefix: "/safe"}}}},
+	}}}, nil)
+	call := func(tool, args string) *mcp.Request {
+		return &mcp.Request{Method: mcp.MethodToolsCall, Params: json.RawMessage(`{"name":"` + tool + `","arguments":` + args + `}`)}
+	}
+	if res := e.Evaluate("s", "", call("plain", `{"id":1,"ID":2,"a":1,"A":2}`)); !res.Allowed {
+		t.Errorf("tool without rules denied: %s", res.Reason)
+	}
+	for _, args := range []string{`{"Path":"/etc"}`, `{"path":"/safe","Path":"/etc"}`, `{"path":"/safe","a":1,"A":2}`} {
+		if res := e.Evaluate("s", "", call("ruled", args)); res.Allowed {
+			t.Errorf("ruled tool allowed with %s", args)
+		}
+	}
+}
