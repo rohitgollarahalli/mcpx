@@ -480,7 +480,18 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	// is never wrapped: clients read it before they have a token.
 	opsRoute := func(h http.Handler) http.Handler { return statusRoute(h) }
 	if cfg.Ops != nil && cfg.Ops.RequireAuth {
-		opsRoute = func(h http.Handler) http.Handler { return statusRoute(authMW(h)) }
+		opsRoute = func(h http.Handler) http.Handler {
+			// Failed logins here count in mcpx_auth_failures_total, like
+			// failures on /mcp/, so guessing against /metrics shows up.
+			counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+				authMW(h).ServeHTTP(rw, r)
+				if rw.statusCode == http.StatusUnauthorized {
+					mc.RecordAuthFailure()
+				}
+			})
+			return statusRoute(counted)
+		}
 	}
 
 	mux := http.NewServeMux()

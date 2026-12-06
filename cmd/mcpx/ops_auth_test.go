@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -111,9 +112,27 @@ func TestOpsRequireAuthPathTricks(t *testing.T) {
 	// Paths the mux does not route to an ops handler must not return data;
 	// the ones it cleans or redirects must not skip auth.
 	for _, p := range []string{"/metrics/", "//metrics", "/metrics/../health", "/Metrics", "/health/", "/./servers", "/metrics%2f"} {
-		c := req(h, http.MethodGet, p, nil)
-		if c == http.StatusOK {
-			t.Errorf("%s served 200 without credentials", p)
+		r := httptest.NewRequest(http.MethodGet, p, nil)
+		r.Host = "localhost:8080"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code == http.StatusOK || strings.Contains(w.Body.String(), "mcpx_") || strings.Contains(w.Body.String(), "real") {
+			t.Errorf("%s leaked data without credentials: %d %s", p, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestOpsRequireAuthNamedClientsAndFailureCount(t *testing.T) {
+	a := &config.AuthConfig{Enabled: true, Type: "bearer", Clients: []config.ClientCredential{{Name: "prom", Token: "prom-" + "secret"}}}
+	h, mc := testHandler(t, opsCfg(t, true, a))
+	if c := req(h, http.MethodGet, "/metrics", map[string]string{"Authorization": "Bearer prom-secret"}); c != http.StatusOK {
+		t.Fatalf("named client: %d", c)
+	}
+	req(h, http.MethodGet, "/metrics", nil)
+	req(h, http.MethodGet, "/servers", map[string]string{"Authorization": "Bearer nope"})
+	w := httptest.NewRecorder()
+	mc.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(w.Body.String(), "mcpx_auth_failures_total 2") {
+		t.Errorf("auth failures on ops routes not counted:\n%s", w.Body.String())
 	}
 }
