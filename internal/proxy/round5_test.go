@@ -122,9 +122,11 @@ func TestGateway_RejectsRequestIDsThatCannotBeMatched(t *testing.T) {
 			}
 		})
 	}
-	t.Run("63 digits ok", func(t *testing.T) {
+	t.Run("60 digits ok", func(t *testing.T) {
+		id := strings.Repeat("1", 60)
+		srv := replyServer(t, reply{200, hdr("Content-Type", "application/json"), listFor([]byte(id))})
 		gw := newGateway(t, srv.URL, nil, &config.InspectionConfig{}, integrity.ModeEnforce)
-		if rec := post(gw, `{"jsonrpc":"2.0","id":`+strings.Repeat("1", 60)+`,"method":"tools/list"}`); rec.Code != 200 {
+		if rec := post(gw, `{"jsonrpc":"2.0","id":`+id+`,"method":"tools/list"}`); rec.Code != 200 {
 			t.Errorf("status = %d", rec.Code)
 		}
 	})

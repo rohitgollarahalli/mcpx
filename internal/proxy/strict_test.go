@@ -31,6 +31,7 @@ func TestGateway_RejectsUnparseableRequests(t *testing.T) {
 		"trailing garbage":          `{"jsonrpc":"2.0","id":1,"method":"tools/list"} x`,
 		"invalid utf-8":             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"delete_file\\xff\"}}",
 		"id object":                 `{"jsonrpc":"2.0","id":{},"method":"tools/list"}`,
+		"id null":                   `{"jsonrpc":"2.0","id":null,"method":"tools/list"}`,
 		"id bool":                   `{"jsonrpc":"2.0","id":true,"method":"tools/list"}`,
 		"method not string":         `{"jsonrpc":"2.0","id":1,"method":5}`,
 		"empty method":              `{"jsonrpc":"2.0","id":1,"method":""}`,
@@ -68,15 +69,15 @@ func TestGateway_RejectsUnparseableRequests(t *testing.T) {
 // Valid messages still pass strict parsing, including client responses to
 // server requests (no method) and notifications.
 func TestGateway_StrictRequestParsingAllowsValidMessages(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, plainList(goodTool))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		io.WriteString(w, listFor(mcp.RawID(b)))
 	}))
 	t.Cleanup(srv.Close)
 	bodies := map[string]string{
 		"client result":    `{"jsonrpc":"2.0","id":3,"result":{"roots":[]}}`,
 		"client error":     `{"jsonrpc":"2.0","id":"s-1","error":{"code":-32601,"message":"no"}}`,
 		"notification":     `{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		"null id":          `{"jsonrpc":"2.0","id":null,"method":"tools/list"}`,
 		"big int id":       `{"jsonrpc":"2.0","id":9007199254740993,"method":"tools/list"}`,
 		"string id":        `{"jsonrpc":"2.0","id":"a","method":"tools/list"}`,
 		"leading space":    " \n" + `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + " \n",

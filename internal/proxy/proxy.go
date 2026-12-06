@@ -277,7 +277,9 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	mreq, _ := mcp.ParseRequest(body)
 	// Policy reads tools/call params with Go's decoder, which matches keys
 	// case-insensitively and keeps the last duplicate; a backend may not.
-	// Refuse a call whose name or arguments are ambiguous, inspection or not.
+	// Refuse a call whose name or arguments are ambiguous, with or without
+	// inspection. Only the params keys are checked here; ambiguity in the
+	// top-level keys with inspection off is tracked in #50.
 	if mreq != nil && mreq.Method == mcp.MethodToolsCall && ambiguousToolCallParams(mreq.Params) {
 		entry.Method = mreq.Method
 		entry.Allowed = false
@@ -496,7 +498,9 @@ func ambiguousRequest(body []byte) (string, int) {
 	if mcp.CheckNoDuplicateKeys(t) != nil || mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
 		return "request has duplicate or case-variant JSON-RPC keys", invalid
 	}
-	if id := bytes.TrimSpace(msg.ID); len(id) > 0 && !validRequestID(id) {
+	if id := bytes.TrimSpace(msg.ID); string(id) == "null" {
+		return "request id must not be null", invalid
+	} else if len(id) > 0 && !validRequestID(id) {
 		return "request id must be a string, null, or a number of at most 64 characters that fits a float64", invalid
 	}
 	if len(msg.Method) == 0 {
@@ -564,7 +568,7 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		g.setBreakerMetric(b.Name, br)
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		newBody, err := g.processToolsList(b.Name, entry.Client, respBody)
+		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil)
 		if err != nil {
 			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
 			entry.Allowed = false

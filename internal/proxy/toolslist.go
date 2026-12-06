@@ -104,7 +104,7 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 		}
 	}
 	resp.Body.Close()
-	out, err := g.processToolsList(info.server, info.client, body)
+	out, err := g.processToolsList(info.server, info.client, body, info.id)
 	if err != nil {
 		return block(err.Error())
 	}
@@ -364,6 +364,9 @@ func matchSSEMessage(data string, id json.RawMessage) ([]byte, error) {
 	case hasMethod && (hasResult || hasError):
 		return nil, errors.New("event is both a request and a response")
 	case hasMethod:
+		if idRaw, ok := m["id"]; ok && string(bytes.TrimSpace(idRaw)) != "null" {
+			return nil, errors.New("server request inside tools/list stream is not supported while inspecting")
+		}
 		return nil, nil
 	case !hasResult && !hasError:
 		return nil, errors.New("event is not a JSON-RPC message")
@@ -485,10 +488,24 @@ func errorOnlyReply(body []byte) ([]byte, bool) {
 // enabled), logs integrity violations to the audit trail, and returns a body
 // re-encoded from the parsed values, so that nothing the gateway did not see
 // reaches the client.
-func (g *Gateway) processToolsList(server, client string, body []byte) ([]byte, error) {
+func (g *Gateway) processToolsList(server, client string, body []byte, wantID json.RawMessage) ([]byte, error) {
 	rep, err := parseReply(body)
 	if err != nil {
 		return nil, err
+	}
+	// The reply must answer this request. A JSON-RPC error with a null or
+	// missing id is how a backend reports a request it could not parse, so
+	// that passes. The client always gets its own id back, spelled as sent.
+	if len(bytes.TrimSpace(wantID)) > 0 {
+		isError := len(rep.Error) > 0 && string(rep.Error) != "null"
+		nullID := len(bytes.TrimSpace(rep.ID)) == 0 || string(bytes.TrimSpace(rep.ID)) == "null"
+		switch {
+		case isError && nullID:
+		case sameID(rep.ID, wantID):
+			rep.ID = wantID
+		default:
+			return nil, errors.New("reply id does not match the request id")
+		}
 	}
 	if len(rep.Error) > 0 && string(rep.Error) != "null" {
 		rep.Result = nil

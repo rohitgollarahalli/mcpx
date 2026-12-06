@@ -67,6 +67,9 @@ func TestGateway_SSEStallHitsTimeout(t *testing.T) {
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want 502: %s", rec.Code, rec.Body.String())
 	}
+	if !strings.Contains(rec.Body.String(), "timed out waiting for the tools/list reply (inspection.tools_list_timeout)") {
+		t.Errorf("reason text missing: %s", rec.Body.String())
+	}
 	if e := read(); len(e) != 1 || e[0]["allowed"] != false {
 		t.Errorf("audit = %v", e)
 	}
