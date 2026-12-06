@@ -14,15 +14,30 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
 )
 
+// maxToolLimiters caps how many tools get a limiter of their own. Tool names
+// come from the client, so without a cap a caller could grow the map without
+// bound by sending a new name each time (#109). Real servers expose far fewer
+// tools than this.
+const maxToolLimiters = 1024
+
+// maxToolNameLen is the longest name kept as a map key. The MCP spec says
+// tool names SHOULD be 1 to 128 characters; a longer name shares the overflow
+// limiter so one stored key can't pin up to a whole request body in memory.
+const maxToolNameLen = 128
+
 type Limiter struct {
-	cfg     config.RateLimitConfig
-	global  *rate.Limiter
-	tools   map[string]*rate.Limiter
-	toolsMu sync.RWMutex
+	cfg    config.RateLimitConfig
+	global *rate.Limiter
+	// tools holds one limiter per tool name, at most maxToolLimiters of them.
+	// Names first seen after the map is full share overflow.
+	tools    map[string]*rate.Limiter
+	overflow *rate.Limiter
+	toolsMu  sync.RWMutex
 }
 
 func New(cfg config.RateLimitConfig) *Limiter {
 	l := &Limiter{cfg: cfg, tools: make(map[string]*rate.Limiter)}
+	l.overflow = l.newToolLimiter()
 	if cfg.RPS > 0 {
 		l.global = rate.NewLimiter(rate.Limit(cfg.RPS), max(cfg.Burst, 1))
 	}
@@ -86,17 +101,36 @@ func (l *Limiter) PerTool() func(http.Handler) http.Handler {
 }
 
 func (l *Limiter) getToolLimiter(tool string) *rate.Limiter {
+	if len(tool) > maxToolNameLen {
+		return l.overflow
+	}
 	l.toolsMu.RLock()
 	lim, ok := l.tools[tool]
+	full := len(l.tools) >= maxToolLimiters
 	l.toolsMu.RUnlock()
 	if ok {
 		return lim
+	}
+	if full {
+		// The map never shrinks, so a full map stays full: skip the write lock.
+		return l.overflow
 	}
 	l.toolsMu.Lock()
 	defer l.toolsMu.Unlock()
 	if lim, ok = l.tools[tool]; ok {
 		return lim
 	}
+	if len(l.tools) >= maxToolLimiters {
+		return l.overflow
+	}
+	lim = l.newToolLimiter()
+	l.tools[tool] = lim
+	return lim
+}
+
+// newToolLimiter builds a limiter with tool_rps and tool_burst, falling back
+// to the global rps and burst.
+func (l *Limiter) newToolLimiter() *rate.Limiter {
 	rps := l.cfg.ToolRPS
 	if rps <= 0 {
 		rps = l.cfg.RPS
@@ -105,9 +139,7 @@ func (l *Limiter) getToolLimiter(tool string) *rate.Limiter {
 	if burst <= 0 {
 		burst = max(l.cfg.Burst, 1)
 	}
-	lim = rate.NewLimiter(rate.Limit(rps), burst)
-	l.tools[tool] = lim
-	return lim
+	return rate.NewLimiter(rate.Limit(rps), burst)
 }
 
 type bytesReader struct {
