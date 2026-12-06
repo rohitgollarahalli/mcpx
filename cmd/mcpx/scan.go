@@ -137,7 +137,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return scanExitSignal
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "mcpx scan: %s\n", scan.SafeText(err.Error()))
+		fmt.Fprintln(stderr, errLine(err))
 		return scanExitError
 	}
 
@@ -191,6 +191,9 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	}
 	return scanExitOK
 }
+
+// errLine formats a scan.Run error; it can carry config or baseline paths.
+func errLine(err error) string { return "mcpx scan: " + scan.SafeText(err.Error()) }
 
 // progressLine is the live "scanned" line. The name and error come from an
 // untrusted config or server, so they go through scan.SafeText.

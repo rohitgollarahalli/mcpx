@@ -11,7 +11,7 @@ const hostileName = "evil\x1b[31mRED\x1b]0;pwned\x07\u202Eabc\tdef"
 func assertSafeTerminalText(t *testing.T, out string) {
 	t.Helper()
 	for _, bad := range []string{"\x1b", "\x07", "\u202E", "\t", "pwned", "[31m"} {
-		if bad == "\t" && strings.Contains(out, "\t") || bad != "\t" && strings.Contains(out, bad) {
+		if strings.Contains(out, bad) {
 			t.Errorf("output contains %q:\n%q", bad, out)
 		}
 	}

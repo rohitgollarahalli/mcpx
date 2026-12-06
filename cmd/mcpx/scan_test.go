@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"os/exec"
@@ -195,5 +196,12 @@ func TestProgressLineSanitizesName(t *testing.T) {
 		if !strings.HasPrefix(got, `  scanned evilRED\u{202E}abc def: `) {
 			t.Errorf("progress line = %q", got)
 		}
+	}
+}
+
+func TestErrLineSanitizes(t *testing.T) {
+	got := errLine(errors.New("reading /x/evil\x1b[31m\x1b]0;pwned\x07\u202E\n.json: boom"))
+	if got != `mcpx scan: reading /x/evil\u{202E} .json: boom` {
+		t.Errorf("errLine = %q", got)
 	}
 }
