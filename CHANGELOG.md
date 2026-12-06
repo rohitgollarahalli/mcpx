@@ -6,6 +6,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - TBD
+
+This release adds response inspection (`inspection.tool_results`), secret and
+card-number detection (`inspection.dlp`), `allowed_hosts`, `ops.require_auth`
+and global request limits, and makes `mcpx scan` quieter and harder to fool.
+It also tightens several defaults. Read "Upgrading from 0.3.x" before you
+update a gateway.
+
+### Upgrading from 0.3.x
+
+Each change below can make a config or a client that worked on 0.3.x stop
+working. The fix is one line.
+
+- **Loopback gateway reached under another name.** With `listen` on a loopback
+  address and no `allowed_hosts`, a request whose `Host` is not `localhost`,
+  `127.0.0.1` or `[::1]` now gets `403` (`host_not_allowed`). This hits a
+  reverse proxy that forwards the public `Host`, and names such as
+  `host.docker.internal`. Fix: list those names in `allowed_hosts`, or set
+  `allowed_hosts: ["*"]` to keep the old behaviour.
+- **Explicit `cors.allowed_origins` list.** A request with an `Origin` that is
+  not on the list now gets `403` (`origin_not_allowed`) on every method, and
+  the check also covers `/health`, `/servers` and `/metrics`. Fix: add the
+  origin to the list. Requests with no `Origin` and configs that allow `*` are
+  unchanged.
+- **Strict config keys.** An unknown or misspelled key anywhere in `mcpx.yaml`
+  now fails the load. Fix: remove or correct the key named in the error.
+- **4 MiB request body cap.** A larger client request body now gets `413`.
+  Fix: raise `limits.max_request_bytes`.
+
 ### Added
 
 - `trusted_proxies` (next to `listen`): CIDR ranges or single IPs of reverse
