@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
@@ -64,12 +65,24 @@ type Store struct {
 	mu   sync.Mutex
 	pins map[string]string // key: server + "\x00" + tool -> schema hash
 	bad  map[string]bool   // tools whose latest tools/list entry differs from the pin
-	mode Mode
+	// listed holds the tools the server's latest complete tools/list
+	// advertised (plus those of a pagination chain still in progress). A
+	// pin outside it keeps its hash, so a tool that comes back changed is
+	// still caught, but the tool is not callable.
+	listed map[string]bool
+	// chains holds the names seen so far in unfinished paginated lists,
+	// keyed by server and the cursor that continues the chain.
+	chains map[string]map[string]bool
+	mode   Mode
 }
+
+// maxChains bounds the unfinished paginated lists remembered per store.
+const maxChains = 256
 
 // NewStore returns a Store operating in the given mode.
 func NewStore(mode Mode) *Store {
-	return &Store{pins: make(map[string]string), bad: make(map[string]bool), mode: mode}
+	return &Store{pins: make(map[string]string), bad: make(map[string]bool),
+		listed: make(map[string]bool), chains: make(map[string]map[string]bool), mode: mode}
 }
 
 // Mode reports the store's configured mode.
@@ -86,6 +99,18 @@ func key(server, tool string) string { return server + "\x00" + tool }
 // baseline are returned as violations; the original baseline is retained so a
 // persistent mutation keeps being reported rather than silently re-pinned.
 func (s *Store) Check(server string, tools []json.RawMessage) []Violation {
+	return s.CheckPage(server, tools, "", "")
+}
+
+// CheckPage is Check for one page of a possibly paginated tools/list. cursor
+// is the request's cursor ("" for the first page) and next is the reply's
+// nextCursor ("" for the last page). A tool counts as removed only once the
+// whole list is known: the tools a server leaves out of its new list stop
+// being callable (CheckCall reports CallUnpinned) when the last page of a
+// chain that started at the first page arrives, never on a partial page. The
+// removed tool keeps its pinned hash, so it is still caught if it returns
+// changed.
+func (s *Store) CheckPage(server string, tools []json.RawMessage, cursor, next string) []Violation {
 	if !s.Enabled() {
 		return nil
 	}
@@ -120,7 +145,47 @@ func (s *Store) Check(server string, tools []json.RawMessage) []Violation {
 			delete(s.bad, k)
 		}
 	}
+	s.recordListed(server, seen, cursor, next)
 	return violations
+}
+
+// recordListed updates the set of callable tools after one page. Callers hold
+// s.mu. A chain is tracked by the cursor that continues it; a page whose
+// cursor is unknown (the gateway restarted, or the chain was evicted) can add
+// tools but never remove any, because the earlier pages are not known.
+func (s *Store) recordListed(server string, page map[string]bool, cursor, next string) {
+	names := make(map[string]bool, len(page))
+	for k := range page {
+		names[k] = true
+	}
+	known := cursor == ""
+	if cursor != "" {
+		ck := key(server, cursor)
+		if prev, ok := s.chains[ck]; ok {
+			known = true
+			for k := range prev {
+				names[k] = true
+			}
+			delete(s.chains, ck)
+		}
+	}
+	if next != "" && known {
+		if len(s.chains) >= maxChains {
+			s.chains = make(map[string]map[string]bool)
+		}
+		s.chains[key(server, next)] = names
+	}
+	if next == "" && known {
+		prefix := server + "\x00"
+		for k := range s.listed {
+			if strings.HasPrefix(k, prefix) && !names[k] {
+				delete(s.listed, k)
+			}
+		}
+	}
+	for k := range names {
+		s.listed[k] = true
+	}
 }
 
 // CallStatus is the integrity verdict on a tools/call.
@@ -139,10 +204,10 @@ const (
 
 // CheckCall decides whether a tools/call may be forwarded. Only enforce mode
 // ever refuses. A call is refused when the tool is not pinned (never listed,
-// renamed, or spelled differently, since names match exactly) or its latest
-// advertised schema differs from the pin. The verdict reflects the most
-// recent tools/list the gateway saw: a backend that changes a tool and is
-// never listed again is not detected.
+// renamed, left out of the latest complete tools/list, or spelled differently,
+// since names match exactly) or its latest advertised schema differs from the
+// pin. The verdict reflects the most recent tools/list the gateway saw: a
+// backend that changes a tool and is never listed again is not detected.
 func (s *Store) CheckCall(server, tool string) CallStatus {
 	if s.mode != ModeEnforce {
 		return CallOK
@@ -150,7 +215,7 @@ func (s *Store) CheckCall(server, tool string) CallStatus {
 	k := key(server, tool)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.pins[k]; !ok {
+	if _, ok := s.pins[k]; !ok || !s.listed[k] {
 		return CallUnpinned
 	}
 	if s.bad[k] {

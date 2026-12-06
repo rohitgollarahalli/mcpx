@@ -77,6 +77,7 @@ type reqInfo struct {
 	method string
 	client string
 	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
+	cursor string          // tools/list request cursor, "" for the first page
 
 	// Set by modifyResponse when it blocks a tools/list reply, so handleMCP
 	// writes the one audit entry for the request.
@@ -408,6 +409,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	info := &reqInfo{server: sn, client: client, tool: entry.Tool}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
+		info.cursor = listCursor(mreq)
 	}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
 	entry.Allowed = true
@@ -789,7 +791,7 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		g.setBreakerMetric(b.Name, br)
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil)
+		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil, listCursor(mreq))
 		if err != nil {
 			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
 			entry.Allowed = false
@@ -913,4 +915,16 @@ func dropClientHopHeaders(h http.Header) {
 		return
 	}
 	h.Set("Connection", strings.Join(keep, ", "))
+}
+
+// listCursor returns the pagination cursor of a tools/list request, or "".
+func listCursor(req *mcp.Request) string {
+	if req == nil || req.Method != mcp.MethodToolsList {
+		return ""
+	}
+	var p struct {
+		Cursor string `json:"cursor"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	return p.Cursor
 }
