@@ -81,7 +81,7 @@ Use the [feature request form](https://github.com/rohitgollarahalli/mcpx/issues/
 ### What happens after you open a PR
 
 - **CI waits for approval.** For pull requests from forks, the maintainer has to approve each CI run before it starts, as a safety measure. A check that says "waiting for approval" is normal.
-- CI runs the build, race tests, vet and golangci-lint with gosec (`build`), the tests on the oldest supported Go (`test-min-go`), `govulncheck`, a short fuzz run, gitleaks, Dependency Review and CodeQL. `build` and `test-min-go` must pass to merge, and the rest are expected to be green. If `govulncheck` fails because of a new advisory that your change did not cause, say so in the PR.
+- CI runs the build, race tests, vet and golangci-lint with gosec (`build`), the tests on the oldest supported Go (`test-min-go`), `govulncheck`, a short fuzz run, gitleaks, and Dependency Review. GitHub runs CodeQL separately. `build` and `test-min-go` must pass to merge, and the rest are expected to be green. If `govulncheck` fails because of a new advisory that your change did not cause, say so in the PR.
 - The maintainer reviews the PR. Reply to comments and push fixes to the same branch. Review threads need to be resolved before merging.
 - PRs are squash-merged, so your PR title becomes the commit message on `main`. Use the [Conventional Commits](https://www.conventionalcommits.org/) style in the title.
 

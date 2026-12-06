@@ -27,7 +27,7 @@ What to expect:
 
 Good-faith research on your own installation is welcome. Please do not test against systems you do not own, access other people's data, or disrupt a running service.
 
-Dependency advisories are caught by `govulncheck` and Dependabot, and CodeQL, gosec and gitleaks run on every change. See [CONTRIBUTING.md](CONTRIBUTING.md#coding-standards) for the rules contributors follow.
+Dependency advisories are caught by `govulncheck` and Dependabot, and CodeQL (GitHub default setup), gosec and gitleaks run on every change. See [CONTRIBUTING.md](CONTRIBUTING.md#coding-standards) for the rules contributors follow.
 
 ## Verifying a release
 

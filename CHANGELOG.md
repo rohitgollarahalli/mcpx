@@ -11,7 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Contributor and security hardening ([#52](https://github.com/rohitgollarahalli/mcpx/issues/52)):
   written coding and security standards in CONTRIBUTING, a supported-versions
   table, response times and verification steps in SECURITY, a security
-  section in the PR template, gosec in golangci-lint, CodeQL, OpenSSF
+  section in the PR template, gosec in golangci-lint, OpenSSF
   Scorecard, gitleaks, Dependency Review, fuzz targets for the JSON-RPC
   parsers, and a Makefile that runs the same checks locally. Releases made
   after this also carry an SPDX SBOM per archive, a keyless cosign
