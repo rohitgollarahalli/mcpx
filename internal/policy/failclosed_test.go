@@ -43,12 +43,12 @@ func TestEvaluate_DeniesUnparseableToolCall(t *testing.T) {
 }
 
 func TestEngine_Configured(t *testing.T) {
-	e := policy.New([]config.ServerConfig{{Name: "with", Policy: &config.Policy{}}, {Name: "without"}},
+	e := policy.New([]config.ServerConfig{{Name: "with", Policy: &config.Policy{ReadOnly: true}}, {Name: "empty", Policy: &config.Policy{}}, {Name: "rules", Policy: &config.Policy{ToolRules: map[string]config.ToolRule{"t": {}}}}, {Name: "allow", Policy: &config.Policy{AllowTools: []string{"a"}}}, {Name: "without"}},
 		map[string]config.ClientConfig{"alice": {Servers: map[string]*config.Policy{"without": {DenyTools: []string{"rm"}}}}})
 	for _, c := range []struct {
 		server, client string
 		want           bool
-	}{{"with", "", true}, {"without", "", false}, {"without", "bob", false}, {"without", "alice", true}, {"unknown", "", false}} {
+	}{{"with", "", true}, {"empty", "", false}, {"rules", "", true}, {"allow", "", true}, {"without", "", false}, {"without", "bob", false}, {"without", "alice", true}, {"unknown", "", false}} {
 		if got := e.Configured(c.server, c.client); got != c.want {
 			t.Errorf("Configured(%q,%q) = %v, want %v", c.server, c.client, got, c.want)
 		}

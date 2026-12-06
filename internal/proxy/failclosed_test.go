@@ -11,6 +11,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
+	"github.com/rohitgollarahalli/mcpx/internal/proxy"
 )
 
 func eq(s string) *string { return &s }
@@ -61,10 +62,15 @@ func TestGateway_PolicyFailsClosed(t *testing.T) {
 		"trailing object":  `{"jsonrpc":"2.0","id":1,"method":"ping"}{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"rm"}}`,
 		"bom":              "\xef\xbb\xbf" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}`,
 		// (c) argument keys that collide once case is ignored
-		"argument case variant":                       `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/safe","Path":"/etc/shadow"}}}`,
-		"argument case variant ci":                    `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"PATH":"/etc/shadow","path":"/safe"}}}`,
-		"argument case variant on tool without rules": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"other","arguments":{"a":1,"A":2}}}`,
-		"argument duplicate":                          `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/etc/shadow","path":"/safe"}}}`,
+		"jsonrpc number":          `{"jsonrpc":2,"id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"jsonrpc true":            `{"jsonrpc":true,"id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"jsonrpc object":          `{"jsonrpc":{},"id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"jsonrpc array":           `{"jsonrpc":[],"id":1,"method":"tools/call","params":{"name":"rm"}}`,
+		"id 1e999":                `{"jsonrpc":"2.0","id":1e999,"method":"tools/call","params":{"name":"rm"}}`,
+		"method number":           `{"jsonrpc":"2.0","id":1,"method":5,"params":{"name":"rm"}}`,
+		"invalid utf-8":           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\xff\"}}",
+		"params nested duplicate": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"o":{"a":1,"a":2}}}}`,
+		"argument duplicate":      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/etc/shadow","path":"/safe"}}}`,
 	}
 	modes := map[string]func() *config.InspectionConfig{
 		"inspection off": func() *config.InspectionConfig { return nil },
@@ -171,4 +177,107 @@ func TestGateway_NoPolicyNoInspectionUnchanged(t *testing.T) {
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+// Argument keys that differ from a rule key only in case are refused by policy
+// (403) for tools with argument rules, whatever else the call carries, with
+// inspection off and on. Tools without rules are not affected.
+func TestGateway_ArgumentCaseVariantsDenied(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+	}))
+	t.Cleanup(srv.Close)
+	pol := &config.Policy{ToolRules: map[string]config.ToolRule{
+		"read_file": {Args: map[string]config.ArgRule{"path": {Prefix: "/safe"}}},
+		"ask":       {Args: map[string]config.ArgRule{"ks": {Prefix: "ok"}}},
+	}}
+	call := func(tool, args string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":` + args + `}}`
+	}
+	denied := map[string]string{
+		"lone Path":               call("read_file", `{"Path":"/etc/shadow"}`),
+		"lone PATH":               call("read_file", `{"PATH":"/etc/shadow"}`),
+		"escaped Path":            call("read_file", `{"\u0050ath":"/etc/shadow"}`),
+		"path and Path":           call("read_file", `{"path":"/safe","Path":"/etc/shadow"}`),
+		"Path and path":           call("read_file", `{"PATH":"/etc/shadow","path":"/safe"}`),
+		"colliding other keys":    call("read_file", `{"path":"/safe","a":1,"A":2}`),
+		"kelvin sign for k":       call("ask", `{"\u212as":"bad"}`),
+		"long s for s":            call("ask", `{"k\u017f":"bad"}`),
+		"kelvin and long s":       call("ask", `{"\u212a\u017f":"bad"}`),
+		"kelvin next to exact ks": call("ask", `{"ks":"ok","\u212as":"bad"}`),
+	}
+	allowed := map[string]string{
+		"exact key":                           call("read_file", `{"path":"/safe/x"}`),
+		"unrelated key different case":        call("read_file", `{"path":"/safe/x","Other":1}`),
+		"no rules, colliding keys":            call("other", `{"a":1,"A":2}`),
+		"no rules, id and ID":                 call("other", `{"id":1,"ID":2}`),
+		"no rules, kelvin":                    call("other", `{"ks":1,"\u212as":2}`),
+		"exact rule key with unicode escapes": call("read_file", `{"p\u0061th":"/safe/x"}`),
+	}
+	for _, mode := range []string{"inspection off", "inspection on"} {
+		newGW := func() *proxy.Gateway {
+			var insp *config.InspectionConfig
+			im := integrity.ModeOff
+			if mode == "inspection on" {
+				insp, im = &config.InspectionConfig{}, integrity.ModeEnforce
+			}
+			return newGateway(t, srv.URL, pol, insp, im)
+		}
+		for name, body := range denied {
+			t.Run(mode+"/denied/"+name, func(t *testing.T) {
+				hits.Store(0)
+				rec := post(newGW(), body)
+				if rec.Code != http.StatusForbidden && rec.Code != http.StatusBadRequest {
+					t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+				}
+				if hits.Load() != 0 {
+					t.Error("request reached the backend")
+				}
+			})
+		}
+		for name, body := range allowed {
+			t.Run(mode+"/allowed/"+name, func(t *testing.T) {
+				if rec := post(newGW(), body); rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+				}
+			})
+		}
+	}
+}
+
+// With a policy and inspection off, duplicate keys are refused only at the
+// top level of the message and anywhere inside tools/call params. Other
+// messages keep working even if a nested object repeats a key.
+func TestGateway_PolicyDuplicateKeysScope(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	}))
+	t.Cleanup(srv.Close)
+	gw := newGateway(t, srv.URL, failClosedPolicy(), nil, integrity.ModeOff)
+	for name, body := range map[string]string{
+		"client result":       `{"jsonrpc":"2.0","id":3,"result":{"a":1,"a":2}}`,
+		"initialize":          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"x":1,"x":2}}}`,
+		"notification":        `{"jsonrpc":"2.0","method":"notifications/progress","params":{"p":1,"p":2}}`,
+		"extra top-level key": `{"jsonrpc":"2.0","id":1,"method":"ping","extra":1,"extra":2}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec := post(gw, body); rec.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+// A policy with no effective setting is not a policy: requests pass as before.
+func TestGateway_EmptyPolicyUnchanged(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	}))
+	t.Cleanup(srv.Close)
+	gw := newGateway(t, srv.URL, &config.Policy{}, nil, integrity.ModeOff)
+	if rec := post(gw, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`); rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
+	}
 }

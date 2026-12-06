@@ -100,11 +100,22 @@ func (e *Engine) Evaluate(serverName, client string, req *mcp.Request) Result {
 	return Result{Allowed: true}
 }
 
-// Configured reports whether any policy (the server's or the client's
-// override) applies to this server and client. The gateway uses it to decide
-// whether requests must be read strictly even when inspection is off.
+// Configured reports whether a policy with an effective setting (read_only,
+// allow_tools, deny_tools or tool_rules; an empty `policy: {}` has none)
+// applies to this server and client, as the server's policy or the client's
+// override. The gateway uses it to decide whether requests must be read
+// strictly even when inspection is off.
 func (e *Engine) Configured(serverName, client string) bool {
-	return e != nil && (e.policies[serverName] != nil || e.clientPolicy(client, serverName) != nil)
+	return e != nil && (e.policies[serverName].effective() || e.clientPolicy(client, serverName).effective())
+}
+
+// effective reports whether the policy restricts anything. Safe on nil.
+func (cp *compiledPolicy) effective() bool {
+	if cp == nil {
+		return false
+	}
+	p := cp.cfg
+	return p.ReadOnly || len(p.AllowTools) > 0 || len(p.DenyTools) > 0 || len(p.ToolRules) > 0
 }
 
 // clientPolicy returns the client's override for a server, or nil.
@@ -156,6 +167,11 @@ func evalPolicy(cp *compiledPolicy, serverName string, req *mcp.Request) Result 
 // rules. Values are normalized to strings deterministically; a rule that
 // targets a non-scalar value fails closed.
 func evalArgRules(rules map[string]compiledArgRule, serverName string, tc *mcp.ToolCallParams) Result {
+	if len(rules) > 0 {
+		if res := checkArgKeys(rules, serverName, tc); !res.Allowed {
+			return res
+		}
+	}
 	for arg, rule := range rules {
 		val, present := tc.Arguments[arg]
 		if !present {
@@ -170,6 +186,33 @@ func evalArgRules(rules map[string]compiledArgRule, serverName string, tc *mcp.T
 		}
 		if violated := checkArg(rule, s); violated != "" {
 			return Result{Allowed: false, Reason: fmt.Sprintf("tool %q argument %q violates %s rule", tc.Name, arg, violated)}
+		}
+	}
+	return Result{Allowed: true}
+}
+
+// checkArgKeys refuses a call whose argument names are ambiguous under case
+// folding. Rules look arguments up by exact name, but a backend that matches
+// keys case-insensitively (a Go struct, for one) reads {"Path": ...} as
+// "path", or the last of {"path": ..., "Path": ...}. So for a tool with rules,
+// an argument whose key equals a rule key only after case folding, and two
+// arguments that collide after folding, are both denied. Tools without rules
+// are not affected.
+func checkArgKeys(rules map[string]compiledArgRule, serverName string, tc *mcp.ToolCallParams) Result {
+	deny := func(key string) Result {
+		return Result{Allowed: false, Reason: fmt.Sprintf("tool %q on server %q: argument %q differs only in case from another name", tc.Name, serverName, key)}
+	}
+	folded := make(map[string]string, len(tc.Arguments))
+	for key := range tc.Arguments {
+		f := mcp.FoldKey(key)
+		if other, dup := folded[f]; dup {
+			return deny(key + "\" vs \"" + other)
+		}
+		folded[f] = key
+	}
+	for rule := range rules {
+		if key, ok := folded[mcp.FoldKey(rule)]; ok && key != rule {
+			return deny(key)
 		}
 	}
 	return Result{Allowed: true}

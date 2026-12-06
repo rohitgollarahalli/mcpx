@@ -123,42 +123,12 @@ func CheckExactKeys(data []byte, names ...string) error {
 	return nil
 }
 
-// CheckNoFoldedKeys returns ErrAmbiguousKeys when two keys of the top-level
-// JSON object in data are equal once case is ignored (strings.EqualFold, which
-// is what Go's decoder uses). Policy reads an argument with an exact key; a
-// backend that matches keys case-insensitively reads the last match, so
-// {"path":"/safe","Path":"/etc/shadow"} is two different calls. Only the
-// top level is compared. Input that is not an object, or is not valid JSON,
-// returns nil: callers parse it separately.
-func CheckNoFoldedKeys(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil
-	}
-	seen := map[string]bool{}
-	for dec.More() {
-		kt, err := dec.Token()
-		if err != nil {
-			return nil
-		}
-		key, _ := kt.(string)
-		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
-			return nil
-		}
-		f := foldKey(key)
-		if seen[f] {
-			return ErrAmbiguousKeys
-		}
-		seen[f] = true
-	}
-	return nil
-}
-
-// foldKey maps a key to a canonical form shared by every key that
+// FoldKey maps a key to a canonical form shared by every key that
 // strings.EqualFold treats as equal to it: each rune becomes the smallest
-// rune of its simple-folding orbit.
-func foldKey(s string) string {
+// rune of its simple-folding orbit. Go's decoder matches JSON keys to struct
+// fields this way, so keys with the same FoldKey can be read as one field by
+// a backend even though a policy looks them up by exact name.
+func FoldKey(s string) string {
 	return strings.Map(func(r rune) rune {
 		m := r
 		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {

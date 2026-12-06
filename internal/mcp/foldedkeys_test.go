@@ -1,26 +1,21 @@
 package mcp
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestCheckNoFoldedKeys(t *testing.T) {
+// FoldKey must agree with strings.EqualFold, which is how Go's decoder
+// matches struct fields to JSON keys.
+func TestFoldKey(t *testing.T) {
 	for _, c := range []struct {
-		in  string
-		bad bool
+		a, b string
 	}{
-		{`{"path":"a"}`, false},
-		{`{"path":"a","other":1}`, false},
-		{`{}`, false},
-		{`{"path":"a","Path":"b"}`, true},
-		{`{"PATH":"a","x":1,"path":"b"}`, true},
-		{`{"é":1,"É":2}`, true},
-		{`{"o":{"a":1,"A":2}}`, false}, // only top-level keys are compared
-		{`null`, false},
-		{`[1]`, false},
-		{`{bad`, false},
+		{"path", "Path"}, {"path", "PATH"}, {"ks", "Ks"}, {"ks", "kſ"},
+		{"ks", "Kſ"}, {"é", "É"}, {"a", "b"}, {"path", "paths"}, {"", ""},
 	} {
-		err := CheckNoFoldedKeys([]byte(c.in))
-		if (err != nil) != c.bad {
-			t.Errorf("CheckNoFoldedKeys(%s) = %v, want error=%v", c.in, err, c.bad)
+		if got, want := FoldKey(c.a) == FoldKey(c.b), strings.EqualFold(c.a, c.b); got != want {
+			t.Errorf("FoldKey(%q)==FoldKey(%q) is %v, EqualFold says %v", c.a, c.b, got, want)
 		}
 	}
 }

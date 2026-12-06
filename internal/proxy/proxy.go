@@ -296,7 +296,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		// case-insensitively and keeps the last duplicate; a backend may not.
 		// Refuse ambiguous name/arguments keys with or without a policy.
 		if ambiguousToolCallParams(mreq.Params) {
-			reject(mreq.Method, "tools/call params have duplicate or case-variant keys", -32602)
+			reject(mreq.Method, "duplicate or case-variant keys in tools/call params", -32602)
 			return
 		}
 		if policyOn || g.inspect {
@@ -538,14 +538,17 @@ func ambiguousRequest(body []byte) (string, int) {
 }
 
 // policyAmbiguousRequest is the part of ambiguousRequest that decides what
-// policy sees, applied when a policy is configured but inspection is off. It
+// policy sees, applied when a policy is configured and inspection is off. It
 // returns why the body is refused, with the JSON-RPC error code, or "". A body
-// is refused when Go's decoder cannot read it as one JSON object (a batch,
-// a byte order mark, trailing data, invalid JSON), since policy would skip it
-// as "not MCP" while a lenient backend may still run it; or when its top-level
-// jsonrpc, id, method or params keys are duplicated or differ only in case.
-// It is deliberately narrower than ambiguousRequest: ids, notifications and
-// client responses are not judged, so existing clients are not affected.
+// is refused when it is a batch, is not valid UTF-8, or Go's decoder cannot
+// read it as one JSON-RPC message (a byte order mark, trailing data, invalid
+// JSON, jsonrpc or method of the wrong type, an id that is not a float64),
+// since policy would skip it as "not MCP" while a lenient backend may still
+// run it; or when its top-level jsonrpc, id, method or params keys are
+// duplicated or differ only in case. Duplicate keys elsewhere are not checked
+// here; tools/call params are checked at any depth by ambiguousToolCallParams.
+// It is deliberately narrower than ambiguousRequest: null ids and client
+// responses are not judged, so existing clients are not affected.
 func policyAmbiguousRequest(body []byte) (string, int) {
 	const parseErr, invalid = -32700, -32600
 	t := bytes.TrimSpace(body)
@@ -555,30 +558,32 @@ func policyAmbiguousRequest(body []byte) (string, int) {
 	if t[0] == '[' {
 		return "JSON-RPC batch requests are not supported", invalid
 	}
-	var msg map[string]json.RawMessage
-	if err := json.Unmarshal(t, &msg); err != nil || bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
-		return "request body is not a single valid JSON-RPC message", parseErr
+	if !utf8.Valid(t) {
+		return "request body is not valid UTF-8", parseErr
 	}
-	if mcp.CheckNoDuplicateKeys(t) != nil || mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
-		return "request has duplicate or case-variant JSON-RPC keys", invalid
+	// Any error Go's decoder returns for the message (invalid JSON, trailing
+	// data, a byte order mark, jsonrpc or method of the wrong type, an id
+	// that is not a float64) would leave policy with no request to judge.
+	if _, err := mcp.ParseRequest(t); err != nil {
+		if json.Valid(t) {
+			return "request is not a valid JSON-RPC message: " + err.Error(), invalid
+		}
+		return "request body is not a single valid JSON value", parseErr
+	}
+	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
+		return "duplicate or case-variant JSON-RPC keys", invalid
 	}
 	return "", 0
 }
 
 // unusableToolCall returns why a tools/call cannot be evaluated, or "": params
 // that do not parse (missing, wrong type, arguments not an object, name not a
-// string), an empty name, or argument keys that collide once case is ignored.
-// arguments null or absent is fine.
+// string) or an empty name. arguments null or absent is fine. Argument keys
+// that differ only in case are policy's concern (policy.checkArgKeys).
 func unusableToolCall(req *mcp.Request) string {
 	tc, err := mcp.ParseToolCall(req)
 	if err != nil || tc == nil || tc.Name == "" {
 		return "tools/call params are not valid"
-	}
-	var raw struct {
-		Arguments json.RawMessage `json:"arguments"`
-	}
-	if json.Unmarshal(req.Params, &raw) == nil && mcp.CheckNoFoldedKeys(raw.Arguments) != nil {
-		return "tools/call arguments have keys that differ only in case"
 	}
 	return ""
 }
