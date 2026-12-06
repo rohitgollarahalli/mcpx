@@ -324,15 +324,23 @@ func (c *Client) ensureStartedLocked() error {
 		c.lastErr = err
 		return err
 	}
-	stderr, err := cmd.StderrPipe()
+	// The stderr pipe is owned here, not by exec: Wait does not touch it, so
+	// the reader can take what the child wrote before exiting even after the
+	// process is reaped, and a grandchild holding the write end open cannot
+	// stall the exit path.
+	stderr, stderrW, err := os.Pipe()
 	if err != nil {
 		c.lastErr = err
 		return err
 	}
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
+		_ = stderr.Close()
+		_ = stderrW.Close()
 		c.lastErr = err
 		return fmt.Errorf("starting %q: %w", c.cfg.Command, err)
 	}
+	_ = stderrW.Close() // the child has its own copy
 
 	c.cmd = cmd
 	c.stdin = stdin
@@ -347,7 +355,7 @@ func (c *Client) ensureStartedLocked() error {
 		defer close(drained)
 		c.drainStderr(stderr)
 	}()
-	go c.readLoop(cmd, stdout, c.gen, c.exited, drained)
+	go c.readLoop(cmd, stdout, c.gen, c.exited, stderr, drained)
 
 	// A respawned child has lost the handshake the clients already
 	// performed; replay it so their sessions keep working.
@@ -404,7 +412,7 @@ func (c *Client) replayInitLocked() error {
 
 // readLoop delivers child responses to their waiting callers until the
 // child's stdout closes, then reaps the process and fails its stragglers.
-func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}, drained <-chan struct{}) {
+func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}, stderr *os.File, drained <-chan struct{}) {
 	sc := bufio.NewScanner(stdout)
 	maxLine := c.cfg.MaxLineBytes
 	if maxLine <= 0 {
@@ -452,14 +460,8 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		c.log().Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
 		_ = cmd.Process.Kill()
 	}
-	// Let the stderr reader finish before Wait closes its pipe, or the
-	// child's last words (often why it died) are lost. Bounded, because a
-	// grandchild may hold the pipe open.
-	select {
-	case <-drained:
-	case <-time.After(time.Second):
-	}
 	err := cmd.Wait()
+	finishStderr(stderr, drained)
 
 	c.mu.Lock()
 	if c.cmd == cmd {
@@ -507,19 +509,68 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 	c.pmu.Unlock()
 }
 
-func (c *Client) drainStderr(r io.Reader) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
-	for sc.Scan() {
-		if c.cfg.OnStderr != nil {
-			c.cfg.OnStderr(sc.Text())
-			continue
-		}
-		c.log().Info("stdio backend stderr", "server", c.name, "line", sc.Text())
+// stderrExitGrace bounds how long the stderr reader may keep reading after
+// the child has exited. What the child wrote is already buffered in the pipe
+// and is read in microseconds; only a grandchild that inherited stderr keeps
+// the pipe open past this point.
+const stderrExitGrace = 100 * time.Millisecond
+
+// stderrLineCap is the most of one stderr line that is kept; the rest of an
+// over-long line is skipped and reading continues with the next line.
+const stderrLineCap = 4096
+
+// finishStderr gives the stderr reader a short grace after the child exited,
+// then closes the read end so the reader goroutine always ends.
+func finishStderr(r *os.File, drained <-chan struct{}) {
+	t := time.NewTimer(stderrExitGrace)
+	defer t.Stop()
+	if err := r.SetReadDeadline(time.Now().Add(stderrExitGrace)); err == nil {
+		// The pending read fails at the deadline, so drained closes by itself;
+		// the timer below is only a backstop.
+		t = time.NewTimer(stderrExitGrace + time.Second)
 	}
-	// A line over the buffer stops the scanner; keep draining so the child
-	// never blocks on a full pipe.
-	_, _ = io.Copy(io.Discard, r)
+	select {
+	case <-drained:
+	case <-t.C:
+	}
+	_ = r.Close()
+	<-drained
+}
+
+// drainStderr reads the child's stderr line by line until EOF or error. Each
+// line is cut to stderrLineCap bytes and the remainder skipped, so memory stays
+// bounded while later lines still reach OnStderr. A final line without a
+// newline is delivered too.
+func (c *Client) drainStderr(r io.Reader) {
+	deliver := func(b []byte) {
+		if c.cfg.OnStderr != nil {
+			c.cfg.OnStderr(string(b))
+			return
+		}
+		c.log().Info("stdio backend stderr", "server", c.name, "line", string(b))
+	}
+	br := bufio.NewReaderSize(r, 64*1024)
+	line := make([]byte, 0, stderrLineCap)
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if room := stderrLineCap - len(line); room > 0 {
+			line = append(line, chunk[:min(room, len(chunk))]...)
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue // still inside one long line; keep skipping
+		}
+		if n := len(line); n > 0 && line[n-1] == '\n' {
+			line = line[:n-1]
+		}
+		if len(line) > 0 {
+			deliver(line)
+		}
+		line = line[:0]
+		if err != nil {
+			// EOF, a read deadline or a closed pipe: nothing more to read.
+			return
+		}
+	}
 }
 
 // Probe reports backend health for /health: a running child is healthy and
