@@ -133,7 +133,10 @@ func parse(s string, bareV6 bool) (entry, bool) {
 				return entry{}, false
 			}
 		}
-		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		host = asciiLower(strings.TrimSuffix(host, "."))
+		if !isASCII(host) {
+			return entry{}, false
+		}
 		if host == "" || strings.ContainsAny(host, "[]:") {
 			return entry{}, false
 		}
@@ -190,4 +193,25 @@ func Middleware(m *Matcher, onReject func(r *http.Request, host string), next ht
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// asciiLower lower-cases A-Z only. strings.ToLower would also fold some
+// non-ASCII characters (the Kelvin sign) onto ASCII letters.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }

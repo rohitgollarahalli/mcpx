@@ -53,6 +53,8 @@ func TestMatch(t *testing.T) {
 		{"userinfo trick", []string{"localhost"}, "localhost@attacker.example", false},
 		{"userinfo trick 2", []string{"localhost"}, "attacker.example@localhost", false},
 		{"empty host", []string{"localhost"}, "", false},
+		{"kelvin sign is not k", []string{"kubernetes.local"}, "\u212aubernetes.local", false},
+		{"non-ascii entry rejected at match", []string{"localhost"}, "l\u00f6calhost", false},
 		{"bad port", []string{"localhost"}, "localhost:abc", false},
 		{"empty port", []string{"localhost"}, "localhost:", false},
 		{"huge port", []string{"localhost"}, "localhost:99999", false},
@@ -61,7 +63,7 @@ func TestMatch(t *testing.T) {
 		{"slash", []string{"localhost"}, "localhost/x", false},
 		{"wildcard", []string{"*"}, "anything.example", true},
 		{"wildcard padded", []string{" * "}, "anything.example", true},
-		{"wildcard still refuses empty", []string{"*"}, "", true},
+		{"wildcard allows empty", []string{"*"}, "", true},
 		{"empty list allows everything", nil, "anything.example", true},
 	}
 	for _, tt := range tests {

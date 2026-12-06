@@ -104,7 +104,7 @@ func get(h http.Handler, path, host string, hdr map[string]string) *httptest.Res
 }
 
 func TestHostCheckOnEveryRoute(t *testing.T) {
-	h, mc := testHandler(t, &config.Config{Listen: "127.0.0.1:8080"})
+	h, _ := testHandler(t, &config.Config{Listen: "127.0.0.1:8080"})
 	for _, path := range []string{"/health", "/servers", "/metrics", "/mcp/x", "/.well-known/oauth-protected-resource"} {
 		w := get(h, path, "attacker.example:8080", nil)
 		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"code":"host_not_allowed"`) {
@@ -126,7 +126,24 @@ func TestHostCheckOnEveryRoute(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `status_code="4xx"`) {
 		t.Errorf("refused requests not counted in metrics:\n%s", w.Body.String())
 	}
-	_ = mc
+}
+
+func TestRefusalMetricLabelsAreBounded(t *testing.T) {
+	cfg := &config.Config{Listen: "127.0.0.1:8080", Servers: []config.ServerConfig{{Name: "real", URL: "http://127.0.0.1:1", Transport: "http"}}}
+	h, _ := testHandler(t, cfg)
+	for i := 0; i < 20; i++ {
+		get(h, fmt.Sprintf("/mcp/random-%d/x", i), "attacker.example", nil)
+	}
+	r := httptest.NewRequest("BREW", "/mcp/real/x", nil)
+	r.Host = "attacker.example"
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	body := get(h, "/metrics", "localhost", nil).Body.String()
+	if strings.Contains(body, "random-") {
+		t.Fatalf("client-chosen server name leaked into metrics:\n%s", body)
+	}
+	if !strings.Contains(body, `method="OTHER"`) || !strings.Contains(body, `server="unknown"`) {
+		t.Fatalf("expected bounded labels:\n%s", body)
+	}
 }
 
 func TestOriginCheckOnStatusRoutes(t *testing.T) {
@@ -197,5 +214,24 @@ func TestOriginRejectReason(t *testing.T) {
 	}
 	if got := originRejectReason(strings.Repeat("a", 5000)); len(got) > 300 {
 		t.Errorf("reason not capped: %d bytes", len(got))
+	}
+}
+
+func TestOAuthMetadataRouteIsGuarded(t *testing.T) {
+	cfg := &config.Config{
+		Listen: "127.0.0.1:8080",
+		Auth:   &config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "https://gw.example.com"}},
+		CORS:   &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://app.example.com"}},
+	}
+	h, _ := testHandler(t, cfg)
+	path := "/.well-known/oauth-protected-resource"
+	if w := get(h, path, "localhost", nil); w.Code != http.StatusOK {
+		t.Fatalf("good host: %d %s", w.Code, w.Body.String())
+	}
+	if w := get(h, path, "attacker.example", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("bad host: %d", w.Code)
+	}
+	if w := get(h, path, "localhost", map[string]string{"Origin": "https://evil.example"}); w.Code != http.StatusForbidden {
+		t.Fatalf("bad origin: %d", w.Code)
 	}
 }

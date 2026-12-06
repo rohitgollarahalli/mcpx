@@ -414,12 +414,29 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 
 	// A refused request never reaches the metrics middleware above, so it is
 	// counted here, and audit-logged because it never reaches the gateway.
+	//
+	// Refusals happen before auth, so the metric labels must not be
+	// client-chosen: the server label is a configured name (else "unknown")
+	// and the method a standard one (else "OTHER"), or an unauthenticated
+	// client could create unbounded series.
+	configured := make(map[string]bool, len(cfg.Servers))
+	for _, srv := range cfg.Servers {
+		configured[srv.Name] = true
+	}
 	refused := func(r *http.Request, reason string) {
 		server := "unknown"
 		if strings.HasPrefix(r.URL.Path, "/mcp/") {
-			server = extractServerName(r.URL.Path)
+			if name := extractServerName(r.URL.Path); configured[name] {
+				server = name
+			}
 		}
-		mc.RecordRequest(server, r.Method, http.StatusForbidden, 0)
+		method := "OTHER"
+		switch r.Method {
+		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
+			http.MethodHead, http.MethodOptions, http.MethodPatch:
+			method = r.Method
+		}
+		mc.RecordRequest(server, method, http.StatusForbidden, 0)
 		al.Log(audit.Entry{
 			Timestamp:  time.Now().UTC(),
 			Server:     server,
@@ -500,7 +517,7 @@ func hostMatcher(cfg *config.Config) *hostcheck.Matcher {
 	m, err := hostcheck.New(list)
 	if err != nil {
 		// Validate already accepted allowed_hosts and the defaults are fixed,
-		// so this is unreachable; refuse everything rather than allow all.
+		// so this is unreachable; fall back to localhost only, not allow-all.
 		slog.Error("invalid allowed_hosts", "error", err)
 		m, _ = hostcheck.New([]string{"localhost"})
 	}
