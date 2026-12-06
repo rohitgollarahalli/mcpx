@@ -26,6 +26,7 @@ const (
 	vectorDir        = "../../testdata/conformance"
 	minVectorCases   = 60
 	vectorServerName = "s"
+	docsDir          = "../../docs"
 )
 
 // knownCodes is the complete, frozen set of reason codes. A vector may only
@@ -262,6 +263,43 @@ func TestConformanceCodesAreStable(t *testing.T) {
 		}
 		if !used[string(code)] {
 			t.Errorf("no vector exercises reason code %q", code)
+		}
+	}
+}
+
+// TestReasonCodesDocumentation ensures that all reason codes are documented
+// in the reason codes reference page.
+func TestReasonCodesDocumentation(t *testing.T) {
+	// Read the reason codes documentation
+	docsPath := filepath.Join(docsDir, "reason-codes.md")
+	docsContent, err := os.ReadFile(docsPath)
+	if err != nil {
+		t.Fatalf("failed to read reason codes documentation: %v", err)
+	}
+	docsStr := string(docsContent)
+
+	// Check that all known codes are documented
+	documentedCodes := make(map[string]bool)
+	lines := strings.Split(docsStr, "\n")
+	for _, line := range lines {
+		// Look for lines starting with "| " and containing a code
+		if strings.HasPrefix(line, "| ") && strings.Contains(line, " | ") {
+			// Extract the code (second column)
+			fields := strings.Split(line, " | ")
+			if len(fields) >= 3 {
+				code := strings.TrimSpace(fields[1])
+				// Skip header and empty rows
+				if code != "Code" && code != "" {
+				documentedCodes[code] = true
+				}
+			}
+		}
+	}
+
+	// Verify all known codes are documented
+	for code := range knownCodes {
+		if !documentedCodes[string(code)] {
+			t.Errorf("reason code %q is not documented in %s", code, docsPath)
 		}
 	}
 }
