@@ -54,7 +54,7 @@ func TestMatch(t *testing.T) {
 		{"userinfo trick 2", []string{"localhost"}, "attacker.example@localhost", false},
 		{"empty host", []string{"localhost"}, "", false},
 		{"kelvin sign is not k", []string{"kubernetes.local"}, "\u212aubernetes.local", false},
-		{"non-ascii entry rejected at match", []string{"localhost"}, "l\u00f6calhost", false},
+		{"non-ascii Host refused", []string{"localhost"}, "l\u00f6calhost", false},
 		{"bad port", []string{"localhost"}, "localhost:abc", false},
 		{"empty port", []string{"localhost"}, "localhost:", false},
 		{"huge port", []string{"localhost"}, "localhost:99999", false},
@@ -80,7 +80,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestNewRejectsBadEntries(t *testing.T) {
-	for _, e := range []string{"", "  ", "http://example.com", "example.com/path", "ex ample.com", "a@b", "host:abc", "host:0", "host:70000", "[::1", "[::1]x", "fe80::1%eth0", "*.example.com"} {
+	for _, e := range []string{"", "  ", "http://example.com", "example.com/path", "ex ample.com", "a@b", "host:abc", "host:0", "host:70000", "[::1", "[::1]x", "fe80::1%eth0", "*.example.com", "\u212aubernetes.local", "b\u00fccher.example"} {
 		if _, err := New([]string{e}); err == nil {
 			t.Errorf("entry %q accepted", e)
 		}

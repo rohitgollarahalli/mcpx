@@ -49,7 +49,7 @@ func New(allowed []string) (*Matcher, error) {
 		}
 		e, ok := parse(s, true)
 		if !ok {
-			return nil, fmt.Errorf("invalid host %q: use a host name or IP, optionally with a port (for example \"gw.example.com\", \"[::1]\" or \"localhost:8080\"); no scheme, path or wildcard", raw)
+			return nil, fmt.Errorf("invalid host %q: use a host name or IP, optionally with a port (for example \"gw.example.com\", \"[::1]\" or \"localhost:8080\"); no scheme, path or wildcard; write an IDN in punycode", raw)
 		}
 		m.entries = append(m.entries, e)
 	}
