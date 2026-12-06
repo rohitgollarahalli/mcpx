@@ -43,7 +43,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   policy is on, and duplicate keys outside the top level and `tools/call`
   params are still only refused with inspection on.
 
-
 ### Fixed
 
 - Policy argument rules no longer round numbers through float64. Integers
