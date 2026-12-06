@@ -116,13 +116,13 @@ var builtin = map[string][]rule{
 	}},
 	"payment_card": {{
 		id:       "payment_card",
-		re:       regexp.MustCompile(`\d(?:[ -]?\d){12,18}`),
+		re:       regexp.MustCompile(`\d(?:[ -]?\d){12,18}`), // the spec findCard follows (kept in step by TestFastPathMatchesReference)
 		find:     findCard,
 		validate: validCard,
 	}},
 	"iban": {{
 		id:       "iban",
-		re:       regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{1,4}){3,8}`),
+		re:       regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{1,4}){3,8}`), // the spec findIBAN follows; ibanMaxLen must cover its longest match
 		find:     findIBAN,
 		validate: validIBAN,
 	}},
@@ -536,9 +536,19 @@ func validCard(text string, start, end int) int {
 		return 0 // the middle of a longer digit run
 	}
 	tail := 0 // digits in text[e:end]
+	head := 0 // digits in text[start:e]
+	for i := start; i < end; i++ {
+		if isDigit(text[i]) {
+			head++
+		}
+	}
 	for e := end; e > start; e-- {
 		if e < end && isDigit(text[e]) {
 			tail++
+			head--
+		}
+		if head < 13 {
+			break // too few digits left, and it only shrinks
 		}
 		if e == end {
 			if end < len(text) && isDigit(text[end]) {
@@ -592,7 +602,7 @@ func luhnOK(s string) bool {
 // characters (spaces not counted), passes the ISO 13616 mod 97 checksum and
 // ends at a space or the end of the candidate.
 func validIBAN(text string, start, end int) int {
-	for e := end; e > start; e-- {
+	for e := end; e-start >= 15; e-- { // fewer than 15 characters cannot be an IBAN
 		if e < end && text[e] != ' ' {
 			continue
 		}
