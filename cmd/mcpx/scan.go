@@ -52,6 +52,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	emitConfig := fs.Bool("emit-config", false, "write an mcpx.yaml that fronts the scanned servers and denies high/critical tools, instead of a report")
 	timeout := fs.Duration("timeout", 45*time.Second, "per-request timeout for each server")
 	concurrency := fs.Int("concurrency", 4, "servers to scan at once")
+	cleanEnv := fs.Bool("clean-env", false, "start stdio servers with only PATH, HOME and their own env entries, not this shell's environment")
 	noColor := fs.Bool("no-color", false, "disable colored text output")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, scanUsage)
@@ -110,6 +111,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		Concurrency:    *concurrency,
 		Baseline:       *baseline,
 		UpdateBaseline: *updateBaseline,
+		CleanEnv:       *cleanEnv,
 		Version:        version,
 	}
 	// Live progress only for a human watching a terminal; it goes to stderr
