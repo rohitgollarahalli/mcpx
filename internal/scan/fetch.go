@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -49,8 +52,49 @@ func Fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 // one fails with an error that names the limit; the scan then counts it as
 // not checked, never as clean.
 func FetchWithLimits(ctx context.Context, s Server, timeout time.Duration, clientVersion string, lim config.Limits) (*Inventory, error) {
+	return fetch(ctx, s, timeout, clientVersion, lim, nil)
+}
+
+// stderrTail keeps the last few lines a child server wrote to stderr, so a
+// failed start can say why without the lines ever being printed.
+type stderrTail struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+const stderrTailLines = 3
+
+func (t *stderrTail) add(line string) {
+	if strings.TrimSpace(line) == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lines = append(t.lines, strings.TrimSpace(line))
+	if len(t.lines) > stderrTailLines {
+		t.lines = t.lines[1:]
+	}
+}
+
+func (t *stderrTail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return clip(strings.Join(t.lines, " | "), 300)
+}
+
+// quietLogger shows only warnings and errors from the stdio client; the
+// gateway's INFO lines ("stdio backend started") mean nothing in a scan.
+func quietLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+}
+
+// fetch is FetchWithLimits plus an optional writer that receives each line a
+// stdio server writes to stderr, prefixed with the server name. Without it
+// those lines are only kept (last few) to explain a failure.
+func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion string, lim config.Limits, childStderr io.Writer) (inv *Inventory, err error) {
 	switch s.Transport {
 	case "stdio":
+		tail := &stderrTail{}
 		c := stdio.NewClient(s.Name, stdio.Config{
 			Command:        s.Command,
 			Args:           s.Args,
@@ -61,8 +105,22 @@ func FetchWithLimits(ctx context.Context, s Server, timeout time.Duration, clien
 			RequestTimeout: timeout,
 			MaxLineBytes:   int(max(lim.MaxResponseBytes, lim.MaxToolsListBytes)),
 			LimitName:      "limits.max_response_bytes or limits.max_tools_list_bytes",
+			Logger:         quietLogger(),
+			OnStderr: func(line string) {
+				tail.add(line)
+				if childStderr != nil {
+					fmt.Fprintf(childStderr, "[%s] %s\n", s.Name, line)
+				}
+			},
 		})
-		defer func() { _ = c.Close() }()
+		defer func() {
+			_ = c.Close()
+			if err != nil {
+				if t := tail.String(); t != "" {
+					err = fmt.Errorf("%w (server said: %s)", err, t)
+				}
+			}
+		}()
 		var seq int
 		call := func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 			seq++
