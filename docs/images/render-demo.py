@@ -10,8 +10,8 @@ headless Chrome and stitches them with ffmpeg.
 import html, os, re, shutil, subprocess, sys, tempfile
 
 CMD = "mcpx scan examples/scan/mcp.json"
-W, H = 1200, 700
-FONT_PX, LINE_PX, PAD = 15, 18, 24
+W, H = 1200, 760
+FONT_PX, LINE_PX, PAD = 14, 17, 20
 ROWS = (H - 2 * PAD) // LINE_PX
 TYPE_STEP = 0.05     # seconds per typed character
 LINE_STEP = 0.09     # seconds per output line appearing
@@ -25,15 +25,28 @@ def run(*a, **kw):
     return subprocess.run(a, check=True, **kw)
 
 
+def preflight():
+    if not os.path.isfile("cmd/mcpx/main.go") or not os.path.isfile("examples/scan/mcp.json"):
+        sys.exit("run this from the repository root: python3 docs/images/render-demo.py")
+    missing = [t for t in ("go", "google-chrome", "ffmpeg") if not shutil.which(t)]
+    if missing:
+        sys.exit("missing required tools on PATH: " + ", ".join(missing))
+
+
 def scan_output(tmp):
     exe = os.path.join(tmp, "mcpx")
     run("go", "build", "-o", exe, "./cmd/mcpx")
     p = subprocess.run([exe, "scan", "examples/scan/mcp.json"], stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL, text=True)  # exit code is non-zero when findings exist
+                       stderr=subprocess.DEVNULL, text=True)
+    # Exit 1 means findings were reported (expected for the poisoned demo); anything else is a failure.
+    if p.returncode != 1:
+        sys.exit(f"mcpx scan exited {p.returncode}, expected 1 (findings reported)")
+    if "Summary" not in p.stdout:
+        sys.exit("mcpx scan output is empty or has no Summary line; not recording it")
     return p.stdout.rstrip("\n").split("\n")
 
 
-MAXCOL = 120
+MAXCOL = 136
 
 
 def style(line):
@@ -62,11 +75,20 @@ font:{FONT_PX}px/{LINE_PX}px "DejaVu Sans Mono",monospace;color:#f8f8f2;white-sp
 
 
 def main():
+    preflight()
     tmp = tempfile.mkdtemp()
+    try:
+        render(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def render(tmp):
     out = scan_output(tmp)
+    assert len(out) + 1 <= ROWS, f"scan output ({len(out)} lines) does not fit the {ROWS}-row canvas; raise H"
     # states: (lines_shown_before_prompt_row, typed text, cursor, duration)
-    states = [([], "", True, 0.8)]
-    for i in range(1, len(CMD) + 1):
+    states = [([], CMD[:1], True, 0.8)]
+    for i in range(2, len(CMD) + 1):
         states.append(([], CMD[:i], True, TYPE_STEP))
     states.append(([], CMD, True, 0.5))
     for n in range(1, len(out) + 1):
@@ -96,7 +118,6 @@ def main():
     keep = os.environ.get("KEEP_FRAMES")
     if keep:
         shutil.copytree(tmp, keep, dirs_exist_ok=True)
-    shutil.rmtree(tmp)
     print(f"{OUT}: {os.path.getsize(OUT)/1024:.0f} KiB, {total:.1f}s")
 
 

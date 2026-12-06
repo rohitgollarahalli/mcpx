@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install
 ~/.local/bin/mcpx scan
 ```
 
-<sub>Above: abridged real output (headers, some quotes and findings left out; omitted findings marked …) from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a>, via <code>mcpx scan examples/scan/mcp.json</code> (run from a clone of this repo, with Go installed). On Windows, download the zip from <a href="https://github.com/rohitgollarahalli/mcpx/releases">Releases</a>. If mcpx is useful to you, a ⭐ helps others find it.</sub>
+<sub>Above: the real output (long quoted lines cut to fit) from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a>, via <code>mcpx scan examples/scan/mcp.json</code> (run from a clone of this repo, with Go installed). On Windows, download the zip from <a href="https://github.com/rohitgollarahalli/mcpx/releases">Releases</a>. If mcpx is useful to you, a ⭐ helps others find it.</sub>
 
 ---
 
