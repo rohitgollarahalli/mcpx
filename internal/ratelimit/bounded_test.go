@@ -37,7 +37,7 @@ func toolCall(h http.Handler, name string) *httptest.ResponseRecorder {
 func TestPerToolLimitersAreBounded(t *testing.T) {
 	// tool_rps is tiny, so a used bucket stays below full and is not swept.
 	l := newTestLimiter(true, 1000, 1000, true, 0.001, 1)
-	h := l.Middleware()(okHandler())
+	h := l.PerTool()(okHandler()) // per-tool only: the global limit must not drop requests here
 
 	// A tool in use before the flood keeps its own limiter.
 	known := l.getToolLimiter("read_file")
@@ -69,7 +69,7 @@ func TestPerToolLimitersAreBounded(t *testing.T) {
 func TestOverflowLimiterSharesOneBurst(t *testing.T) {
 	l := newTestLimiter(true, 1000, 1000, true, 0.001, 2)
 	fillTable(t, l, "fill")
-	h := l.Middleware()(okHandler())
+	h := l.PerTool()(okHandler()) // per-tool only: the global limit must not drop requests here
 
 	var codes []int
 	for i := range 3 {
@@ -84,9 +84,12 @@ func TestOverflowLimiterSharesOneBurst(t *testing.T) {
 // buckets refill, a sweep frees the room and a real tool gets its own limiter.
 func TestSweepReclaimsIdleEntries(t *testing.T) {
 	l := newTestLimiter(true, 1000, 1000, true, 1000, 1) // refills in 1ms
-	h := l.Middleware()(okHandler())
+	h := l.PerTool()(okHandler()) // per-tool only: the global limit must not drop requests here
 	for i := range maxToolLimiters {
 		toolCall(h, fmt.Sprintf("junk_%d", i))
+	}
+	if n := len(l.tools); n != maxToolLimiters {
+		t.Fatalf("table has %d entries before the sweep, want %d", n, maxToolLimiters)
 	}
 	time.Sleep(20 * time.Millisecond)
 
@@ -198,7 +201,7 @@ func TestLongToolNameUsesOverflow(t *testing.T) {
 // The 429 for a huge name must not echo the whole name back.
 func TestRateLimitMessageTruncatesLongName(t *testing.T) {
 	l := newTestLimiter(true, 1000, 1000, true, 0.001, 1)
-	h := l.Middleware()(okHandler())
+	h := l.PerTool()(okHandler()) // per-tool only: the global limit must not drop requests here
 	long := strings.Repeat("x", 100000)
 	toolCall(h, long)
 	rec := toolCall(h, long)

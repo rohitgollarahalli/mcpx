@@ -146,7 +146,10 @@ func (l *Limiter) getToolLimiter(tool string) *rate.Limiter {
 // sweepLocked drops limiters whose bucket is full again. Such a limiter is
 // indistinguishable from a new one, so dropping it changes no decision; it
 // only frees room, so names sent once and then left idle can't hold the
-// table and push real tools into overflow. Callers hold toolsMu for writing.
+// table and push real tools into overflow. A request that fetched the old
+// limiter just before the sweep may still take its token from it, so a sweep
+// can give at most one extra token per such in-flight request. Callers hold
+// toolsMu for writing.
 func (l *Limiter) sweepLocked(now time.Time) {
 	l.lastSweep = now
 	for name, lim := range l.tools {
