@@ -328,7 +328,13 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			entry.StatusCode = http.StatusForbidden
 			entry.DurationMs = time.Since(start).Milliseconds()
 			g.audit.Log(entry)
-			g.recordToolCall(sn, entry.Tool, "deny", client)
+			// A name the gateway never saw is client-chosen: keep it out of the
+			// metric label so it cannot grow without bound.
+			label := entry.Tool
+			if strings.HasPrefix(reason, string(policy.CodeToolNotPinned)) {
+				label = ""
+			}
+			g.recordToolCall(sn, label, "deny", client)
 			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, reason)
 			return
 		}
@@ -446,6 +452,11 @@ func (g *Gateway) integrityDenial(server string, mreq *mcp.Request, tc *mcp.Tool
 	}
 	if tc == nil {
 		return string(policy.CodeToolNotPinned) + ": tools/call params cannot be read, so the tool cannot be checked against its pin", true
+	}
+	// A name with a lone surrogate escape decodes to U+FFFD here while the
+	// backend may read it differently, so it cannot be matched to a pin.
+	if strings.ContainsRune(tc.Name, utf8.RuneError) {
+		return fmt.Sprintf("%s: tool name is not valid Unicode, so it cannot be matched to a pinned tool", policy.CodeToolNotPinned), true
 	}
 	switch g.tools.CheckCall(server, tc.Name) {
 	case integrity.CallMutated:

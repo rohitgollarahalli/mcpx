@@ -291,3 +291,14 @@ func stdioEnforce(t *testing.T) (*proxy.Gateway, string) {
 		Env: map[string]string{"MCPX_STDIO_HELPER": "1"},
 	}, integrity.ModeEnforce, &config.InspectionConfig{})
 }
+
+func TestEnforce_LoneSurrogateNameIsBlocked(t *testing.T) {
+	b := newCallBackend(t, false, "read_file")
+	gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
+	listTools(t, gw)
+	rec := rawPost(t, gw, "up", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file\ud800","arguments":{}}}`)
+	wantDenied(t, rec, "tool_not_pinned")
+	if b.calls.Load() != 0 {
+		t.Error("call reached the backend")
+	}
+}

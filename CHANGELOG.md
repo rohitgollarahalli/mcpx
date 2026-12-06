@@ -165,7 +165,9 @@ install.
   the gateway has not seen the tool name in a `tools/list` reply from that
   server (`tool_not_pinned`: never listed, called before any list, renamed,
   or a different case). This is stricter than before: with enforce, clients
-  must list tools before calling them. `warn` and `off` are unchanged (#116).
+  must list tools through the gateway before calling them, and again after a
+  gateway restart (pins are kept in memory). `warn` and `off` are unchanged
+  (#116).
 
 - With inspection on (`tool_integrity` or `filter_tools_list`), a `tools/list`
   reply the gateway could not read was passed to the client unchecked: a
