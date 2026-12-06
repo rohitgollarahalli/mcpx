@@ -9,6 +9,8 @@ import (
 	"os"
 	"reflect"
 	"strings"
+
+	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"sync"
 	"testing"
 	"time"
@@ -437,5 +439,15 @@ func TestChildEnv(t *testing.T) {
 	// A value containing '=' survives.
 	if got := ChildEnv(Config{CleanEnv: true}, []string{"PATH=/a=b"}); !reflect.DeepEqual(got, []string{"PATH=/a=b"}) {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestEnsureTreatsEmptyEnvAllowAsAbsent(t *testing.T) {
+	m := NewManager()
+	defer m.CloseAll()
+	a := m.Ensure("x", FromServerConfig(config.ServerConfig{Command: "c", EnvAllow: []string{}}))
+	b := m.Ensure("x", FromServerConfig(config.ServerConfig{Command: "c"}))
+	if a != b {
+		t.Fatal("empty env_allow vs absent restarted the child")
 	}
 }

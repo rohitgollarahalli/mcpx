@@ -911,8 +911,8 @@ func (c *Config) Validate() error {
 				}
 			}
 			for _, k := range srv.EnvAllow {
-				if k == "" || strings.ContainsAny(k, "=\x00") {
-					return fmt.Errorf("server %q: env_allow: invalid name %q (must be non-empty without '=' or NUL)", srv.Name, k)
+				if k == "" || strings.ContainsAny(k, "=*?\x00") {
+					return fmt.Errorf("server %q: env_allow: invalid name %q (exact names only: non-empty, without '=', wildcards or NUL)", srv.Name, k)
 				}
 			}
 			if len(srv.EnvAllow) > 0 && (srv.InheritEnv == nil || *srv.InheritEnv) {

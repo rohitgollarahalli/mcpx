@@ -276,3 +276,5 @@ A variable that is unset in the gateway stays unset in the child. The default
 the restricted mode the default. `mcpx scan --clean-env` applies the same
 restriction to the servers a scan starts (a server taken from an mcpx config
 also honours its own `inherit_env`).
+
+`env_allow` takes exact names, not patterns (a name with `*` or `?` is a config error). The command itself is looked up on the gateway's `PATH`; a `PATH` you set in `env` is what the child sees. The config is not checked for unknown keys, so a misspelled `inherit_env` is ignored and the child inherits everything: after changing it, check the child with a test server that prints its environment.

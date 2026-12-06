@@ -84,6 +84,11 @@ type Config struct {
 
 // FromServerConfig maps a stdio server's YAML config onto a spawn Config.
 func FromServerConfig(sc config.ServerConfig) Config {
+	// Empty and absent are the same: otherwise a reload that only turns
+	// `env_allow: []` into no key would restart a healthy child.
+	if len(sc.EnvAllow) == 0 {
+		sc.EnvAllow = nil
+	}
 	return Config{
 		Command:        sc.Command,
 		Args:           sc.Args,
