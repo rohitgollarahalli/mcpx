@@ -60,6 +60,10 @@ func helperMain() {
 			json.Unmarshal(msg.Params, &ms)
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 			reply("slept")
+		case "test/big":
+			var n int
+			json.Unmarshal(msg.Params, &n)
+			reply(strings.Repeat("x", n))
 		case "echo":
 			reply(json.RawMessage(msg.Params))
 		case "tools/list":
@@ -249,5 +253,41 @@ func TestManagerPrune(t *testing.T) {
 	}
 	if _, ok := m.clients["keep"]; !ok {
 		t.Error("active client was pruned")
+	}
+}
+
+func TestOversizedReplyFailsCallAndKillsChild(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.MaxLineBytes = 4096
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+
+	start := time.Now()
+	_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"test/big","params":100000}`))
+	if err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("err = %v, want a size-limit error", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s: the call waited for a timeout instead of failing at once", d)
+	}
+
+	// The child was killed; the next call respawns it and works.
+	time.Sleep(respawnBackoff + 100*time.Millisecond)
+	m := call(t, c, `{"jsonrpc":"2.0","id":3,"method":"echo","params":"ok"}`)
+	if string(m["result"]) != `"ok"` {
+		t.Errorf("after respawn: %s", m["result"])
+	}
+}
+
+func TestReplyUnderLimitPasses(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.MaxLineBytes = 4096
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+	m := call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/big","params":1000}`)
+	if len(m["result"]) != 1002 {
+		t.Errorf("result length = %d", len(m["result"]))
 	}
 }

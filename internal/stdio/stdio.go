@@ -40,14 +40,19 @@ const (
 	// respawnBackoff is the minimum gap between spawn attempts, so a child
 	// that dies instantly cannot trigger a spawn storm.
 	respawnBackoff = time.Second
-	// maxLineBytes bounds a single JSON-RPC message read from the child.
-	maxLineBytes = 16 << 20
+	// defaultMaxLineBytes bounds a single JSON-RPC message read from the
+	// child unless Config.MaxLineBytes says otherwise.
+	defaultMaxLineBytes = 16 << 20
 	// initReplayTimeout bounds the re-handshake performed after a respawn.
 	initReplayTimeout = 10 * time.Second
 	// shutdownGrace is how long Close waits for a child to exit after its
 	// stdin closes before killing it.
 	shutdownGrace = 3 * time.Second
 )
+
+// ErrReplyTooLarge is returned by Call when the child's reply passed
+// Config.MaxLineBytes.
+var ErrReplyTooLarge = errors.New("backend reply exceeds the size limit (limits.max_response_bytes)")
 
 // Config describes how to spawn and talk to a stdio MCP server.
 type Config struct {
@@ -56,6 +61,10 @@ type Config struct {
 	Env            map[string]string // appended to the parent environment
 	Dir            string
 	RequestTimeout time.Duration // per-request reply deadline (default 30s)
+	// MaxLineBytes caps one JSON-RPC message from the child (default 16 MiB).
+	// A longer message fails the waiting calls and the child is killed (it
+	// is respawned on the next call).
+	MaxLineBytes int
 }
 
 // FromServerConfig maps a stdio server's YAML config onto a spawn Config.
@@ -359,7 +368,12 @@ func (c *Client) replayInitLocked() error {
 // child's stdout closes, then reaps the process and fails its stragglers.
 func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}) {
 	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), maxLineBytes)
+	maxLine := c.cfg.MaxLineBytes
+	if maxLine <= 0 {
+		maxLine = defaultMaxLineBytes
+	}
+	// Scanner needs room for the delimiter beyond the largest message.
+	sc.Buffer(make([]byte, 0, min(64*1024, maxLine)), maxLine+1)
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -391,6 +405,14 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 			pc.ch <- callResult{msg: msg}
 		}
 	}
+	failure := errors.New("backend process exited before replying")
+	if scErr := sc.Err(); errors.Is(scErr, bufio.ErrTooLong) {
+		// The child is still alive but its stream is no longer parseable.
+		// Kill it, otherwise Wait would block until it exits by itself.
+		failure = fmt.Errorf("%w: over %d bytes; the backend was stopped", ErrReplyTooLarge, maxLine)
+		slog.Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
+		_ = cmd.Process.Kill()
+	}
 	err := cmd.Wait()
 
 	c.mu.Lock()
@@ -416,7 +438,7 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 	for id, pc := range c.pending {
 		if pc.gen == gen {
 			delete(c.pending, id)
-			pc.ch <- callResult{err: errors.New("backend process exited before replying")}
+			pc.ch <- callResult{err: failure}
 		}
 	}
 	c.pmu.Unlock()
