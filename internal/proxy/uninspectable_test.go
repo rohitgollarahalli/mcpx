@@ -123,7 +123,7 @@ func auditGateway(t *testing.T, url string, m inspMode) (*proxy.Gateway, func() 
 
 func post(gw *proxy.Gateway, body string, hs ...string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(body))
-	req.RemoteAddr = "203.0.113.9"
+	req.RemoteAddr = "203.0.113.9:5555"
 	for i := 0; i+1 < len(hs); i += 2 {
 		req.Header.Set(hs[i], hs[i+1])
 	}

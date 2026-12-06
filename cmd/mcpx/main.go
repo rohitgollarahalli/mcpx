@@ -428,8 +428,12 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	for _, srv := range cfg.Servers {
 		configured[srv.Name] = true
 	}
-	// Validate already accepted trusted_proxies; nil means direct peer only.
-	clients, _ := clientip.New(cfg.TrustedProxies)
+	// Validate already accepted trusted_proxies (proxy.New also checks them);
+	// nil means direct peer only.
+	clients, err := clientip.New(cfg.TrustedProxies)
+	if err != nil {
+		slog.Error("invalid trusted_proxies", "error", err)
+	}
 	refused := func(r *http.Request, reason string) {
 		server := "unknown"
 		if strings.HasPrefix(r.URL.Path, "/mcp/") {

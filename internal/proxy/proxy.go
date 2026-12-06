@@ -117,11 +117,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		cache:    cs,
 		mux:      http.NewServeMux(),
 	}
-	// Validate already accepted trusted_proxies; an error here cannot happen
-	// for a loaded config, and a nil Resolver is the safe direct-peer mode.
-	if cr, err := clientip.New(cfg.TrustedProxies); err == nil {
-		g.clients = cr
+	cr, err := clientip.New(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
 	}
+	g.clients = cr
 	g.inspectTimeout = defaultToolsListTimeout
 	g.limits = cfg.EffectiveLimits()
 	if cfg.Inspection != nil {

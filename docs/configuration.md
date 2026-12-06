@@ -327,8 +327,9 @@ trusted_proxies:               # optional; default: none
 - If every entry is trusted, the left-most one is used. If the header is missing or empty, the peer is used.
 - If an entry on the way is not an IP address (including an empty entry such as `a,,b`), the header is not trusted and the peer address is logged.
 - Without `trusted_proxies`, or when the peer is not listed, `X-Forwarded-For` is ignored, because any client can send it. List only proxies that you run and that append the address they received the request from (nginx `$proxy_add_x_forwarded_for`, Envoy, HAProxy `option forwardfor` and most cloud load balancers do). A listed proxy that forwards the header without appending lets a client choose its logged address.
+- Do not list a range that includes your clients, such as `0.0.0.0/0`: every peer would then be trusted and any client could choose the address that is logged.
 - The RFC 7239 `Forwarded` header and `X-Real-IP` are not read.
-- The value is used only for the audit `client_ip`, on every audit entry that has one, including requests refused by the Origin check, the Host check and `limits.max_request_bytes`. It does not affect authentication, rate limiting (which is per gateway or per tool, not per address) or policy, and mcpx does not change the `X-Forwarded-*` headers it sends to backends.
+- The value is used only for the audit `client_ip`, on the audit entries that carry a `client_ip` (the gateway's request entries, including requests refused by the Origin check, the Host check and `limits.max_request_bytes`; the tool-integrity entries have none). It does not affect authentication, rate limiting (which is per gateway or per tool, not per address) or policy, and mcpx does not change the `X-Forwarded-*` headers it sends to backends.
 - Each entry is validated when the config loads: a bad CIDR or address fails with `trusted_proxies[N]: ...`. Reloading (`SIGHUP`, `-watch`) applies a changed list.
 
 ## Multi-Server Routing

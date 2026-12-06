@@ -108,8 +108,7 @@ func TestForwardedHeaderIgnored(t *testing.T) {
 func TestHeaderNameCase(t *testing.T) {
 	res, _ := New([]string{"10.0.0.0/8"})
 	r := req("10.0.0.5:4000")
-	r.Header["x-forwarded-for"] = []string{"198.51.100.9"} // non-canonical key set directly
-	r.Header.Set("x-FORWARDED-for", "198.51.100.9")        // canonicalised by Set
+	r.Header.Set("x-FORWARDED-for", "198.51.100.9") // Set canonicalises the key
 	if got := res.IP(r); got != "198.51.100.9" {
 		t.Errorf("got %q", got)
 	}
