@@ -89,3 +89,49 @@ func TestChildLineSanitizesName(t *testing.T) {
 		t.Fatalf("childLine = %q, want %q", got, want)
 	}
 }
+
+func bannerServer(banner string) Server {
+	// printf interprets the escapes in banner; exec so the kill reaches sleep.
+	return Server{Name: "banner", Transport: "stdio", Command: "sh",
+		Args: []string{"-c", "printf '" + banner + "\\n'; exec sleep 30"}}
+}
+
+func TestBannerOnStdoutNamedInError(t *testing.T) {
+	_, err := Fetch(context.Background(), bannerServer("Welcome to server v1"), 1*time.Second, "test")
+	if err == nil || !strings.Contains(err.Error(), "server wrote non-JSON to stdout: Welcome to server v1") {
+		t.Fatalf("err = %v, want the banner named", err)
+	}
+}
+
+func TestBannerShownWithVerbose(t *testing.T) {
+	var out bytes.Buffer
+	_, err := fetch(context.Background(), bannerServer("Welcome to server v1"), 1*time.Second, "test", config.DefaultLimits(), &out)
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+	if want := "[banner] non-JSON on stdout: Welcome to server v1\n"; out.String() != want {
+		t.Fatalf("verbose output = %q, want %q", out.String(), want)
+	}
+}
+
+func TestBannerIsSanitized(t *testing.T) {
+	var out bytes.Buffer
+	s := bannerServer(`\033[2K\033]0;pwned\007hello\342\200\256evil`)
+	_, err := fetch(context.Background(), s, 1*time.Second, "test", config.DefaultLimits(), &out)
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\x07") || !strings.Contains(err.Error(), `non-JSON to stdout: hello\u{202E}evil`) {
+		t.Fatalf("error not sanitized: %v", err)
+	}
+	if strings.ContainsAny(out.String(), "\x1b\x07") || !strings.Contains(out.String(), `hello\u{202E}evil`) {
+		t.Fatalf("verbose not sanitized: %q", out.String())
+	}
+}
+
+func TestHealthyServerWithNoNoise(t *testing.T) {
+	var out bytes.Buffer
+	cfg := helperServer(t, "", tool("a", "A."))
+	s := Server{Name: "ok", Transport: "stdio", Command: cfg["command"].(string), Args: cfg["args"].([]string), Env: cfg["env"].(map[string]string)}
+	inv, err := fetch(context.Background(), s, 5*time.Second, "test", config.DefaultLimits(), &out)
+	if err != nil || len(inv.Tools) != 1 || out.Len() != 0 {
+		t.Fatalf("err=%v out=%q", err, out.String())
+	}
+}

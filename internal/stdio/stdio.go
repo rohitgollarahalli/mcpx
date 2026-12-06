@@ -88,6 +88,11 @@ type Config struct {
 	// instead of it being logged. It is called from one goroutine at a time
 	// per child.
 	OnStderr func(line string)
+	// OnInvalidJSON, when set, receives each line the child wrote to stdout
+	// that is not JSON (a banner or log line), in addition to the warning
+	// being logged. The line is untrusted and unsanitized. Called from the
+	// read goroutine, one at a time per child.
+	OnInvalidJSON func(line string)
 }
 
 func (c *Client) log() *slog.Logger {
@@ -420,6 +425,9 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		var msg wireMsg
 		if err := json.Unmarshal(line, &msg); err != nil {
 			c.log().Warn("stdio backend sent invalid JSON", "server", c.name, "error", err)
+			if c.cfg.OnInvalidJSON != nil {
+				c.cfg.OnInvalidJSON(string(line))
+			}
 			continue
 		}
 		if msg.Method != "" {
