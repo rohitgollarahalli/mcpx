@@ -184,7 +184,10 @@ func (g *Gateway) inspectToolResult(resp *http.Response, info *reqInfo) error {
 		if !enforce {
 			// Warn never blocks: pass on what arrived, then the failure.
 			info.resultNote = "tool result not inspected: " + reason
-			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), errReader{err}))
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(body), errReader{err}), orig}
 			return nil
 		}
 		return blockReply(resp, info, "tool result blocked, reply cannot be inspected: "+reason,
