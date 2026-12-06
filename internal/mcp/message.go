@@ -217,6 +217,7 @@ const (
 	MethodPromptList   = "prompts/list"
 )
 
+// knownMethods lists the methods of MCP spec revision 2025-11-25.
 var knownMethods = map[string]bool{
 	MethodToolsCall: true, MethodToolsList: true, MethodInitialize: true,
 	MethodInitialized: true, MethodPing: true, MethodResourceRead: true,
@@ -231,6 +232,9 @@ var knownMethods = map[string]bool{
 	"notifications/tools/list_changed":     true,
 	"notifications/prompts/list_changed":   true,
 	"notifications/roots/list_changed":     true,
+	"tasks/get":                            true, "tasks/result": true, "tasks/list": true,
+	"tasks/cancel": true, "notifications/tasks/status": true,
+	"notifications/elicitation/complete": true,
 }
 
 // KnownMethod reports whether m is a method defined by the MCP specification.
