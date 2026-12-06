@@ -130,6 +130,9 @@ func (e *Engine) clientPolicy(client, serverName string) *compiledPolicy {
 // allow list, then per-tool argument rules.
 func evalPolicy(cp *compiledPolicy, serverName string, req *mcp.Request) Result {
 	policy := cp.cfg
+	if !cp.effective() {
+		return Result{Allowed: true} // `policy: {}` restricts nothing
+	}
 	if policy.ReadOnly && req.Method == mcp.MethodToolsCall {
 		return Result{Allowed: false, Reason: fmt.Sprintf("server %q is in read-only mode: tools/call is blocked", serverName)}
 	}

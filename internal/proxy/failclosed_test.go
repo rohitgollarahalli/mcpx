@@ -61,7 +61,7 @@ func TestGateway_PolicyFailsClosed(t *testing.T) {
 		"batch of pings":   `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`,
 		"trailing object":  `{"jsonrpc":"2.0","id":1,"method":"ping"}{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"rm"}}`,
 		"bom":              "\xef\xbb\xbf" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}`,
-		// (c) argument keys that collide once case is ignored
+		// (b) top-level fields of the wrong type, invalid UTF-8, non-JSON whitespace
 		"jsonrpc number":          `{"jsonrpc":2,"id":1,"method":"tools/call","params":{"name":"rm"}}`,
 		"jsonrpc true":            `{"jsonrpc":true,"id":1,"method":"tools/call","params":{"name":"rm"}}`,
 		"jsonrpc object":          `{"jsonrpc":{},"id":1,"method":"tools/call","params":{"name":"rm"}}`,
@@ -79,6 +79,7 @@ func TestGateway_PolicyFailsClosed(t *testing.T) {
 		"trailing NBSP":           `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}` + "\u00a0",
 		"trailing NEL":            `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rm"}}` + "\u0085",
 		"only FF":                 "\x0c",
+		// (c) duplicate argument keys (case variants are policy denials, see TestGateway_ArgumentCaseVariantsDenied)
 		"argument duplicate":      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"/etc/shadow","path":"/safe"}}}`,
 	}
 	modes := map[string]func() *config.InspectionConfig{
@@ -239,7 +240,7 @@ func TestGateway_ArgumentCaseVariantsDenied(t *testing.T) {
 			t.Run(mode+"/denied/"+name, func(t *testing.T) {
 				hits.Store(0)
 				rec := post(newGW(), body)
-				if rec.Code != http.StatusForbidden && rec.Code != http.StatusBadRequest {
+				if rec.Code != http.StatusForbidden {
 					t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
 				}
 				if hits.Load() != 0 {
@@ -289,5 +290,25 @@ func TestGateway_EmptyPolicyUnchanged(t *testing.T) {
 	gw := newGateway(t, srv.URL, &config.Policy{}, nil, integrity.ModeOff)
 	if rec := post(gw, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`); rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", rec.Code)
+	}
+}
+
+// With an empty policy ({}) policy is not configured, so requests it cannot
+// read are forwarded as before, and the engine itself allows them.
+func TestGateway_EmptyPolicyForwardsUnparseableCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	}))
+	t.Cleanup(srv.Close)
+	gw := newGateway(t, srv.URL, &config.Policy{}, nil, integrity.ModeOff)
+	for name, body := range map[string]string{
+		"array arguments": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":["a"]}}`,
+		"empty name":      `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if rec := post(gw, body); rec.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }

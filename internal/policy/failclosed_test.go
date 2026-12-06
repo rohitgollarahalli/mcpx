@@ -74,3 +74,11 @@ func TestEvaluate_CaseVariantArgsWithoutRules(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluate_EmptyPolicyAllowsUnparseableCall(t *testing.T) {
+	e := policy.New([]config.ServerConfig{{Name: "s", Policy: &config.Policy{}}}, nil)
+	req := &mcp.Request{Method: mcp.MethodToolsCall, Params: json.RawMessage(`{"name":"x","arguments":["a"]}`)}
+	if res := e.Evaluate("s", "", req); !res.Allowed {
+		t.Errorf("empty policy denied: %s", res.Reason)
+	}
+}

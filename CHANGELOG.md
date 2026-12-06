@@ -111,8 +111,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     when case is ignored, are denied (`403`), because a backend that matches
     keys case-insensitively would read a different value than the rule
     checked. Tools without rules are unaffected, so `id` and `ID` both work.
-  - The engine also denies a `tools/call` it cannot parse or that has an
-    empty name.
+  - When a policy applies, the engine also denies a `tools/call` it cannot
+    parse or that has an empty tool name. An empty `policy: {}` allows both,
+    as before.
   - **No policy and no inspection:** nothing changes beyond the always-on
     params check. The gateway makes no decision about content there, so it
     forwards requests as before.
