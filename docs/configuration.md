@@ -255,6 +255,19 @@ cors:
 
 If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with its defaults: any origin (`*`), methods `GET, POST, OPTIONS`, headers `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id`, and a preflight cache of 86400 seconds. CORS applies to `/mcp/` only; `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
+### Origin check (DNS rebinding)
+
+The MCP Streamable HTTP transport says servers "MUST validate the `Origin` header on all incoming connections to prevent DNS rebinding attacks" and "If the `Origin` header is present and invalid, servers MUST respond with HTTP 403 Forbidden" ([spec 2026-07-28, Security](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#security-endpoint); the 403 rule was clarified in the [2025-11-25 changelog](https://modelcontextprotocol.io/specification/2025-11-25/changelog)). mcpx follows it when `allowed_origins` is an explicit list:
+
+- A request with an `Origin` that is not on the list gets `403` and `{"error":{"code":"origin_not_allowed","message":"origin not allowed"}}`. This applies to every method on `/mcp/`, including `OPTIONS` preflight and the SSE `GET`. The request never reaches auth, policy or the backend, and it is written to the audit log (`allowed: false`, `status_code: 403`, reason starting `origin_not_allowed`).
+- A request with no `Origin` header (curl, native clients, server-to-server) is not affected.
+- If the list contains `*`, or CORS is off, no origin is refused. This is the default, so existing setups keep working.
+- Matching is exact on scheme, host and port, but ignores case, a trailing `/` and a default port (`https://app.example.com:443` equals `https://app.example.com`). The `Host` header is never used: in a DNS-rebinding attack it names the attacker's domain, which also matches the page's `Origin`.
+- `Origin: null` (sandboxed iframes, `file:` pages) is refused unless you list `null`. An empty or repeated `Origin` header is refused.
+- An empty list (`enabled: true` with no `allowed_origins`) refuses every request that has an `Origin`.
+
+The default stays `*`, so a gateway on `localhost` with auth off can still be reached by a web page through DNS rebinding. mcpx logs a warning at startup when it listens on a loopback address, accepts any origin and has no auth. Fix it by listing your origins, or by enabling auth.
+
 ## Multi-Server Routing
 
 Register several backends under `servers`. Clients address each one by its `name`: `/mcp/filesystem`, `/mcp/database`, `/mcp/github`. Every server has its own policy, headers, TLS settings and cache rules.
