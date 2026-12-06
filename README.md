@@ -11,7 +11,7 @@
 [![Built with Go](https://img.shields.io/badge/built_with-Go-00ADD8.svg)](https://go.dev)
 
 <p align="center">
-  <img src="docs/images/mcpx-scan.png" alt="mcpx scan output: a critical hidden-unicode finding and high-severity exfiltration, prompt-injection and tool-shadowing findings in two MCP servers" width="820">
+  <img src="docs/images/scan-demo.gif" alt="Terminal recording of mcpx scan examples/scan/mcp.json: it finds a critical hidden-unicode finding and high-severity exfiltration, prompt-injection and tool-shadowing findings in two poisoned MCP servers" width="820">
 </p>
 
 <p align="center"><b>Are the MCP servers you already use safe?</b> Scan the ones configured in Claude Desktop, Claude Code, Cursor, VS Code and other clients, with no gateway to deploy:</p>
