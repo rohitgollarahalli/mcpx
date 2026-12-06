@@ -1,139 +1,175 @@
 # Troubleshooting
 
-This page documents common errors you may encounter when using mcpx, along with their causes and solutions.
+This page documents common startup, reload, authentication, policy, and proxy errors in `mcpx`, along with how to fix them. All config keys match [Configuration](configuration.md) and [Transports](transports.md). For the full policy and gateway reason-code table, see [Reason Codes](reason-codes.md).
 
-## Startup Errors
+## Startup and Configuration Errors
 
-### Invalid Secret Reference
+The startup examples below show the real output from running `mcpx -c <config.yaml>` against an invalid config.
 
-**Error:** `invalid secret reference ${MCPX_AUTH_TOKEN} (use ${env:NAME} or ${file:PATH})`
+### 1. Invalid Secret Reference
 
-**Cause:** You're using an invalid syntax for referencing secrets in your configuration. The correct format requires either `${env:NAME}` for environment variables or `${file:PATH}` for file-based secrets.
+```text
+ERROR failed to load config path=mcpx.yaml error="resolving secrets: auth.token: invalid secret reference ${env:} (use ${env:NAME} or ${file:PATH})"
+```
 
-**Fix:** Update your configuration to use the correct secret reference syntax:
+**Cause:** A credential field (`servers[].headers`, `servers[].env`, `auth.token`, `auth.clients[].token`, or `tracing.headers`) uses `${...}` without a valid `env:` or `file:` argument (`internal/config/secrets.go:104`).
+
+**Fix:** Use `${env:NAME}` or `${file:PATH}` (or escape a literal `${` as `$${`):
 
 ```yaml
 auth:
-  type: static
-  secret: ${env:MCPX_AUTH_TOKEN}  # Correct syntax
+  enabled: true
+  type: bearer
+  token: ${env:MCPX_TOKEN}
 ```
 
-### Plain HTTP Spec URL Refusal
+### 2. Unset Environment Variable or Empty Secret
 
-**Error:** `refusing to fetch spec ... over plain http`
+```text
+ERROR failed to load config path=mcpx.yaml error="resolving secrets: auth.token: environment variable \"MCPX_MISSING_VAR\" is not set"
+```
 
-**Cause:** mcpx refuses to fetch OpenAPI specifications over unencrypted HTTP connections for security reasons.
+Related errors:
+- `reading secret file: ...` (`internal/config/secrets.go:117`)
+- `secret ${...} resolved to an empty value` (`internal/config/secrets.go:124`)
 
-**Fix:** Use HTTPS URLs for your OpenAPI specifications:
+**Cause:** `mcpx` fails closed if a referenced environment variable is unset, a secret file is unreadable, or the secret trims to an empty string.
+
+**Fix:** Export the variable or verify the mounted file path and permissions before starting `mcpx`.
+
+### 3. Plain HTTP OpenAPI Spec URL Refused
+
+```text
+ERROR failed to load config path=mcpx.yaml error="validating config: server \"api\": refusing to fetch spec http://example.com/openapi.json over plain http: anyone on the network path could rewrite the tools it defines; use https, or set openapi.allow_http_spec: true"
+```
+
+**Cause:** OpenAPI specs define the tool names and schemas exposed to MCP clients, so `mcpx` refuses plain `http://` spec URLs on non-loopback hosts by default (`internal/config/config.go:622`).
+
+**Fix:** Use an `https://` spec URL, or explicitly opt in on a trusted network under `openapi`:
 
 ```yaml
 servers:
-  - url: https://api.example.com/openapi.json  # Use HTTPS
+  - name: api
+    transport: openapi
+    openapi:
+      spec: https://api.example.com/openapi.json
+      # allow_http_spec: true   # only if plain http on a trusted network is intentional
 ```
 
-### Invalid Configuration
+### 4. Invalid Rate Limit Configuration
 
-**Error:** `invalid configuration: ...`
+```text
+ERROR failed to load config path=mcpx.yaml error="validating config: rate_limit.rps must be positive (got 0.0)"
+```
 
-**Cause:** Your configuration file contains syntax errors or invalid values.
+Related error: `rate_limit.burst must be positive (got ...)` (`internal/config/config.go:976`).
 
-**Fix:** Check your configuration against the schema in the [Configuration](configuration.md) documentation. Validate your YAML syntax and ensure all required fields are present.
+**Cause:** `rate_limit.enabled: true` requires positive `rps` and `burst` values (`docs/configuration.md:42`).
 
-### Config Reload Rejected
-
-**Error:** `config reload rejected: ...`
-
-**Cause:** When attempting to reload the configuration, mcpx detected an invalid configuration and kept the old one.
-
-**Fix:** Fix the errors in your new configuration before attempting to reload. Check the logs for specific validation errors.
-
-### Invalid Rate Limit Configuration
-
-**Error:** `invalid rate limit configuration: ...`
-
-**Cause:** Your rate limiting configuration contains invalid values.
-
-**Fix:** Ensure your rate limit values are positive integers:
+**Fix:** Set positive values under `rate_limit`:
 
 ```yaml
-rateLimits:
-  global:
-    rps: 100  # Requests per second
-    burst: 200  # Burst size
+rate_limit:
+  enabled: true
+  rps: 100
+  burst: 20
 ```
 
-## Request Errors
+### 5. Invalid Size Limit (`limits.max_request_bytes`)
 
-### 403 Forbidden
+```text
+ERROR failed to load config path=mcpx.yaml error="validating config: limits.max_request_bytes must not be negative (got -1)"
+```
 
-**Error:** `403 Forbidden: ...`
+Related error: `limits.<field> must be at most <MaxLimitValue> (got ...)` (`internal/config/config.go:173`).
 
-**Cause:** Your request was denied based on the configured policies. This could be due to IP restrictions, authentication failures, or tool-specific deny rules.
+**Cause:** One of the `limits` fields (`max_tools_list_bytes`, `max_tools_per_server`, `max_response_bytes`, `max_sse_event_bytes`, `max_request_bytes`) is negative or exceeds the ceiling (`docs/configuration.md:55`).
 
-**Fix:** Check your policy configuration and ensure you're properly authenticated. Verify your IP is allowed if using IP-based policies.
-
-### 400 Bad Request
-
-**Error:** `400 Bad Request: ...`
-
-**Cause:** Your request was malformed or contained invalid parameters.
-
-**Fix:** Check your request parameters against the tool's specification. Ensure all required parameters are provided and in the correct format.
-
-### 413 Payload Too Large
-
-**Error:** `413 Payload Too Large`
-
-**Cause:** Your request exceeded the configured size limit.
-
-**Fix:** Reduce the size of your request payload or increase the allowed size in your configuration:
+**Fix:** Omit the field to keep the default or set a valid non-negative integer under `limits`:
 
 ```yaml
 limits:
-  requestSize: 10485760  # 10MB in bytes
+  max_request_bytes: 4194304  # 4 MiB
 ```
 
-### Tool Not Found
+### 6. Backend TLS Configuration Requires `https://`
 
-**Error:** `tool not found: ...`
-
-**Cause:** The requested tool is not available in the configured MCP server.
-
-**Fix:** Check your server configuration and ensure the tool is properly defined and available.
-
-### Invalid Tool Arguments
-
-**Error:** `invalid tool arguments: ...`
-
-**Cause:** The arguments you provided to the tool are invalid according to the tool's schema or argument rules.
-
-**Fix:** Validate your arguments against the tool's schema. Check for required arguments and correct data types.
-
-### Circuit Breaker Open
-
-**Error:** `circuit breaker open for ...`
-
-**Cause:** The circuit breaker for the requested server is open due to too many consecutive failures.
-
-**Fix:** Wait for the circuit breaker to reset or check the server's availability. You may need to investigate the server for issues.
-
-### Connection Timeout
-
-**Error:** `connection timeout: ...`
-
-**Cause:** mcpx could not establish a connection to the upstream server within the configured timeout period.
-
-**Fix:** Check the network connectivity to the upstream server. Increase the timeout value if needed:
-
-```yaml
-timeouts:
-  connect: 30s  # Connection timeout
+```text
+ERROR failed to load config path=mcpx.yaml error="validating config: server \"up\": tls requires an https:// url (got \"http://example.com\")"
 ```
 
-### TLS Handshake Failed
+**Cause:** A server sets `tls:` while its `url` uses `http://` (or fails certificate/CA loading via `server "<name>": tls: ...`, `internal/config/config.go:877-884`).
 
-**Error:** `tls handshake failed: ...`
+**Fix:** Change the backend `url` to `https://` and verify any configured `ca_file`, `cert_file`, and `key_file` paths.
 
-**Cause:** There was an error during the TLS handshake with the upstream server.
+### 7. Config Reload Rejected (`SIGHUP` or `-watch`)
 
-**Fix:** Verify the server's TLS certificate is valid and trusted. Check if the server supports the TLS version configured in mcpx.
+```text
+ERROR reload failed, keeping previous config error="..."
+```
+
+(Or `config watch reload failed, keeping previous config` when `-watch` is active, `cmd/mcpx/main.go:231,246`.)
+
+**Cause:** The updated YAML failed secret resolution or `Config.Validate()`. `mcpx` keeps serving the previous valid configuration.
+
+**Fix:** Read the embedded `error="..."` cause, fix `mcpx.yaml`, and trigger another reload (`kill -HUP <pid>` or save the file in `-watch` mode).
+
+## Request and Gateway Runtime Errors
+
+### 8. Authentication Failures (HTTP `401`)
+
+- `missing Authorization header` (`internal/auth/auth.go:35`)
+- `missing bearer token` (`internal/auth/auth.go:55`)
+- `invalid token` / `invalid API key` (`internal/auth/auth.go:40,47,61`)
+
+**Cause:** `auth.enabled: true` is active and the client omitted credentials, sent a wrong bearer token / API key (`X-API-Key` or custom `auth.header`), or presented a JWT failing OAuth audience/JWKS validation.
+
+**Fix:** Verify `auth.type` (`bearer`, `api_key`, `oauth`, or `none`) and check the client's header and token/audience settings.
+
+### 9. Unknown Server Name (HTTP `404`)
+
+- `unknown server: <name>` (`internal/proxy/proxy.go:269`)
+
+**Cause:** Request path `/mcp/<name>` does not match any `servers[].name` in `mcpx.yaml`.
+
+**Fix:** Query `GET /servers` to list configured server names and check the request path.
+
+### 10. Policy Denials (`403`) and Gateway Rejections (`400`)
+
+- **HTTP `403` (JSON-RPC `-32600`):** Policy denied the call with reason codes `read_only`, `tool_denied`, `tool_not_allowed`, `arg_key_ambiguous`, `arg_required`, `arg_non_scalar`, `arg_rule_violated`, or `arg_number_unsupported` (`internal/proxy/proxy.go:321`).
+- **HTTP `400` (JSON-RPC `-32700`, `-32600`, or `-32602`):** Fail-closed screening rejected malformed input (`invalid_utf8`, `byte_order_mark`, `invalid_json`, `batch_unsupported`, `invalid_message`, `ambiguous_keys`, `invalid_id`, `ambiguous_params`, or `invalid_tool_call`).
+
+**Fix:** Inspect the `error.message` reason code and look up exact examples and JSON-RPC codes in [Reason Codes](reason-codes.md).
+
+### 11. Request Body Too Large (HTTP `413`)
+
+- `request_too_large: request body is larger than limits.max_request_bytes (<bytes> bytes)` (JSON-RPC `-32600`, `id: null`, `internal/proxy/requestlimit.go:74,86`)
+
+**Cause:** The client request body exceeded `limits.max_request_bytes` (default 4 MiB).
+
+**Fix:** Send a smaller request body or raise `limits.max_request_bytes` in `mcpx.yaml`.
+
+### 12. Rate Limit Exceeded (HTTP `429`)
+
+- `rate limit exceeded` (`internal/ratelimit/ratelimit.go:50`)
+- `rate limit exceeded for tool: <tool>` (JSON-RPC `-32000`, `internal/ratelimit/ratelimit.go:78`)
+
+**Cause:** Global (`rate_limit.rps` / `burst`) or per-tool (`rate_limit.tool_rps` / `tool_burst`) token bucket exhausted.
+
+**Fix:** Back off client retries or raise `rate_limit` settings in `mcpx.yaml`.
+
+### 13. Circuit Breaker Open (HTTP `503`)
+
+- `server "<name>" temporarily unavailable (circuit open)` (JSON-RPC `-32000`, `internal/proxy/proxy.go:355-357`)
+
+**Cause:** Repeated backend failures (`5xx` or transport errors) tripped `circuit_breaker` (`failure_threshold`).
+
+**Fix:** Check backend health via `GET /health` and wait for `circuit_breaker.cooldown` before half-open probes resume.
+
+### 14. Upstream Backend / TLS / Timeout Errors (HTTP `502`)
+
+- `upstream error: <err>` (`internal/proxy/proxy.go:155,686,704`) — covers upstream connection refused, dial timeouts, and backend TLS/mTLS handshake failures.
+- `timed out waiting for the tools/list reply (inspection.tools_list_timeout)` (`internal/proxy/toolslist.go:56`).
+- `reply lists <N> tools, more than limits.max_tools_per_server (<limit>)` (`internal/proxy/toolslist.go:546`).
+
+**Fix:** Verify the backend URL/command is reachable, check `servers[].tls` (`ca_file`, `cert_file`, `key_file`, `server_name`), or adjust `servers[].request_timeout`, `inspection.tools_list_timeout`, and `limits.max_tools_per_server`.
