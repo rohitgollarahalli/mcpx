@@ -533,7 +533,9 @@ func (g *Gateway) processToolsList(server, client string, body []byte, wantID js
 	}
 	var nextCursor string
 	if raw, ok := result["nextCursor"]; ok {
-		_ = json.Unmarshal(raw, &nextCursor) // not a string: treated as the last page
+		if t := bytes.TrimSpace(raw); string(t) != "null" && json.Unmarshal(raw, &nextCursor) != nil {
+			nextCursor = integrity.InvalidCursor // not a string: the list is not known to be complete
+		}
 	}
 	if err := mcp.CheckExactKeys(rep.Result, "tools"); err != nil {
 		return nil, errors.New("result has duplicate or case-variant tools keys")

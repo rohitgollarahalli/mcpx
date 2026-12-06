@@ -72,17 +72,29 @@ type Store struct {
 	listed map[string]bool
 	// chains holds the names seen so far in unfinished paginated lists,
 	// keyed by server and the cursor that continues the chain.
-	chains map[string]map[string]bool
+	chains map[string]chain
+	seq    uint64
 	mode   Mode
 }
 
-// maxChains bounds the unfinished paginated lists remembered per store.
-const maxChains = 256
+// chain is the set of names seen so far in an unfinished paginated list.
+type chain struct {
+	names map[string]bool
+	seq   uint64 // creation order, for evicting the oldest
+}
+
+// maxChains bounds the unfinished paginated lists remembered per server.
+const maxChains = 64
+
+// InvalidCursor stands for a cursor that is present but not a string. A page
+// carrying it, or answering a request that carried it, is of unknown place in
+// its list, so it can add tools but never remove any.
+const InvalidCursor = "\x00invalid"
 
 // NewStore returns a Store operating in the given mode.
 func NewStore(mode Mode) *Store {
 	return &Store{pins: make(map[string]string), bad: make(map[string]bool),
-		listed: make(map[string]bool), chains: make(map[string]map[string]bool), mode: mode}
+		listed: make(map[string]bool), chains: make(map[string]chain), mode: mode}
 }
 
 // Mode reports the store's configured mode.
@@ -163,19 +175,21 @@ func (s *Store) recordListed(server string, page map[string]bool, cursor, next s
 		ck := key(server, cursor)
 		if prev, ok := s.chains[ck]; ok {
 			known = true
-			for k := range prev {
+			for k := range prev.names {
 				names[k] = true
 			}
 			delete(s.chains, ck)
 		}
 	}
-	if next != "" && known {
-		if len(s.chains) >= maxChains {
-			s.chains = make(map[string]map[string]bool)
-		}
-		s.chains[key(server, next)] = names
+	if cursor == InvalidCursor {
+		known = false
+	}
+	if next != "" && next != InvalidCursor && known {
+		s.addChain(server, next, names)
 	}
 	if next == "" && known {
+		// The list is complete: chains left over from earlier lists are stale.
+		s.dropChains(server)
 		prefix := server + "\x00"
 		for k := range s.listed {
 			if strings.HasPrefix(k, prefix) && !names[k] {
@@ -243,4 +257,33 @@ func canonicalHash(raw json.RawMessage) string {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// addChain remembers an unfinished list under the cursor that continues it.
+// When the server already has maxChains, the oldest one is evicted.
+func (s *Store) addChain(server, next string, names map[string]bool) {
+	prefix := server + "\x00"
+	n, oldest, oldestKey := 0, uint64(0), ""
+	for k, c := range s.chains {
+		if strings.HasPrefix(k, prefix) {
+			if n == 0 || c.seq < oldest {
+				oldest, oldestKey = c.seq, k
+			}
+			n++
+		}
+	}
+	if n >= maxChains {
+		delete(s.chains, oldestKey)
+	}
+	s.seq++
+	s.chains[key(server, next)] = chain{names: names, seq: s.seq}
+}
+
+func (s *Store) dropChains(server string) {
+	prefix := server + "\x00"
+	for k := range s.chains {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.chains, k)
+		}
+	}
 }

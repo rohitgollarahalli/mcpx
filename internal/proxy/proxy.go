@@ -922,9 +922,26 @@ func listCursor(req *mcp.Request) string {
 	if req == nil || req.Method != mcp.MethodToolsList {
 		return ""
 	}
-	var p struct {
-		Cursor string `json:"cursor"`
+	if len(bytes.TrimSpace(req.Params)) == 0 {
+		return ""
 	}
-	_ = json.Unmarshal(req.Params, &p)
-	return p.Cursor
+	// A cursor spelled in a way a stricter backend could read differently
+	// (duplicate or case-variant key, null, not a string) must not make the
+	// gateway take a continuation page for a first one.
+	var p struct {
+		Cursor json.RawMessage `json:"cursor"`
+	}
+	if mcp.CheckExactKeys(req.Params, "cursor") != nil || json.Unmarshal(req.Params, &p) != nil {
+		return integrity.InvalidCursor
+	}
+	if t := bytes.TrimSpace(p.Cursor); len(t) == 0 {
+		return ""
+	} else if string(t) == "null" {
+		return integrity.InvalidCursor
+	}
+	var c string
+	if json.Unmarshal(p.Cursor, &c) != nil {
+		return integrity.InvalidCursor
+	}
+	return c
 }

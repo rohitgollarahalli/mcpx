@@ -233,11 +233,38 @@ func TestCheckCall_AbandonedChainDoesNotDrop(t *testing.T) {
 	if got := s.CheckCall("a", "y"); got != CallOK {
 		t.Fatalf("y after abandoned chain = %v, want CallOK", got)
 	}
-	// A fresh first page starts a new chain; page 2 of the old one is unknown
-	// only if evicted, here it is still known and completes the old list.
-	s.CheckPage("a", named("x", "y"), "", "")
-	if got := s.CheckCall("a", "y"); got != CallOK {
-		t.Fatalf("y = %v, want CallOK", got)
+}
+
+func TestCheckCall_StaleChainCannotPrune(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	s.CheckPage("a", named("x"), "", "c1") // abandoned
+	s.Check("a", named("x", "y", "z"))     // a complete list replaces everything
+	s.CheckPage("a", named("y"), "c1", "") // old cursor resumed: unknown now
+	if got := s.CheckCall("a", "z"); got != CallOK {
+		t.Fatalf("z = %v, want CallOK: a stale chain must not prune", got)
+	}
+}
+
+func TestCheckCall_InvalidCursorsOnlyAdd(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	s.CheckPage("a", named("z"), InvalidCursor, "")
+	s.CheckPage("a", named("z"), "", InvalidCursor)
+	for _, n := range []string{"x", "y", "z"} {
+		if got := s.CheckCall("a", n); got != CallOK {
+			t.Fatalf("%s = %v, want CallOK", n, got)
+		}
+	}
+}
+
+func TestChains_BoundedPerServer(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	for i := 0; i < 1000; i++ {
+		s.CheckPage("a", named("x"), "", fmt.Sprintf("c%d", i))
+	}
+	if len(s.chains) > maxChains {
+		t.Fatalf("%d chains kept, want at most %d", len(s.chains), maxChains)
 	}
 }
 
@@ -257,4 +284,19 @@ func TestCheckPage_Concurrent(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestChains_EvictOldestOnly(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y", "z"))
+	s.CheckPage("a", named("x"), "", "legit")
+	for i := 0; i < 200; i++ {
+		s.CheckPage("a", named("x"), "", fmt.Sprintf("c%d", i))
+	}
+	// 200 newer chains evicted the oldest ones, so "legit" is gone and its
+	// page can only add, never drop.
+	s.CheckPage("a", named("x", "y"), "legit", "")
+	if got := s.CheckCall("a", "z"); got != CallOK {
+		t.Fatalf("z = %v, want CallOK", got)
+	}
 }

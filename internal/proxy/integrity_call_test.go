@@ -347,3 +347,20 @@ func TestEnforce_PaginatedListDropsPinsOnlyWhenComplete(t *testing.T) {
 		}
 	}
 }
+
+func TestEnforce_AmbiguousCursorCannotForceDrops(t *testing.T) {
+	for _, params := range []string{
+		`{"cursor":"p2","Cursor":""}`,
+		`{"cursor":5}`,
+		`{"cursor":null}`,
+	} {
+		b := newCallBackend(t, false, "a", "b")
+		gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
+		listTools(t, gw)
+		b.set(toolsList("b"))
+		rawPost(t, gw, "up", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":`+params+`}`)
+		if rec := callNamed(t, gw, "up", "a"); rec.Code != http.StatusOK {
+			t.Errorf("params %s: call = %d, want 200 (page of unknown place must not drop)", params, rec.Code)
+		}
+	}
+}
