@@ -3,6 +3,7 @@ package scan
 import (
 	"bytes"
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,13 @@ func TestChildLineSanitizesName(t *testing.T) {
 	}
 }
 
+func skipNoSh(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+}
+
 func bannerServer(banner string) Server {
 	// printf interprets the escapes in banner; exec so the kill reaches sleep.
 	return Server{Name: "banner", Transport: "stdio", Command: "sh",
@@ -97,15 +105,17 @@ func bannerServer(banner string) Server {
 }
 
 func TestBannerOnStdoutNamedInError(t *testing.T) {
-	_, err := Fetch(context.Background(), bannerServer("Welcome to server v1"), 1*time.Second, "test")
+	skipNoSh(t)
+	_, err := Fetch(context.Background(), bannerServer("Welcome to server v1"), 3*time.Second, "test")
 	if err == nil || !strings.Contains(err.Error(), "server wrote non-JSON to stdout: Welcome to server v1") {
 		t.Fatalf("err = %v, want the banner named", err)
 	}
 }
 
 func TestBannerShownWithVerbose(t *testing.T) {
+	skipNoSh(t)
 	var out bytes.Buffer
-	_, err := fetch(context.Background(), bannerServer("Welcome to server v1"), 1*time.Second, "test", config.DefaultLimits(), &out)
+	_, err := fetch(context.Background(), bannerServer("Welcome to server v1"), 3*time.Second, "test", config.DefaultLimits(), &out)
 	if err == nil {
 		t.Fatal("expected failure")
 	}
@@ -115,9 +125,10 @@ func TestBannerShownWithVerbose(t *testing.T) {
 }
 
 func TestBannerIsSanitized(t *testing.T) {
+	skipNoSh(t)
 	var out bytes.Buffer
 	s := bannerServer(`\033[2K\033]0;pwned\007hello\342\200\256evil`)
-	_, err := fetch(context.Background(), s, 1*time.Second, "test", config.DefaultLimits(), &out)
+	_, err := fetch(context.Background(), s, 3*time.Second, "test", config.DefaultLimits(), &out)
 	if err == nil || strings.ContainsAny(err.Error(), "\x1b\x07") || !strings.Contains(err.Error(), `non-JSON to stdout: hello\u{202E}evil`) {
 		t.Fatalf("error not sanitized: %v", err)
 	}
@@ -133,5 +144,22 @@ func TestHealthyServerWithNoNoise(t *testing.T) {
 	inv, err := fetch(context.Background(), s, 5*time.Second, "test", config.DefaultLimits(), &out)
 	if err != nil || len(inv.Tools) != 1 || out.Len() != 0 {
 		t.Fatalf("err=%v out=%q", err, out.String())
+	}
+}
+
+func TestNonObjectJSONIsNotCalledNonJSON(t *testing.T) {
+	skipNoSh(t)
+	_, err := Fetch(context.Background(), bannerServer(`[1,2]`), 2*time.Second, "test")
+	if err == nil || strings.Contains(err.Error(), "non-JSON") {
+		t.Fatalf("valid JSON misreported: %v", err)
+	}
+}
+
+func TestBannerAfterLongEscapePadding(t *testing.T) {
+	skipNoSh(t)
+	pad := strings.Repeat(`\033[0m`, 400)
+	_, err := Fetch(context.Background(), bannerServer(pad+"Welcome v1"), 2*time.Second, "test")
+	if err == nil || !strings.Contains(err.Error(), "non-JSON to stdout: Welcome v1") {
+		t.Fatalf("err = %v", err)
 	}
 }

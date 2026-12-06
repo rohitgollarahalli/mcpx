@@ -92,7 +92,7 @@ type stdoutNoise struct {
 }
 
 // maxNoiseBytes bounds how much of one stdout line is kept before cleaning.
-const maxNoiseBytes = 1024
+const maxNoiseBytes = 4096
 
 func (n *stdoutNoise) add(line string) {
 	if len(line) > maxNoiseBytes {
@@ -222,7 +222,7 @@ func noiseLine(name, line string) string {
 	if len(line) > maxNoiseBytes {
 		line = line[:maxNoiseBytes]
 	}
-	line = visible(cleanLine(line))
+	line = clip(cleanLine(line), 300)
 	if line == "" {
 		return ""
 	}
@@ -276,7 +276,7 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 			_ = c.Close()
 			if err != nil {
 				if n := noise.String(); n != "" {
-					err = fmt.Errorf("%w (server wrote non-JSON to stdout: %s)", err, visible(n))
+					err = fmt.Errorf("%w (server wrote non-JSON to stdout: %s)", err, n)
 				}
 				if t := tail.String(); t != "" {
 					err = fmt.Errorf("%w (server said: %s)", err, t)
