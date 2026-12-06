@@ -30,6 +30,9 @@ type Entry struct {
 	Cache      string    `json:"cache,omitempty"` // response cache outcome: "hit" or "miss"
 	DurationMs int64     `json:"duration_ms,omitempty"`
 	StatusCode int       `json:"status_code,omitempty"`
+	// DLP counts inspection.dlp findings per rule id. It never holds the
+	// matched text.
+	DLP map[string]int `json:"dlp,omitempty"`
 }
 
 func New(cfg config.AuditConfig) (*Logger, error) {
@@ -83,6 +86,9 @@ func (l *Logger) Log(entry Entry) {
 	}
 	if entry.Cache != "" {
 		a = append(a, "cache", entry.Cache)
+	}
+	if len(entry.DLP) > 0 {
+		a = append(a, "dlp", entry.DLP)
 	}
 	if entry.StatusCode != 0 {
 		a = append(a, "status_code", entry.StatusCode)

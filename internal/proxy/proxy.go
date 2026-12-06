@@ -23,6 +23,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/breaker"
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/dlp"
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
@@ -47,6 +48,7 @@ type Gateway struct {
 	rules    cacheRules       // per-server, per-tool cache TTLs (empty when caching is off)
 	filter   bool             // remove policy-denied tools from tools/list responses
 	inspect  bool             // true when integrity or filtering needs response interception
+	dlp      *dlpGate         // inspection.dlp; nil when off
 	limits   config.Limits    // size caps on backend replies
 	mux      *http.ServeMux
 
@@ -74,6 +76,11 @@ type reqInfo struct {
 	method string
 	client string
 	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
+
+	tool string // tools/call name, for inspection.dlp.allow_tools
+
+	// dlp collects inspection.dlp findings in the reply, for the audit entry.
+	dlp dlp.Findings
 
 	// Set by modifyResponse when it blocks a tools/list reply, so handleMCP
 	// writes the one audit entry for the request.
@@ -105,6 +112,13 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		if d := time.Duration(cfg.Inspection.ToolsListTimeout); d > 0 {
 			g.inspectTimeout = d
 		}
+	}
+	if cfg.Inspection != nil {
+		gate, err := newDLPGate(cfg.Inspection.DLP)
+		if err != nil {
+			return nil, err
+		}
+		g.dlp = gate
 	}
 	if cs.Enabled() {
 		g.rules = buildCacheRules(cfg.Servers, cs.DefaultTTL())
@@ -174,16 +188,16 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					req.Header.Set(k, v)
 				}
 				tracing.InjectHeaders(req.Context(), req.Header)
-				if !g.inspect {
+				if !g.inspect && !g.dlpResults() {
 					// Let Go's transport negotiate gzip and decode it, so
 					// the size limits count decoded bytes (limitResponse).
 					req.Header.Del("Accept-Encoding")
 				}
-				if g.inspect {
+				if g.inspect || g.dlpResults() {
 					// Explicit identity: with the header unset, Go's transport
 					// asks for gzip and decodes it with no size limit.
 					req.Header.Set("Accept-Encoding", "identity")
-					if info, _ := req.Context().Value(ctxKeyReqInfo).(*reqInfo); info != nil && info.method == mcp.MethodToolsList {
+					if info, _ := req.Context().Value(ctxKeyReqInfo).(*reqInfo); g.inspect && info != nil && info.method == mcp.MethodToolsList {
 						req.Header.Set("Accept", "application/json")
 					}
 				}
@@ -338,6 +352,17 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, reason)
 			return
 		}
+		if reason, denied := g.dlpArguments(&entry, sn, mreq, toolCall); denied {
+			tracing.MarkDenied(r.Context(), reason)
+			entry.Allowed = false
+			entry.Reason = reason
+			entry.StatusCode = http.StatusForbidden
+			entry.DurationMs = time.Since(start).Milliseconds()
+			g.audit.Log(entry)
+			g.recordToolCall(sn, entry.Tool, "deny", client)
+			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, reason)
+			return
+		}
 		g.recordToolCall(sn, entry.Tool, "allow", client)
 	}
 	// Response cache. Consulted after policy (so a denied call is never
@@ -346,6 +371,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// open. A miss returns an op the backend call below fills in.
 	hit, cop := g.beginCache(r.Context(), sn, client, mreq, toolCall)
 	if hit != nil {
+		g.dlpCacheHit(&entry, sn, hit, toolCall)
 		entry.Allowed = true
 		entry.Cache = "hit"
 		entry.StatusCode = g.serveCacheHit(w, hit, body)
@@ -385,7 +411,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	info := &reqInfo{server: sn, client: client}
+	info := &reqInfo{server: sn, client: client, tool: entry.Tool}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
 	}
@@ -422,6 +448,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		proxySpan.End()
 		entry.DurationMs = time.Since(start).Milliseconds()
 		entry.StatusCode = sw.status
+		addAudit(&entry, info.dlp)
 		if info.blockReason != "" {
 			entry.Allowed = false
 			entry.Reason = info.blockReason
@@ -764,6 +791,19 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		br.RecordSuccess()
 		g.setBreakerMetric(b.Name, br)
 	}
+	if g.dlpResults() && mreq.Method == mcp.MethodToolsCall && !g.dlp.allow[entry.Tool] {
+		out, f, reason := g.filterResult(respBody)
+		addAudit(&entry, f)
+		g.recordDLP(b.Name, "result", g.dlp.results, f)
+		if reason != "" {
+			entry.Allowed = false
+			entry.Reason = reason
+			finish(http.StatusBadGateway)
+			httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, reason)
+			return
+		}
+		respBody = out
+	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
 		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil)
 		if err != nil {
@@ -818,6 +858,9 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	}
 	if limitErr != nil || info == nil {
 		return limitErr
+	}
+	if g.dlpResults() && info.method == mcp.MethodToolsCall && !g.dlp.allow[info.tool] {
+		return g.dlpResponse(resp, info)
 	}
 	if inspecting {
 		return g.inspectToolsListResponse(resp, info)

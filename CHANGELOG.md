@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `inspection.dlp` finds secrets and card or bank numbers in `tools/call`
+  arguments and in tool results, with fixed patterns only (private keys, JWTs,
+  AWS access key ids, GitHub and GitLab tokens, and opt-in Luhn-checked cards
+  and mod-97-checked IBANs, plus your own RE2 patterns). Arguments can be
+  `warn`ed or `block`ed (`403`, reason code `dlp_argument`); results can be
+  `warn`ed, `redact`ed (`[REDACTED:<rule>]`) or `block`ed (`dlp_result`), for
+  JSON and SSE replies and for stdio servers. A reply that cannot be read is
+  refused with `dlp_uninspectable` unless the mode is `warn`. Findings appear
+  as a `dlp` field (rule ids and counts, never the matched text) in the audit
+  entry and in the new `mcpx_dlp_findings_total` metric. The response cache
+  keeps the redacted body. Off by default. See
+  [docs/security-model.md](docs/security-model.md#data-loss-prevention-limits)
+  for what it does not catch (#118).
+
 - Stdio servers: `inherit_env: false` starts the child with only `PATH`,
   `HOME` (and the few variables Windows needs), the names in the new
   `env_allow` list, and the server's `env`, instead of the gateway's whole
