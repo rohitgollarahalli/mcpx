@@ -100,6 +100,13 @@ func (e *Engine) Evaluate(serverName, client string, req *mcp.Request) Result {
 	return Result{Allowed: true}
 }
 
+// Configured reports whether any policy (the server's or the client's
+// override) applies to this server and client. The gateway uses it to decide
+// whether requests must be read strictly even when inspection is off.
+func (e *Engine) Configured(serverName, client string) bool {
+	return e != nil && (e.policies[serverName] != nil || e.clientPolicy(client, serverName) != nil)
+}
+
 // clientPolicy returns the client's override for a server, or nil.
 func (e *Engine) clientPolicy(client, serverName string) *compiledPolicy {
 	if client == "" {
@@ -118,9 +125,12 @@ func evalPolicy(cp *compiledPolicy, serverName string, req *mcp.Request) Result 
 	if req.Method != mcp.MethodToolsCall {
 		return Result{Allowed: true}
 	}
+	// Fail closed: a call whose params cannot be read must not skip the deny
+	// and allow lists. The gateway already refuses these with 400 before it
+	// gets here; this is the second line of defence for any other caller.
 	tc, err := mcp.ParseToolCall(req)
-	if err != nil || tc == nil {
-		return Result{Allowed: true}
+	if err != nil || tc == nil || tc.Name == "" {
+		return Result{Allowed: false, Reason: fmt.Sprintf("tools/call on server %q has params that cannot be parsed", serverName)}
 	}
 	for _, d := range policy.DenyTools {
 		if d == tc.Name {

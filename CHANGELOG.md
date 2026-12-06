@@ -64,9 +64,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     could not parse skipped policy and inspection.
   - `tools/call` params whose `name` or `arguments` key is duplicated or
     differs only in case, or that have duplicate keys at any depth, get
-    `400`, with or without inspection. This check covers the params keys
-    only; ambiguity in the top-level keys with inspection off is tracked in
-    #50.
+    `400`, with or without inspection. Top-level key ambiguity with
+    inspection off is covered by the policy entry below.
   - Rejections echo the request id when it can be read safely, and use
     `null` otherwise.
   - The audit log's `status_code` now records the status the client got
@@ -75,6 +74,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   With inspection off, nothing changes except the always-on `tools/call`
   params check above and the audit `status_code`. Fixes #41.
+
+- Policy now fails closed when it cannot read a request, whether inspection
+  is on or off. Before, a `tools/call` that policy could not parse (for
+  example `arguments` as an array or string) was allowed, so `deny_tools`,
+  `allow_tools` and argument rules never ran, and ambiguous top-level keys
+  were only checked with inspection on. When a server (or the calling
+  client) has a policy, these get `400` with a JSON-RPC error before policy
+  runs:
+  - a `tools/call` whose params do not parse (missing or non-object params,
+    `name` not a string or empty, `arguments` not an object). `arguments`
+    `null` or absent still works;
+  - a body that is not one JSON object Go can read (batch array, byte order
+    mark, trailing data, invalid JSON), or whose top-level `jsonrpc`, `id`,
+    `method` or `params` keys are duplicated or differ only in case
+    (`Params`);
+  - `tools/call` `arguments` with two keys that are equal once case is
+    ignored (`path` and `Path`), for every tool, not only those with
+    argument rules.
+  The policy engine itself also denies a `tools/call` it cannot parse. With
+  neither a policy nor inspection configured, nothing changes: the gateway
+  makes no decision about content and forwards the request as before. Fixes
+  #50.
 
 - JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
   before are now rejected if a segment contains a line break, if `exp` is
