@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -267,39 +268,89 @@ func TestConformanceCodesAreStable(t *testing.T) {
 	}
 }
 
-// TestReasonCodesDocumentation ensures that all reason codes are documented
-// in the reason codes reference page.
+// TestReasonCodesDocumentation ensures that docs/reason-codes.md matches the
+// frozen reason codes, HTTP statuses, and JSON-RPC error codes derived from
+// policy.Code definitions and testdata/conformance vectors.
 func TestReasonCodesDocumentation(t *testing.T) {
-	// Read the reason codes documentation
 	docsPath := filepath.Join(docsDir, "reason-codes.md")
-	docsContent, err := os.ReadFile(docsPath)
+	docsContent, err := os.ReadFile(docsPath) //nolint:gosec // fixed docs fixture path
 	if err != nil {
 		t.Fatalf("failed to read reason codes documentation: %v", err)
 	}
-	docsStr := string(docsContent)
 
-	// Check that all known codes are documented
-	documentedCodes := make(map[string]bool)
-	lines := strings.Split(docsStr, "\n")
-	for _, line := range lines {
-		// Look for lines starting with "| " and containing a code
-		if strings.HasPrefix(line, "| ") && strings.Contains(line, " | ") {
-			// Extract the code (second column)
-			fields := strings.Split(line, " | ")
-			if len(fields) >= 3 {
-				code := strings.TrimSpace(fields[1])
-				// Skip header and empty rows
-				if code != "Code" && code != "" {
-				documentedCodes[code] = true
-				}
+	// Build expected decision/rpc_code per code from testdata/conformance.
+	type docExpect struct {
+		httpStatus string
+		rpcCode    string
+	}
+	expected := map[string]docExpect{
+		string(policy.CodeParamsUnparseable): {httpStatus: "403", rpcCode: "-32600"},
+		string(policy.CodeRequestTooLarge):   {httpStatus: "413", rpcCode: "-32600"},
+	}
+	for _, cases := range loadVectors(t) {
+		for _, c := range cases {
+			if c.Expect.Code == "" {
+				continue
 			}
+			var want docExpect
+			switch c.Expect.Decision {
+			case "deny":
+				want = docExpect{httpStatus: "403", rpcCode: "-32600"}
+			case "reject":
+				want = docExpect{httpStatus: "400", rpcCode: formatInt(c.Expect.RPCCode)}
+			default:
+				t.Fatalf("unexpected vector decision %q for code %q", c.Expect.Decision, c.Expect.Code)
+			}
+			if prev, ok := expected[c.Expect.Code]; ok && prev != want {
+				t.Fatalf("conflicting expectations for %q: %+v vs %+v", c.Expect.Code, prev, want)
+			}
+			expected[c.Expect.Code] = want
 		}
 	}
 
-	// Verify all known codes are documented
-	for code := range knownCodes {
-		if !documentedCodes[string(code)] {
-			t.Errorf("reason code %q is not documented in %s", code, docsPath)
+	documentedCodes := make(map[string]docExpect)
+	for _, line := range strings.Split(string(docsContent), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "|") {
+			continue
+		}
+		parts := strings.Split(trimmed, "|")
+		if len(parts) < 6 {
+			continue
+		}
+		code := strings.Trim(strings.TrimSpace(parts[1]), "`")
+		if code == "" || code == "Code" || strings.HasPrefix(code, "-") {
+			continue
+		}
+		documentedCodes[code] = docExpect{
+			httpStatus: strings.Trim(strings.TrimSpace(parts[2]), "`"),
+			rpcCode:    strings.Trim(strings.TrimSpace(parts[3]), "`"),
 		}
 	}
+
+	for code := range knownCodes {
+		want, ok := expected[string(code)]
+		if !ok {
+			t.Errorf("no expected status/rpc_code derived for known code %q", code)
+			continue
+		}
+		got, docOK := documentedCodes[string(code)]
+		if !docOK {
+			t.Errorf("reason code %q is not documented in %s", code, docsPath)
+			continue
+		}
+		if got != want {
+			t.Errorf("reason code %q in %s has (%s, %s), want (%s, %s)",
+				code, docsPath, got.httpStatus, got.rpcCode, want.httpStatus, want.rpcCode)
+		}
+	}
+	for code := range documentedCodes {
+		if _, ok := knownCodes[policy.Code(code)]; !ok {
+			t.Errorf("unknown reason code %q documented in %s", code, docsPath)
+		}
+	}
+}
+
+func formatInt(n int) string {
+	return strconv.Itoa(n)
 }
