@@ -103,16 +103,52 @@ The scanner only runs the MCP handshake and `tools/list`, and **never calls a to
 
 Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `2` an error. A missing config or a server that could not be scanned counts as an error, so a broken setup never passes a CI gate as clean.
 
-<details>
-<summary>Run it in GitHub Actions</summary>
+### Scan your MCP configs in CI
+
+Add `.github/workflows/mcpx-scan.yml` to your repository. Findings show up in
+the Security tab (code scanning) with the config file and line, and the job
+fails when a finding is at or above `fail-on`.
 
 ```yaml
-- run: curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install.sh | sh
-- run: ~/.local/bin/mcpx scan --format sarif --fail-on none .mcp.json > mcpx.sarif
-- uses: github/codeql-action/upload-sarif@v3
-  with: { sarif_file: mcpx.sarif }
+name: mcpx scan
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1"   # weekly: catches servers that changed since you last looked
+
+permissions:
+  contents: read
+  security-events: write   # upload SARIF to code scanning
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: rohitgollarahalli/mcpx@main   # the action ships after v0.2.0; pin to a release tag or commit SHA once one includes it
+        with:
+          paths: .mcp.json .vscode/mcp.json
+          fail-on: high
 ```
-</details>
+
+| Input | Default | What it does |
+|---|---|---|
+| `paths` | `.mcp.json` | Config files to scan, separated by spaces or newlines. |
+| `fail-on` | `high` | Fail at or above this severity: `info`, `low`, `medium`, `high`, `critical`, or `none`. |
+| `version` | pinned release | mcpx release to install (checksum verified), or `source` to build the action's own commit with Go. |
+| `baseline` | none | Committed baseline file of tool hashes. Later runs flag changed tools (rug pulls). |
+| `upload-sarif` | `true` | Upload to code scanning. Private repositories need GitHub Code Security; set `false` otherwise. |
+
+A run that checked nothing (no config found, a server that could not be
+scanned) fails instead of passing as clean. Scanning starts the servers in your
+config the way your client does, so only scan configs you would run anyway.
+Rule ids and fixes are in [docs/scan-rules.md](docs/scan-rules.md).
+
+Without the action, use the CLI directly: `mcpx scan --format sarif --fail-on high .mcp.json > mcpx.sarif`.
 
 ## Why mcpx?
 

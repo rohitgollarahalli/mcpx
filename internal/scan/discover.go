@@ -17,9 +17,10 @@ import (
 // Server is one MCP server found in a client or gateway config file.
 type Server struct {
 	Name      string            `json:"name"`
-	Client    string            `json:"client"`    // e.g. "Claude Desktop", "Cursor", "mcpx"
-	Source    string            `json:"source"`    // config file the server came from
-	Transport string            `json:"transport"` // "stdio" or "http"
+	Client    string            `json:"client"`         // e.g. "Claude Desktop", "Cursor", "mcpx"
+	Source    string            `json:"source"`         // config file the server came from
+	Line      int               `json:"line,omitempty"` // 1-based line of the server entry in Source, when known
+	Transport string            `json:"transport"`      // "stdio" or "http"
 	Command   string            `json:"command,omitempty"`
 	Args      []string          `json:"args,omitempty"`
 	Env       map[string]string `json:"-"` // never serialized: often holds credentials
@@ -261,7 +262,9 @@ func ParseClientConfig(data []byte, source, client string) ([]Server, error) {
 			if e.Disabled {
 				continue
 			}
-			out = append(out, entryToServer(prefix+n, e, source, client))
+			srv := entryToServer(prefix+n, e, source, client)
+			srv.Line = keyLine(data, n)
+			out = append(out, srv)
 		}
 		return nil
 	}
@@ -384,4 +387,54 @@ func stripJSONC(data []byte) []byte {
 		}
 	}
 	return out.Bytes()
+}
+
+// keyLine returns the 1-based line of the first object key named name in
+// JSON/JSONC data, or 0 when it cannot be found. It skips comments and
+// string contents, so a "//" inside a URL does not confuse the count.
+func keyLine(data []byte, name string) int {
+	line := 1
+	for i := 0; i < len(data); i++ {
+		switch ch := data[i]; {
+		case ch == '\n':
+			line++
+		case ch == '/' && i+1 < len(data) && data[i+1] == '/':
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			i-- // let the newline be counted
+		case ch == '/' && i+1 < len(data) && data[i+1] == '*':
+			for i += 2; i+1 < len(data) && (data[i] != '*' || data[i+1] != '/'); i++ {
+				if data[i] == '\n' {
+					line++
+				}
+			}
+			i++
+		case ch == '"':
+			start, startLine := i, line
+			for i++; i < len(data) && data[i] != '"'; i++ {
+				switch data[i] {
+				case '\\':
+					i++
+				case '\n':
+					line++
+				}
+			}
+			if i >= len(data) {
+				return 0
+			}
+			var key string
+			if json.Unmarshal(data[start:i+1], &key) != nil || key != name {
+				continue
+			}
+			j := i + 1
+			for j < len(data) && (data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r') {
+				j++
+			}
+			if j < len(data) && data[j] == ':' {
+				return startLine
+			}
+		}
+	}
+	return 0
 }
