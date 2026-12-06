@@ -19,6 +19,15 @@ mcpx_cache_entries 24
 mcpx_dlp_findings_total{server="docs",direction="result",rule="aws_access_key_id",action="redact"} 2
 ```
 
+**Label cardinality.** `/metrics` is open to anyone who can reach the gateway, and tool names come from the client, so the `tool` label (on `mcpx_tool_calls_total` and `mcpx_cache_lookups_total`) is bounded:
+
+- With `inspection.tool_integrity` set to `warn` or `enforce`, a tool gets its own series only while it is in the server's latest `tools/list`. Calls to any other name, including calls refused as `tool_not_pinned`, are counted under `tool="other"`. A tool that a later `tools/list` leaves out moves to `other` for new calls; its old series stays until restart.
+- Whatever the mode, each server has at most 256 distinct tool labels. Further names fold into `tool="other"`. The first 256 names win, so with pinning off a client can use up the budget with made-up names and push real tools it had not yet called into `other`; turn pinning on to prevent that.
+- A real tool named `other` shares that series.
+- Other labels: `server` is always a configured name (`unknown` on refusals before routing), `method` a standard HTTP method or `OTHER`, `client` a configured client or OAuth subject, and `rule` in `mcpx_dlp_findings_total` a built-in or configured rule id. The rate-limit and auth counters carry no labels.
+
+Dashboards that list or filter by tool will now show `other` as one more entry.
+
 **Grafana dashboard.** A ready-made dashboard ships in [`deploy/grafana/dashboards/mcpx.json`](../deploy/grafana/dashboards/mcpx.json): request rate, 5xx ratio, p50/p95/p99 latency, allow-vs-deny policy decisions, top and denied tools (per client), auth failures, rate-limit hits, circuit-breaker state, and cache hit ratio, all filterable by server. To see it running against the demo:
 
 ```bash
