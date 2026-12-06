@@ -103,7 +103,7 @@ func failedReport(failOnly bool) *Report {
 
 func TestSummaryAdmitsFailedServer(t *testing.T) {
 	out := text(failedReport(false), TextOptions{})
-	for _, want := range []string{"1 of 2 servers could not be scanned", "2 tools inspected in the rest", "no warnings there, 2 info notes"} {
+	for _, want := range []string{"1 of 2 servers could not be scanned", "2 tools inspected in the rest", "no warnings, 2 info notes"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
@@ -147,7 +147,40 @@ func TestSummarySkippedServerIsNotFailed(t *testing.T) {
 
 func TestSummaryFailedServerWithColor(t *testing.T) {
 	out := text(failedReport(false), TextOptions{Color: true})
-	if !strings.Contains(out, "1 of 2 servers could not be scanned") || strings.Contains(out, "\x1b[32mno issues") {
+	if !strings.Contains(out, "1 of 2 servers could not be scanned") || strings.Contains(out, "\x1b[32mno") || !strings.Contains(out, "\x1b[31m1 of 2 servers could not be scanned") {
+		t.Errorf("summary:\n%s", out)
+	}
+}
+
+func TestSummaryNeverGreenWhenNothingChecked(t *testing.T) {
+	cases := map[string]*Report{
+		"skipped only": {Configs: []ConfigFile{{Path: "c", Servers: 1}}, Servers: []ServerResult{{Server: Server{Name: "s", Skip: "no command"}, Error: "skipped"}}},
+		"no servers":   {Configs: []ConfigFile{{Path: "c", Servers: 0}}},
+		"zero tools":   {Configs: []ConfigFile{{Path: "c", Servers: 1}}, Servers: []ServerResult{{Server: Server{Name: "s", Transport: "stdio"}}}},
+	}
+	for name, r := range cases {
+		out := text(r, TextOptions{})
+		if strings.Contains(out, "no issues found") || !strings.Contains(out, "no tools were inspected") {
+			t.Errorf("%s:\n%s", name, out)
+		}
+	}
+}
+
+func TestSummarySkippedAndUnreadableAreNotGreen(t *testing.T) {
+	r := infoReport(map[string][]string{"good": {"a"}})
+	r.Servers = append(r.Servers, ServerResult{Server: Server{Name: "sk", Skip: "no command"}, Error: "skipped"})
+	r.Configs = append(r.Configs, ConfigFile{Path: "bad.json", Servers: -1})
+	out := text(r, TextOptions{})
+	if !strings.Contains(out, "1 skipped, 1 config file unreadable") || strings.Contains(out, "no issues found") {
+		t.Errorf("summary:\n%s", out)
+	}
+}
+
+func TestSummaryPartialServerToolsNotCountedInRest(t *testing.T) {
+	r := infoReport(map[string][]string{"good": {"a"}})
+	r.Servers = append(r.Servers, ServerResult{Server: Server{Name: "part", Transport: "stdio"}, Tools: []string{"x", "y", "z"}, Error: "page 2 failed"})
+	out := text(r, TextOptions{})
+	if !strings.Contains(out, "1 of 2 servers could not be scanned — 1 tool inspected in the rest") {
 		t.Errorf("summary:\n%s", out)
 	}
 }

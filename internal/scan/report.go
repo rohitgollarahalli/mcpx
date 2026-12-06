@@ -185,10 +185,21 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	}
 
 	c := r.Counts()
-	failed := 0
+	failed, skipped, okTools := 0, 0, 0
 	for _, s := range r.Servers {
-		if s.Error != "" && s.Skip == "" {
+		switch {
+		case s.Skip != "":
+			skipped++
+		case s.Error != "":
 			failed++
+		default:
+			okTools += len(s.Tools)
+		}
+	}
+	unreadable := 0
+	for _, cf := range r.Configs {
+		if cf.Servers < 0 {
+			unreadable++
 		}
 	}
 	var parts []string
@@ -197,24 +208,35 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 			parts = append(parts, fmt.Sprintf("%d %s", c[s], s))
 		}
 	}
+	// Never use the green wording when part of the scan did not run.
+	var gaps []string
 	if failed > 0 {
-		// Never use the green wording when part of the scan did not run.
-		head := p.red(fmt.Sprintf("%d of %s could not be scanned", failed, plural(len(r.Servers), "server")))
-		if r.ToolCount() == 0 {
-			fmt.Fprintf(w, "\n%s  %s — no tools were inspected\n", p.bold("Summary"), head)
-		} else {
-			fmt.Fprintf(w, "\n%s  %s — %s inspected in the rest", p.bold("Summary"), head, plural(r.ToolCount(), "tool"))
-			switch {
-			case len(parts) == 0:
-				fmt.Fprintln(w, ", no findings there")
-			case r.Worst() == SevInfo:
-				fmt.Fprintln(w, ", no warnings there, "+plural(c[SevInfo], "info note"))
-			default:
-				fmt.Fprintln(w, ": "+strings.Join(parts, ", "))
-			}
-		}
-	} else {
-		fmt.Fprintf(w, "\n%s  %s, %s inspected — ", p.bold("Summary"), plural(len(r.Servers), "server"), plural(r.ToolCount(), "tool"))
+		gaps = append(gaps, fmt.Sprintf("%d of %s could not be scanned", failed, plural(len(r.Servers), "server")))
+	}
+	if skipped > 0 {
+		gaps = append(gaps, fmt.Sprintf("%d skipped", skipped))
+	}
+	if unreadable > 0 {
+		gaps = append(gaps, plural(unreadable, "config file")+" unreadable")
+	}
+	var tail string
+	switch {
+	case len(parts) == 0:
+		tail = "no findings"
+	case r.Worst() == SevInfo:
+		tail = "no warnings, " + plural(c[SevInfo], "info note")
+	default:
+		tail = strings.Join(parts, ", ")
+	}
+	switch {
+	case len(gaps) > 0 && okTools == 0:
+		fmt.Fprintf(w, "\n%s  %s — no tools were inspected\n", p.bold("Summary"), p.red(strings.Join(gaps, ", ")))
+	case len(gaps) > 0:
+		fmt.Fprintf(w, "\n%s  %s — %s inspected in the rest: %s\n", p.bold("Summary"), p.red(strings.Join(gaps, ", ")), plural(okTools, "tool"), tail)
+	case okTools == 0:
+		fmt.Fprintf(w, "\n%s  %s, %s\n", p.bold("Summary"), plural(len(r.Servers), "server"), p.red("no tools were inspected"))
+	default:
+		fmt.Fprintf(w, "\n%s  %s, %s inspected — ", p.bold("Summary"), plural(len(r.Servers), "server"), plural(okTools, "tool"))
 		switch {
 		case len(parts) == 0:
 			fmt.Fprintln(w, p.green("no issues found"))
