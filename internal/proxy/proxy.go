@@ -619,7 +619,30 @@ func policyAmbiguousRequest(body []byte) (string, policy.Code, int) {
 	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
 		return "duplicate or case-variant JSON-RPC keys", policy.CodeAmbiguousKeys, invalid
 	}
+	// Go's decoder reads "method": null (and "") as no method, so the body
+	// would skip policy as "not MCP" while a lenient backend may read the key
+	// differently (#70). A body with no method key at all is still passed
+	// through. Duplicate keys were refused above, so there is one method key.
+	if !methodKeyIsString(t) {
+		return "request method is not a non-empty string", policy.CodeInvalidMessage, invalid
+	}
 	return "", "", 0
+}
+
+// methodKeyIsString reports whether the top-level object t either has no
+// "method" key or has one whose value is a non-empty JSON string. It looks at
+// the raw value: decoding into a string would accept null as "". Anything that
+// is not an object, or does not decode, returns true; callers judge those.
+func methodKeyIsString(t []byte) bool {
+	var msg struct {
+		Method json.RawMessage `json:"method"`
+	}
+	if json.Unmarshal(t, &msg) != nil || len(msg.Method) == 0 {
+		return true
+	}
+	raw := bytes.Trim(msg.Method, jsonSpace)
+	var m string
+	return len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &m) == nil && m != ""
 }
 
 // unusableToolCall returns why a tools/call cannot be evaluated, or "": params
