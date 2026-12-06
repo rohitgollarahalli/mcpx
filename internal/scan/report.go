@@ -199,15 +199,19 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	}
 	if failed > 0 {
 		// Never use the green wording when part of the scan did not run.
-		fmt.Fprintf(w, "\n%s  %s — %s inspected in the rest", p.bold("Summary"),
-			p.red(fmt.Sprintf("%d of %s could not be scanned", failed, plural(len(r.Servers), "server"))), plural(r.ToolCount(), "tool"))
-		switch {
-		case len(parts) == 0:
-			fmt.Fprintln(w, ", no findings there")
-		case r.Worst() == SevInfo:
-			fmt.Fprintln(w, ", no warnings there, "+plural(c[SevInfo], "info note"))
-		default:
-			fmt.Fprintln(w, ": "+strings.Join(parts, ", "))
+		head := p.red(fmt.Sprintf("%d of %s could not be scanned", failed, plural(len(r.Servers), "server")))
+		if r.ToolCount() == 0 {
+			fmt.Fprintf(w, "\n%s  %s — no tools were inspected\n", p.bold("Summary"), head)
+		} else {
+			fmt.Fprintf(w, "\n%s  %s — %s inspected in the rest", p.bold("Summary"), head, plural(r.ToolCount(), "tool"))
+			switch {
+			case len(parts) == 0:
+				fmt.Fprintln(w, ", no findings there")
+			case r.Worst() == SevInfo:
+				fmt.Fprintln(w, ", no warnings there, "+plural(c[SevInfo], "info note"))
+			default:
+				fmt.Fprintln(w, ": "+strings.Join(parts, ", "))
+			}
 		}
 	} else {
 		fmt.Fprintf(w, "\n%s  %s, %s inspected — ", p.bold("Summary"), plural(len(r.Servers), "server"), plural(r.ToolCount(), "tool"))

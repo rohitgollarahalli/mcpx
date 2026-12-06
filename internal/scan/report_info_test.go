@@ -118,7 +118,7 @@ func TestSummaryAdmitsFailedServer(t *testing.T) {
 
 func TestSummaryOnlyFailingServer(t *testing.T) {
 	out := text(failedReport(true), TextOptions{})
-	if !strings.Contains(out, "1 of 1 server could not be scanned") || strings.Contains(out, "no issues found") {
+	if !strings.Contains(out, "1 of 1 server could not be scanned — no tools were inspected") || strings.Contains(out, "no issues found") || strings.Contains(out, "the rest") {
 		t.Errorf("summary:\n%s", out)
 	}
 }
@@ -142,5 +142,12 @@ func TestSummarySkippedServerIsNotFailed(t *testing.T) {
 	r.Servers = append(r.Servers, ServerResult{Server: Server{Name: "sk", Transport: "http", Skip: "remote"}, Error: "x"})
 	if out := text(r, TextOptions{}); strings.Contains(out, "could not be scanned") {
 		t.Errorf("skipped server counted as failed:\n%s", out)
+	}
+}
+
+func TestSummaryFailedServerWithColor(t *testing.T) {
+	out := text(failedReport(false), TextOptions{Color: true})
+	if !strings.Contains(out, "1 of 2 servers could not be scanned") || strings.Contains(out, "\x1b[32mno issues") {
+		t.Errorf("summary:\n%s", out)
 	}
 }
