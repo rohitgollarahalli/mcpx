@@ -354,7 +354,7 @@ cases:
     policy: {"deny_tools": ["rm"]}
     inspection: true
     request: {body: "\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
-    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
   - id: inspection-trailing-data
     description: "With inspection on, trailing data is refused."
     policy: {"deny_tools": ["rm"]}

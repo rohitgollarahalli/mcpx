@@ -39,7 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   refused in policy-only mode as well: JSON-RPC 2.0 allows a null id only in
   an error reply to an unparseable request, and server-to-client requests
   always carry an id. When several defects are present, the reason code can
-  change: id checks now come before duplicate keys. A body with no `method` key still passes through when only a
+  change: id checks now come before duplicate keys. With inspection on, a body that is not valid JSON and does not start with `{` (such as `foo` or one framed by a vertical tab) is now `invalid_json` (-32700) instead of `invalid_message`. A body with no `method` key still passes through when only a
   policy is on, and duplicate keys outside the top level and `tools/call`
   params are still only refused with inspection on.
 
