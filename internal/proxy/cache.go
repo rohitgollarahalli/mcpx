@@ -108,7 +108,7 @@ func (g *Gateway) recordCacheLookup(server, tool, result string) {
 	if g.metrics == nil {
 		return
 	}
-	g.metrics.RecordCacheLookup(server, g.toolLabel(server, tool), result)
+	g.metrics.RecordCacheLookup(server, tool, result)
 	g.metrics.SetCacheStats(int64(g.cache.Stats().Entries), g.cache.Evictions())
 }
 

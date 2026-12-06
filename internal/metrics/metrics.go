@@ -117,7 +117,7 @@ const MaxToolLabelBytes = 128
 
 // boundTool returns the tool label to use: the name itself while the server
 // has fewer than MaxToolLabelsPerServer labelled names (or the name already
-// has one), else OverflowToolLabel.
+// has one) and is at most MaxToolLabelBytes long, else OverflowToolLabel.
 func (c *Collector) boundTool(server, tool string) string {
 	if tool == OverflowToolLabel || len(tool) > MaxToolLabelBytes {
 		return OverflowToolLabel

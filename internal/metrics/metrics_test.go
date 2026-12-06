@@ -198,8 +198,15 @@ func TestToolLabelLongNameFolds(t *testing.T) {
 	c := New()
 	c.RecordToolCall("fs", strings.Repeat("x", MaxToolLabelBytes+1), "allow", "")
 	c.RecordToolCall("fs", strings.Repeat("y", MaxToolLabelBytes), "allow", "")
+	for i := 0; i < 300; i++ {
+		c.RecordToolCall("fs", strings.Repeat("z", MaxToolLabelBytes+1+i), "allow", "")
+	}
+	c.RecordToolCall("fs", "fresh", "allow", "")
 	body := getMetrics(t, c)
-	if strings.Contains(body, "xxxx") || !strings.Contains(body, `tool="other",decision="allow"} 1`) {
+	if !strings.Contains(body, `tool="fresh"`) {
+		t.Fatal("long names must not use the label budget")
+	}
+	if strings.Contains(body, "xxxx") || !strings.Contains(body, `tool="other",decision="allow"} 301`) {
 		t.Fatalf("long name not folded:\n%s", body)
 	}
 	if !strings.Contains(body, strings.Repeat("y", MaxToolLabelBytes)) {
