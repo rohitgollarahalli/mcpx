@@ -153,12 +153,33 @@ func TestCanonicalNumber(t *testing.T) {
 		{"12345678901234567890", "12345678901234567890", true},
 		{"1e400", "1" + strings.Repeat("0", 400), true},
 		{"1e401", "", false}, {"1e-401", "", false}, {"1e99999999999", "", false},
-		{"0e99999999999", "", false},
+		{"0e99999999999", "0", true}, {"-0.0e-99999", "-0", true}, {"0e99999", "0", true},
+		{"1e00005", "100000", true}, {"1e-400", "0." + strings.Repeat("0", 399) + "1", true},
+		{"1e0000000000400", "1" + strings.Repeat("0", 400), true}, {"1e12345", "", false},
 	}
 	for _, tt := range tests {
 		got, ok := policy.CanonicalNumberForTest(tt.in)
 		if got != tt.want || ok != tt.ok {
 			t.Errorf("canonicalNumber(%q) = %q,%v want %q,%v", tt.in, got, ok, tt.want, tt.ok)
 		}
+	}
+}
+
+func TestEvaluate_NumberExponentBounds(t *testing.T) {
+	e := argEngine(map[string]config.ToolRule{
+		"t": {Args: map[string]config.ArgRule{"n": {Prefix: "0"}}},
+	})
+	call := func(num string) policy.Result {
+		raw := `{"name":"t","arguments":{"n":` + num + `}}`
+		return e.Evaluate("srv", "", &mcp.Request{JSONRPC: "2.0", ID: 1, Method: mcp.MethodToolsCall, Params: json.RawMessage(raw)})
+	}
+	if r := call("1e-400"); !r.Allowed {
+		t.Errorf("1e-400 must be accepted: %+v", r)
+	}
+	if r := call("1e-401"); r.Allowed || r.Code != policy.CodeArgNumberUnsupported {
+		t.Errorf("1e-401 must be denied as unsupported: %+v", r)
+	}
+	if r := call("0e99999"); !r.Allowed {
+		t.Errorf("zero with a huge exponent must be accepted: %+v", r)
 	}
 }

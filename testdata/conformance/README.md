@@ -105,7 +105,7 @@ Decision `deny`:
 | `arg_key_ambiguous` | for a tool with rules, an argument name equals a rule name or another argument only after case folding |
 | `arg_required` | a `required` argument is missing |
 | `arg_non_scalar` | a rule targets an object, array or null |
-| `arg_number_unsupported` | a rule targets a number whose scientific exponent is outside -400..400 (see value rules) |
+| `arg_number_unsupported` | a rule targets a non-zero number whose scientific exponent is outside -400..400, or whose exponent text has more than 4 digits after leading zeros (see value rules) |
 | `arg_rule_violated` | a value fails `equals`, `one_of`, `prefix`, `suffix` or `regex` |
 | `params_unparseable` | `tools/call` params unreadable; only the engine itself reports this, the gateway rejects such requests earlier as `invalid_tool_call` |
 
@@ -140,16 +140,18 @@ Decision `reject`:
   3. drop leading zeros of the integer part (keep one `0` before a point) and
      trailing zeros of the fraction, and the point itself if no fraction is
      left;
-  4. any zero (`0`, `0.0`, `0e5`) becomes `0`, or `-0` if it had a `-`.
+  4. any zero (`0`, `0.0`, `0e5`, `-0.0e-99999`) becomes `0`, or `-0` if it had
+     a `-`, whatever its exponent; zero is checked before the exponent limit;
+  5. leading zeros in the exponent do not count: `1e00005` is `100000`.
   So `1.0` is `1`, `1e2` is `100`, `1.500` is `1.5`, `1e21` is
   `1000000000000000000000`, `1e-7` is `0.0000001`, `-0` and `-0.0` are `-0`,
   and `9007199254740993` stays `9007199254740993` (2^53+1 is not 2^53).
   This needs only string and integer-exponent arithmetic, so a Rust or Python
   port must not parse the value into a float or a fixed-width integer.
-  If the scientific exponent of the non-zero value (the exponent when written
-  as `d.ddd` times a power of ten) is outside -400..400, or the exponent text
-  has more than four digits, the number is not expanded: a rule on that
-  argument is denied with `arg_number_unsupported`. An argument with no rule
+  If the scientific exponent of a non-zero value (the exponent when it is
+  written as `d.ddd` times a power of ten) is outside -400..400, or the
+  exponent text has more than 4 digits after leading zeros, the number is not
+  expanded: a rule on that argument is denied with `arg_number_unsupported`. An argument with no rule
   is never examined. Before #69 the gateway used float64, so `1e999` (and any
   value that overflows float64) made the whole call unreadable; it now only
   matters if a rule targets it.

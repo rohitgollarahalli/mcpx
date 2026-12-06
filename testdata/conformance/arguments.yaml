@@ -315,3 +315,23 @@ cases:
     policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e-401}}}"}
     expect: {decision: deny, code: arg_number_unsupported}
+  - id: number-zero-huge-exponent
+    description: "A zero is 0 whatever its exponent; it is never refused as out of range."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":0e99999}}}"}
+    expect: {decision: allow}
+  - id: number-negative-zero-huge-negative-exponent
+    description: "-0.0e-99999 is -0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "-0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-0.0e-99999}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-leading-zeros
+    description: "1e00005 is 100000: leading zeros in the exponent do not count."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "100000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e00005}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-at-lower-bound
+    description: "1e-400 is at the bound and is expanded."
+    policy: {"tool_rules": {"t": {"args": {"n": {"prefix": "0.000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e-400}}}"}
+    expect: {decision: allow}
