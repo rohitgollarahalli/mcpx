@@ -120,7 +120,7 @@ curl -s -w '\nHTTP %{http_code}\n' localhost:8080/mcp/demo \
 
 The gateway also wrote an audit line for each request to its terminal.
 
-**4. Require a token.** Stop the gateway, save this as `secure.yaml`, and start it again with a token in the environment (run the `curl` commands in a shell where `MCPX_TOKEN` is also set):
+**4. Require a token.** Stop the gateway, save this as `secure.yaml`, and start it again with a token in the environment. Run the `curl` commands in a second terminal where `MCPX_TOKEN` is also set.
 
 ```yaml
 listen: ":8080"
@@ -148,7 +148,10 @@ inspection:
 ```bash
 export MCPX_TOKEN=change-me
 ./mcpx -c secure.yaml
+```
 
+```bash
+export MCPX_TOKEN=change-me           # in the second terminal
 curl -s localhost:8080/mcp/demo -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 # {"error":{"code":"unauthorized","message":"missing Authorization header"}}
 
