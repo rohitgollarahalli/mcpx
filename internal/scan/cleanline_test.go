@@ -27,6 +27,7 @@ func TestCleanLine(t *testing.T) {
 		{"c1 osc", "a\u009d0;pwned\u009cb", "ab"},
 		{"c1 other", "a\u0085b", "ab"},
 		{"tab to space", "evil\ttext", "evil text"},
+		{"line separators to space", "a\u2028b\u2029c", "a b c"},
 		{"cr to space", "a\rb", "a b"},
 		{"lone trailing esc", "text\x1b", "text"},
 		{"esc before control", "a\x1b\x07b", "ab"},

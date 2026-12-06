@@ -88,7 +88,7 @@ func (t *stderrTail) String() string {
 // SARIF output. It removes whole escape sequences, not just the ESC byte that
 // starts them: CSI (ESC [ ... final byte 0x40-0x7E), OSC, DCS, SOS, PM and APC
 // strings (ended by BEL, ESC \ or the C1 ST), other ESC sequences, and the C1
-// controls. Tab and carriage return become a space; other control characters
+// controls. Tab, carriage return and the Unicode line and paragraph separators become a space; other control characters
 // are dropped. Valid UTF-8 text is left as is; invalid bytes become U+FFFD.
 // Bidi and zero-width characters survive here; visible escapes them.
 func cleanLine(s string) string {
@@ -103,7 +103,7 @@ func cleanLine(s string) string {
 			i = skipCSI(rs, i+1)
 		case r == 0x90 || r == 0x98 || r == 0x9d || r == 0x9e || r == 0x9f: // C1 DCS, SOS, OSC, PM, APC
 			i = skipString(rs, i+1)
-		case r == '\t' || r == '\r':
+		case r == '\t' || r == '\r' || r == 0x2028 || r == 0x2029:
 			b.WriteByte(' ')
 			i++
 		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
