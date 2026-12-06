@@ -364,3 +364,17 @@ func TestEnforce_AmbiguousCursorCannotForceDrops(t *testing.T) {
 		}
 	}
 }
+
+func TestEnforce_AmbiguousNextCursorReplyIsBlocked(t *testing.T) {
+	b := newCallBackend(t, false, "a", "b")
+	gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
+	listTools(t, gw)
+	b.set(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"b","description":"b","inputSchema":{"type":"object"}}],"NextCursor":"x"}}`)
+	rec := rawPost(t, gw, "up", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), "blocked") {
+		t.Errorf("ambiguous nextCursor reply passed: %s", rec.Body.String())
+	}
+	if rec := callNamed(t, gw, "up", "a"); rec.Code != http.StatusOK {
+		t.Errorf("call after a blocked list = %d, want 200", rec.Code)
+	}
+}

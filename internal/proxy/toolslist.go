@@ -537,8 +537,8 @@ func (g *Gateway) processToolsList(server, client string, body []byte, wantID js
 			nextCursor = integrity.InvalidCursor // not a string: the list is not known to be complete
 		}
 	}
-	if err := mcp.CheckExactKeys(rep.Result, "tools"); err != nil {
-		return nil, errors.New("result has duplicate or case-variant tools keys")
+	if err := mcp.CheckExactKeys(rep.Result, "tools", "nextCursor"); err != nil {
+		return nil, errors.New("result has duplicate or case-variant tools or nextCursor keys")
 	}
 	rawTools, ok := result["tools"]
 	if !ok || len(bytes.TrimSpace(rawTools)) == 0 || bytes.TrimSpace(rawTools)[0] != '[' {
