@@ -11,7 +11,9 @@ if [ -z "$version" ]; then
 	exit 1
 fi
 if [ "$version" != "source" ]; then
-	if ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+	# grep matches line by line, so reject line breaks first.
+	if [ "$(printf '%s' "$version" | tr -d '\n\r')" != "$version" ] ||
+		! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
 		echo "mcpx action: invalid version '$version'; want vX.Y.Z or 'source'" >&2
 		exit 1
 	fi

@@ -148,7 +148,7 @@ jobs:
 
 | Input | Default | What it does |
 |---|---|---|
-| `paths` | `.mcp.json` | Config files to scan, separated by spaces or newlines. |
+| `paths` | `.mcp.json` | Config files to scan, separated by spaces or newlines. Paths that contain spaces are not supported. |
 | `fail-on` | `high` | Fail at or above this severity: `info`, `low`, `medium`, `high`, `critical`, or `none`. |
 | `version` | pinned release | mcpx release to install (checksum verified), such as `v0.2.0`, or `source` to build the action's own commit (needs Go on the runner). |
 | `baseline` | none | Baseline file of tool hashes, to flag changed tools (rug pulls). **Commit the file**: if it is not in the checkout, every run creates a new one, records the tools as they are now, and detects nothing. |

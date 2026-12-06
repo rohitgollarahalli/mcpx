@@ -152,6 +152,8 @@ func TestActionInstallScriptValidatesVersion(t *testing.T) {
 	}{
 		{"", false}, {"latest", false}, {"v0.2", false}, {"0.2.0", false}, {"v0.2.0; rm -rf /", false},
 		{"v0.2.0 extra", false}, {"main", false},
+		{"v1.0.0\n; echo pwn", false}, {"v1.0.0\n", false}, {"v1.0.0\r", false}, {"\nv1.0.0", false},
+		{"v1.2.3..", false}, {"v1.2.3-..", false}, {"v1.2.3-", false}, {"v1.2.3.4", false}, {"v1.2.3-rc..1", false},
 	} {
 		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
 		cmd.Env = append(os.Environ(), "MCPX_VERSION_INPUT="+tc.version, "ACTION_PATH="+t.TempDir(), "BIN_DIR="+t.TempDir())
