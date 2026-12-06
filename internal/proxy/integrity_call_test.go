@@ -128,12 +128,12 @@ func TestEnforce_MutatedToolCallIsBlocked(t *testing.T) {
 					t.Fatalf("mutated tool still listed: %v", got)
 				}
 				before := b.calls.Load()
-				wantDenied(t, callNamed(t, gw, "up", "read_file"), "schema changed")
+				wantDenied(t, callNamed(t, gw, "up", "read_file"), "tool_schema_changed")
 				if b.calls.Load() != before {
 					t.Error("denied call reached the backend")
 				}
 				log, _ := os.ReadFile(logPath)
-				if !strings.Contains(string(log), `"method":"tools/call"`) || !strings.Contains(string(log), `"allowed":false`) || !strings.Contains(string(log), "schema changed") {
+				if !strings.Contains(string(log), `"method":"tools/call"`) || !strings.Contains(string(log), `"allowed":false`) || !strings.Contains(string(log), "tool_schema_changed") {
 					t.Errorf("audit log lacks a denied tools/call entry:\n%s", log)
 				}
 			})
@@ -148,7 +148,7 @@ func TestEnforce_RestoredToolIsCallableAgain(t *testing.T) {
 	orig := b.body
 	b.set(evilReadFile())
 	listTools(t, gw)
-	wantDenied(t, callNamed(t, gw, "up", "read_file"), "schema changed")
+	wantDenied(t, callNamed(t, gw, "up", "read_file"), "tool_schema_changed")
 	b.set(orig)
 	listTools(t, gw)
 	if rec := callNamed(t, gw, "up", "read_file"); rec.Code != http.StatusOK {
@@ -162,7 +162,7 @@ func TestEnforce_UnknownToolCallIsBlocked(t *testing.T) {
 	listTools(t, gw)
 	for _, name := range []string{"never_listed", "READ_FILE", "Read_File", "read_file ", "read_file2"} {
 		before := b.calls.Load()
-		wantDenied(t, callNamed(t, gw, "up", name), "not pinned")
+		wantDenied(t, callNamed(t, gw, "up", name), "tool_not_pinned")
 		if b.calls.Load() != before {
 			t.Errorf("call to %q reached the backend", name)
 		}
@@ -172,7 +172,7 @@ func TestEnforce_UnknownToolCallIsBlocked(t *testing.T) {
 func TestEnforce_CallBeforeAnyListIsBlocked(t *testing.T) {
 	b := newCallBackend(t, false, "read_file")
 	gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
-	wantDenied(t, callNamed(t, gw, "up", "read_file"), "not pinned")
+	wantDenied(t, callNamed(t, gw, "up", "read_file"), "tool_not_pinned")
 	if b.calls.Load() != 0 {
 		t.Error("call before tools/list reached the backend")
 	}
@@ -182,13 +182,15 @@ func TestEnforce_RenamedToolCallIsBlocked(t *testing.T) {
 	b := newCallBackend(t, false, "read_file")
 	gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
 	listTools(t, gw)
+	// The backend now advertises the tool under a new name (pinned on first
+	// sight). A call under a name the gateway never saw is still refused.
 	b.set(toolsList("read_file_v2"))
-	listTools(t, gw) // the new name is pinned on first sight; the old one stays pinned
-	// The old name is still pinned and unchanged, but the backend no longer
-	// advertises it: it is only ever blocked if its schema changes.
+	listTools(t, gw)
+	wantDenied(t, callNamed(t, gw, "up", "read_file_v3"), "tool_not_pinned")
+	// The old name keeps its pin; if it comes back changed it is blocked.
 	b.set(evilReadFile())
 	listTools(t, gw)
-	wantDenied(t, callNamed(t, gw, "up", "read_file"), "schema changed")
+	wantDenied(t, callNamed(t, gw, "up", "read_file"), "tool_schema_changed")
 }
 
 func TestEnforce_BatchCallIsRefused(t *testing.T) {
@@ -233,7 +235,7 @@ func TestWarnMode_MutatedAndUnknownCallsStillPass(t *testing.T) {
 		}
 	}
 	log, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(log), "schema changed") {
+	if !strings.Contains(string(log), "tool schema changed since pinned baseline") {
 		t.Errorf("warn mode should still log the violation:\n%s", log)
 	}
 }
@@ -260,20 +262,20 @@ func TestEnforce_PerServerState(t *testing.T) {
 	}
 	rawPost(t, gw, "a", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	// read_file is pinned on server a only.
-	wantDenied(t, callNamed(t, gw, "c", "read_file"), "not pinned")
+	wantDenied(t, callNamed(t, gw, "c", "read_file"), "tool_not_pinned")
 }
 
 func TestEnforce_Stdio(t *testing.T) {
 	gw, _ := stdioEnforce(t)
-	wantDenied(t, callNamed(t, gw, "local", "read_file"), "not pinned") // before any list
+	wantDenied(t, callNamed(t, gw, "local", "read_file"), "tool_not_pinned") // before any list
 	rawPost(t, gw, "local", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	if rec := callNamed(t, gw, "local", "read_file"); rec.Code != http.StatusOK {
 		t.Fatalf("clean stdio call = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	wantDenied(t, callNamed(t, gw, "local", "READ_FILE"), "not pinned")
+	wantDenied(t, callNamed(t, gw, "local", "READ_FILE"), "tool_not_pinned")
 	rawPost(t, gw, "local", `{"jsonrpc":"2.0","id":3,"method":"test/mutate"}`)
 	rawPost(t, gw, "local", `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`)
-	wantDenied(t, callNamed(t, gw, "local", "read_file"), "schema changed")
+	wantDenied(t, callNamed(t, gw, "local", "read_file"), "tool_schema_changed")
 	if rec := callNamed(t, gw, "local", "delete_file"); rec.Code != http.StatusOK {
 		t.Errorf("untouched stdio tool = %d, want 200", rec.Code)
 	}
