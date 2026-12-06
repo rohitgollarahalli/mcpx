@@ -264,9 +264,12 @@ The MCP Streamable HTTP transport says servers "MUST validate the `Origin` heade
 - If the list contains `*`, or CORS is off, no origin is refused. This is the default, so existing setups keep working.
 - Matching is exact on scheme, host and port, but ignores case, a trailing `/` and a default port (`https://app.example.com:443` equals `https://app.example.com`). The `Host` header is never used: in a DNS-rebinding attack it names the attacker's domain, which also matches the page's `Origin`.
 - `Origin: null` (sandboxed iframes, `file:` pages) is refused unless you list `null`. An empty or repeated `Origin` header is refused.
+- A browser also sends `Origin` on same-origin POSTs, so a page served by the gateway itself must have its own origin on the list too.
 - An empty list (`enabled: true` with no `allowed_origins`) refuses every request that has an `Origin`.
 
-The default stays `*`, so a gateway on `localhost` with auth off can still be reached by a web page through DNS rebinding. mcpx logs a warning at startup when it listens on a loopback address, accepts any origin and has no auth. Fix it by listing your origins, or by enabling auth.
+Limits: the check runs on `/mcp/` only, not on `/health`, `/servers` or `/metrics`. It sees only requests that carry `Origin`; browsers leave it off same-origin GETs, which is what a page sees after a successful DNS rebind, so it is one layer, not a full defence. Keep auth on, bind to loopback, and keep the status routes off untrusted networks. Refused requests are written to the audit log (when audit is on) but are not counted in the HTTP metrics.
+
+The default stays `*`, so a gateway on `localhost` with auth off can still be reached by a web page through DNS rebinding. mcpx logs a warning at startup (not on config reload) when it listens on a loopback address, accepts any origin and has no auth. Fix it by listing your origins, or by enabling auth.
 
 ## Multi-Server Routing
 

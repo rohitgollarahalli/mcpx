@@ -48,7 +48,7 @@ type Config struct {
 // already send origins this way; it makes the configured side forgiving.
 func normalizeOrigin(o string) string {
 	o = strings.ToLower(strings.TrimSpace(o))
-	o = strings.TrimRight(o, "/")
+	o = strings.TrimSuffix(o, "/")
 	switch {
 	case strings.HasPrefix(o, "https://"):
 		o = strings.TrimSuffix(o, ":443")
@@ -79,7 +79,7 @@ func Middleware(cfg Config, next http.Handler) http.Handler {
 	origins := make(map[string]bool, len(cfg.AllowedOrigins))
 	allowAll := false
 	for _, o := range cfg.AllowedOrigins {
-		if o == "*" {
+		if strings.TrimSpace(o) == "*" {
 			allowAll = true
 			break
 		}
@@ -94,6 +94,10 @@ func Middleware(cfg Config, next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowAll {
+			// The reply depends on Origin even when it is absent.
+			w.Header().Add("Vary", "Origin")
+		}
 		values, hasOrigin := r.Header["Origin"]
 		origin := r.Header.Get("Origin")
 
@@ -101,11 +105,8 @@ func Middleware(cfg Config, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		} else if hasOrigin {
 			// A repeated header is ambiguous, so it is never valid.
-			w.Header().Add("Vary", "Origin")
 			if len(values) != 1 || origin == "" || !origins[normalizeOrigin(origin)] {
-				if len(values) != 1 {
-					origin = ""
-				}
+				origin = strings.Join(values, ", ")
 				if cfg.OnReject != nil {
 					cfg.OnReject(r, origin)
 				}

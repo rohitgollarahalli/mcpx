@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -408,6 +409,8 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	rejectOrigin := func(r *http.Request, origin string) {
 		al.Log(audit.Entry{
 			Timestamp:  time.Now().UTC(),
+			Server:     strings.SplitN(strings.TrimPrefix(r.URL.Path, "/mcp/"), "/", 2)[0],
+			Method:     r.Method,
 			ClientIP:   r.RemoteAddr,
 			Allowed:    false,
 			Reason:     originRejectReason(origin),
@@ -449,7 +452,7 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 func originRejectReason(origin string) string {
 	const maxLen = 200
 	if origin == "" {
-		return httperr.CodeOriginNotAllowed + ": missing, empty or repeated Origin header"
+		return httperr.CodeOriginNotAllowed + ": empty or repeated Origin header"
 	}
 	if len(origin) > maxLen {
 		origin = origin[:maxLen] + "..."
@@ -469,7 +472,7 @@ func openOriginWarning(cfg *config.Config) string {
 	if cfg.CORS != nil && cfg.CORS.Enabled {
 		open := false
 		for _, o := range cfg.CORS.AllowedOrigins {
-			if o == "*" {
+			if strings.TrimSpace(o) == "*" {
 				open = true
 			}
 		}
@@ -481,7 +484,7 @@ func openOriginWarning(cfg *config.Config) string {
 	if err != nil {
 		return ""
 	}
-	if host != "localhost" {
+	if !strings.EqualFold(host, "localhost") {
 		ip := net.ParseIP(host)
 		if ip == nil || !ip.IsLoopback() {
 			return ""

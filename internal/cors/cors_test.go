@@ -207,6 +207,7 @@ func TestOriginNormalisation(t *testing.T) {
 		{"userinfo trick", "https://example.com", "https://example.com@evil.example", 403},
 		{"path is not an origin", "https://example.com", "https://example.com/x", 403},
 		{"null not allowed by default", "https://example.com", "null", 403},
+		{"request trailing slashes", "https://example.com", "https://example.com//", 403},
 		{"empty Origin value", "https://example.com", "", 403},
 	}
 	for _, tt := range tests {
@@ -273,5 +274,19 @@ func TestVaryOriginOnAllowedAndRejected(t *testing.T) {
 		if w.Header().Get("Vary") != "Origin" {
 			t.Errorf("origin %q: Vary = %q", o, w.Header().Get("Vary"))
 		}
+	}
+}
+
+func TestVaryOriginWithoutOrigin(t *testing.T) {
+	w, _ := serve(originCfg("https://app.example.com"), "GET", noOrigin)
+	if w.Header().Get("Vary") != "Origin" {
+		t.Errorf("Vary = %q, want Origin", w.Header().Get("Vary"))
+	}
+}
+
+func TestPaddedWildcardIsWildcard(t *testing.T) {
+	w, _ := serve(originCfg(" * "), "POST", "https://anything.example")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
 	}
 }
