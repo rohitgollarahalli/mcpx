@@ -491,6 +491,8 @@ func safeRPCID(body []byte) json.RawMessage {
 func validRequestID(raw []byte) bool {
 	switch {
 	case raw[0] == '"' || string(raw) == "null":
+		// null is accepted here only for safeRPCID, which echoes a null id in
+		// a rejection; screenMessage refuses a null id before it gets here.
 		return json.Valid(raw)
 	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
 		if _, err := strconv.ParseFloat(string(raw), 64); err != nil {
@@ -531,8 +533,8 @@ func ambiguousRequest(body []byte) (string, policy.Code, int) {
 // It is deliberately narrower than ambiguousRequest in two ways, both of
 // which leave policy nothing to misread: a body with no method key at all
 // (an empty body, null, {}, a client response without result or error) is
-// passed through; duplicate keys are only refused at the top level and in
-// tools/call params (see screen), not elsewhere in the message.
+// passed through; duplicate keys are only refused at the top level here and in
+// tools/call params by screen (ambiguous_params), not elsewhere in the message.
 func policyAmbiguousRequest(body []byte) (string, policy.Code, int) {
 	return screenMessage(body, false)
 }
@@ -570,17 +572,15 @@ func screenMessage(body []byte, strict bool) (string, policy.Code, int) {
 	if !utf8.Valid(t) {
 		return "request body is not valid UTF-8", policy.CodeInvalidUTF8, parseErr
 	}
+	if !json.Valid(t) {
+		return "request body is not a single valid JSON value", policy.CodeInvalidJSON, parseErr
+	}
 	if t[0] != '{' {
-		if strict {
+		// Valid JSON that is not an object. Without strict, null reads as no
+		// request and passes; a string, number or boolean cannot be decoded as
+		// one and is refused.
+		if strict || string(t) != "null" {
 			return "request is not a JSON-RPC message object", policy.CodeInvalidMessage, invalid
-		}
-		// Go's decoder decides: null reads as no request, and a string, number
-		// or boolean cannot be decoded as one.
-		if _, err := mcp.ParseRequest(t); err != nil {
-			if json.Valid(t) {
-				return "request is not a valid JSON-RPC message: " + err.Error(), policy.CodeInvalidMessage, invalid
-			}
-			return "request body is not a single valid JSON value", policy.CodeInvalidJSON, parseErr
 		}
 		return "", "", 0
 	}

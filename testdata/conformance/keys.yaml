@@ -160,3 +160,9 @@ cases:
     both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"name\":5}}"}
     expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-duplicate-and-elsewhere
+    description: "Duplicates in tools/call params and elsewhere in the message are reported as the params duplicate."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"x\":1,\"x\":2,\"params\":{\"name\":\"ls\",\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}

@@ -164,7 +164,11 @@ func TestConformanceVectors(t *testing.T) {
 					for _, inspect := range []bool{false, true} {
 						c := c
 						c.Inspection = inspect
-						t.Run(map[bool]string{false: "policy_only", true: "inspection"}[inspect], func(t *testing.T) {
+						name := "policy_only"
+						if inspect {
+							name = "inspection"
+						}
+						t.Run(name, func(t *testing.T) {
 							runVector(t, c, body)
 						})
 					}

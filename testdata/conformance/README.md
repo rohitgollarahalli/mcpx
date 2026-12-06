@@ -184,8 +184,9 @@ and duplicates inside `tools/call` params give the same decision and code, and
 the vectors for them carry `both_modes: true`. The only differences left, each
 pinned by a vector with an explicit `inspection` flag:
 
-- A body with no `method` key (`{}`, `null`, a response with no `result` or
-  `error`, a non-object body) passes with only a policy; inspection refuses it
+- A body with no `method` key (`{}`, `null`, an empty body, a response with no
+  `result` or `error`) passes with only a policy; `1`, `"x"` and `true` are
+  refused in both modes; inspection refuses it
   as `invalid_message`.
 - A duplicate key outside the top level and `tools/call` params is refused
   (`ambiguous_keys`) only with inspection.

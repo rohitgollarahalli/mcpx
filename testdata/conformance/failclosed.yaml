@@ -500,3 +500,45 @@ cases:
     both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"}
     expect: {decision: allow}
+  - id: body-bare-word
+    description: "A body that is not JSON and does not start with a brace is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "foo"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-truncated-null
+    description: "A truncated null is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "nul"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-truncated-true
+    description: "A truncated true is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "tru"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-vertical-tab-before-object
+    description: "A leading vertical tab in front of an object is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "\u000b{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-number
+    description: "A bare number is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "1"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: body-string
+    description: "A bare string is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "\"x\""}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: body-true
+    description: "A bare true is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "true"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}

@@ -34,7 +34,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   duplicate key inside `tools/call` params is now `ambiguous_params` (-32602)
   instead of `ambiguous_keys`, and unusable `tools/call` params are reported
   with the call's method in the audit entry. Client responses with a valid id
-  keep working. A body with no `method` key still passes through when only a
+  keep working. With inspection on, a client response whose `jsonrpc` is not
+  a string is now refused too. A client response with `"id": null` is now
+  refused in policy-only mode as well: JSON-RPC 2.0 allows a null id only in
+  an error reply to an unparseable request, and server-to-client requests
+  always carry an id. When several defects are present, the reason code can
+  change: id checks now come before duplicate keys. A body with no `method` key still passes through when only a
   policy is on, and duplicate keys outside the top level and `tools/call`
   params are still only refused with inspection on.
 
