@@ -83,8 +83,11 @@ The repository's own [`mcpx.yaml`](../mcpx.yaml) is a longer, commented version.
 ```bash
 mcpx -c mcpx.yaml                # run with a config (default path: mcpx.yaml)
 mcpx -c mcpx.yaml -watch         # reload when the file changes (polls every 2s)
-mcpx -version                    # print the version
+mcpx -version                    # print the version (also: mcpx version)
+mcpx --help                      # list commands and flags (also: mcpx help)
 ```
+
+The first word may be a command: `scan`, `version` or `help`. Any other bare word (for example a typo such as `mcpx scna`) prints `unknown command`, the usage and exits with status 2 instead of starting the gateway.
 
 | Flag | Default | Meaning |
 |---|---|---|
