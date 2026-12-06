@@ -10,12 +10,17 @@ import (
 
 // Every base image in a Dockerfile must be pinned by digest, with the tag kept
 // for readers: image:tag@sha256:<64 hex>. A tag alone can move (#112).
-var pinnedFrom = regexp.MustCompile(`(?i)^FROM\s+(--platform=\S+\s+)?[^\s@]+/?[^/:@\s]+:[^/@\s]+@sha256:[0-9a-f]{64}(\s+AS\s+\S+)?$`)
+var pinnedFrom = regexp.MustCompile(`^(?i:FROM)\s+(--platform=\S+\s+)?[^\s@]+/?[^/:@\s]+:[^/@\s]+@sha256:[0-9a-f]{64}(\s+(?i:AS)\s+\S+)?$`)
 
 func TestDockerfileBaseImagesPinnedByDigest(t *testing.T) {
-	for _, name := range []string{"Dockerfile", "Dockerfile.release"} {
+	files, err := filepath.Glob(filepath.Join("..", "..", "Dockerfile*"))
+	if err != nil || len(files) < 2 {
+		t.Fatalf("expected Dockerfile and Dockerfile.release at the repo root, got %v (%v)", files, err)
+	}
+	for _, file := range files {
+		name := filepath.Base(file)
 		t.Run(name, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join("..", "..", name))
+			data, err := os.ReadFile(file)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -41,7 +46,7 @@ func TestDockerfileBaseImagesPinnedByDigest(t *testing.T) {
 				if len(args) == 3 && strings.EqualFold(args[1], "AS") {
 					stages[strings.ToLower(args[2])] = true
 				}
-				if isStage {
+				if isStage || strings.EqualFold(args[0], "scratch") {
 					continue
 				}
 				froms++
