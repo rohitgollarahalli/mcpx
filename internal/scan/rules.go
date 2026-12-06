@@ -240,7 +240,7 @@ func AnalyzeTool(server string, raw json.RawMessage) []Finding {
 		out = append(out, newFinding(rule("high-risk-capability"), server, name, "name",
 			"Tool name suggests it can run commands, delete data, or move money; restrict it with an mcpx policy", ""))
 	case t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint:
-		out = append(out, newFinding(rule("high-risk-capability"), server, name, "annotations.destructiveHint",
+		out = append(out, newFinding(rule("high-risk-capability"), server, name, "name",
 			"Server marks this tool as able to change state or destroy data (destructiveHint); restrict it with an mcpx policy if you do not need it", ""))
 	}
 	return dedupe(out)

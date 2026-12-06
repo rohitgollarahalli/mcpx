@@ -342,8 +342,12 @@ func (c *Client) ensureStartedLocked() error {
 	c.lastErr = nil
 	c.log().Info("stdio backend started", "server", c.name, "command", c.cfg.Command, "pid", cmd.Process.Pid)
 
-	go c.drainStderr(stderr)
-	go c.readLoop(cmd, stdout, c.gen, c.exited)
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		c.drainStderr(stderr)
+	}()
+	go c.readLoop(cmd, stdout, c.gen, c.exited, drained)
 
 	// A respawned child has lost the handshake the clients already
 	// performed; replay it so their sessions keep working.
@@ -400,7 +404,7 @@ func (c *Client) replayInitLocked() error {
 
 // readLoop delivers child responses to their waiting callers until the
 // child's stdout closes, then reaps the process and fails its stragglers.
-func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}) {
+func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}, drained <-chan struct{}) {
 	sc := bufio.NewScanner(stdout)
 	maxLine := c.cfg.MaxLineBytes
 	if maxLine <= 0 {
@@ -447,6 +451,13 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		tooLong = true
 		c.log().Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
 		_ = cmd.Process.Kill()
+	}
+	// Let the stderr reader finish before Wait closes its pipe, or the
+	// child's last words (often why it died) are lost. Bounded, because a
+	// grandchild may hold the pipe open.
+	select {
+	case <-drained:
+	case <-time.After(time.Second):
 	}
 	err := cmd.Wait()
 
@@ -506,6 +517,9 @@ func (c *Client) drainStderr(r io.Reader) {
 		}
 		c.log().Info("stdio backend stderr", "server", c.name, "line", sc.Text())
 	}
+	// A line over the buffer stops the scanner; keep draining so the child
+	// never blocks on a full pipe.
+	_, _ = io.Copy(io.Discard, r)
 }
 
 // Probe reports backend health for /health: a running child is healthy and

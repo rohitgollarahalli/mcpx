@@ -83,3 +83,10 @@ func TestMinSeverityStillHidesInfo(t *testing.T) {
 		t.Errorf("min-severity low should hide INFO:\n%s", out)
 	}
 }
+
+func TestMinSeverityHidesNoteCountOnStatusLine(t *testing.T) {
+	out := text(infoReport(map[string][]string{"s": {"a", "b"}}), TextOptions{MinSeverity: SevLow})
+	if strings.Contains(out, "2 notes") {
+		t.Errorf("notes advertised but hidden:\n%s", out)
+	}
+}

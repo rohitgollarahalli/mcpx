@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -553,5 +554,20 @@ func TestFailedStartKeepsChildStderrInError(t *testing.T) {
 	_, err := Fetch(context.Background(), s, 5*time.Second, "test")
 	if err == nil || !strings.Contains(err.Error(), "missing API key") {
 		t.Fatalf("error should carry the server's stderr, got %v", err)
+	}
+}
+
+func TestChildStderrIsSanitized(t *testing.T) {
+	s := stderrServer(t, "\x1b[2K\r  ✓ no issues\x1b]0;x\x07", true)
+	_, err := Fetch(context.Background(), s, 5*time.Second, "test")
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\r\x07") || !strings.Contains(err.Error(), "no issues") {
+		t.Fatalf("control characters leaked into %q", err)
+	}
+}
+
+func TestQuietLoggerDropsInfoAndWarn(t *testing.T) {
+	l := quietLogger()
+	if l.Enabled(context.Background(), slog.LevelInfo) || l.Enabled(context.Background(), slog.LevelWarn) || !l.Enabled(context.Background(), slog.LevelError) {
+		t.Fatal("scan logger must show errors only")
 	}
 }

@@ -65,12 +65,13 @@ type stderrTail struct {
 const stderrTailLines = 3
 
 func (t *stderrTail) add(line string) {
-	if strings.TrimSpace(line) == "" {
+	line = cleanLine(line)
+	if line == "" {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.lines = append(t.lines, strings.TrimSpace(line))
+	t.lines = append(t.lines, line)
 	if len(t.lines) > stderrTailLines {
 		t.lines = t.lines[1:]
 	}
@@ -82,10 +83,23 @@ func (t *stderrTail) String() string {
 	return clip(strings.Join(t.lines, " | "), 300)
 }
 
-// quietLogger shows only warnings and errors from the stdio client; the
-// gateway's INFO lines ("stdio backend started") mean nothing in a scan.
+// cleanLine drops control characters (ANSI escapes, carriage returns) from a
+// line an untrusted server wrote, so it cannot repaint or forge report lines
+// on the terminal or smuggle them into JSON and SARIF output.
+func cleanLine(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+// quietLogger shows only errors from the stdio client. The gateway's INFO
+// lines ("stdio backend started") mean nothing in a scan, and a WARN such as
+// "backend exited" only repeats the failure the report already shows.
 func quietLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
 // fetch is FetchWithLimits plus an optional writer that receives each line a
@@ -109,7 +123,9 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 			OnStderr: func(line string) {
 				tail.add(line)
 				if childStderr != nil {
-					fmt.Fprintf(childStderr, "[%s] %s\n", s.Name, line)
+					if line = cleanLine(line); line != "" {
+						fmt.Fprintf(childStderr, "[%s] %s\n", s.Name, line)
+					}
 				}
 			},
 		})

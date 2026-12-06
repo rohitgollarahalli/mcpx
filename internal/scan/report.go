@@ -133,7 +133,10 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		case len(fs) == 0:
 			status = p.green("✓ no issues")
 		case countAtLeast(fs, SevLow) == 0:
-			status = p.green("✓ no warnings") + p.dim(" · "+plural(len(fs), "note"))
+			status = p.green("✓ no warnings")
+			if n := countAtLeast(fs, max(SevInfo, o.MinSeverity)); n > 0 {
+				status += p.dim(" · " + plural(n, "note"))
+			}
 		default:
 			status = p.red(plural(countAtLeast(fs, SevLow), "issue"))
 		}
