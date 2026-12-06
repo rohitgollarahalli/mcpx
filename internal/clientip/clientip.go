@@ -34,7 +34,15 @@ func New(entries []string) (*Resolver, error) {
 		case s == "":
 			return nil, fmt.Errorf("trusted_proxies[%d]: empty entry", i)
 		case strings.Contains(s, "/"):
-			p, err = netip.ParsePrefix(s)
+			if p, err = netip.ParsePrefix(s); err == nil && p.Addr().Is4In6() {
+				// Peers are unmapped to IPv4 before matching, so an
+				// IPv4-mapped range must be an IPv4 range to ever match.
+				if p.Bits() < 96 {
+					err = fmt.Errorf("IPv4-mapped IPv6 ranges must be at least /96; write the range as IPv4")
+				} else {
+					p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+				}
+			}
 		default:
 			var a netip.Addr
 			if a, err = netip.ParseAddr(s); err == nil {

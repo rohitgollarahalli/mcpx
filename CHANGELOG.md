@@ -157,7 +157,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `203.0.113.7:51244`), so entries from one client group together. IPv6 is
   logged without brackets or zone. See `trusted_proxies` under Added for
   logging the client behind a proxy.
-
 - The `tool` label on `mcpx_tool_calls_total` (and, by the cap, `mcpx_cache_lookups_total`) is
   now bounded. A client could call made-up tool names and grow the gateway
   memory and the `/metrics` page without limit. With `inspection.tool_integrity`

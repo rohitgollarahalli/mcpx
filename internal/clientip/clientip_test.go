@@ -115,6 +115,19 @@ func TestHeaderNameCase(t *testing.T) {
 	}
 }
 
+func TestMappedPrefix(t *testing.T) {
+	res, err := New([]string{"::ffff:10.0.0.0/104"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.IP(req("10.0.0.5:1", "198.51.100.9")); got != "198.51.100.9" {
+		t.Errorf("got %q", got)
+	}
+	if _, err := New([]string{"::ffff:0:0/80"}); err == nil {
+		t.Error("expected error for a mapped prefix shorter than /96")
+	}
+}
+
 func TestNewValidation(t *testing.T) {
 	good := [][]string{{"10.0.0.0/8"}, {"192.0.2.1"}, {"2001:db8::/32"}, {"::1"}, {" 10.0.0.0/8 "}, {"0.0.0.0/0"}}
 	for _, g := range good {
