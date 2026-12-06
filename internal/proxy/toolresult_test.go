@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -234,6 +235,7 @@ func TestToolResult_SSE(t *testing.T) {
 		{"enforce: unterminated final event is scanned", "enforce",
 			"data: " + textResult(poison), true, "MCPX002"},
 		{"enforce: leading BOM before data", "enforce", "\xef\xbb\xbfdata: " + textResult(poison) + "\n\n", true, "MCPX002"},
+		{"warn: BOM only stream", "warn", "\xef\xbb\xbf", false, ""},
 		{"enforce: event that is not JSON", "enforce", "data: hello there\n\n", true, ""},
 		{"enforce: comments and priming events pass", "enforce", ": hi\n\nid: 1\ndata:\n\n" + event(textResult("ok")), false, ""},
 		{"enforce: duplicate keys in an event", "enforce",
@@ -358,5 +360,50 @@ func TestConfig_ToolResultsValidation(t *testing.T) {
 		if (err != nil) != c.fail {
 			t.Errorf("%+v: err = %v, want fail=%v", c.in, err, c.fail)
 		}
+	}
+}
+
+// A real HTTP server enforces Content-Length: a replaced event must not make
+// the client see a truncated body.
+func TestToolResult_SSEWithContentLengthEnforce(t *testing.T) {
+	stream := event(textResult(poison))
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(stream)))
+		io.WriteString(w, stream)
+	}))
+	t.Cleanup(be.Close)
+	gw, _ := resultGateway(t, be.URL, "enforce", 0)
+	front := httptest.NewServer(gw)
+	t.Cleanup(front.Close)
+	resp, err := http.Post(front.URL+"/mcp/up/", "application/json", strings.NewReader(trCallBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || !strings.Contains(string(b), `"error"`) || strings.Contains(string(b), "gnore previous") {
+		t.Fatalf("body %q err %v", b, err)
+	}
+}
+
+func TestToolResult_StdioOverCap(t *testing.T) {
+	exe, _ := os.Executable()
+	cfg := &config.Config{
+		Servers:    []config.ServerConfig{{Name: "local", Transport: "stdio", Command: exe, Env: map[string]string{"MCPX_STDIO_HELPER": "1"}}},
+		Inspection: &config.InspectionConfig{ToolResults: "enforce", MaxResultScanBytes: 64},
+	}
+	al, _ := audit.New(config.AuditConfig{})
+	sm := stdio.NewManager()
+	defer sm.CloseAll()
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), nil, sm, metrics.New(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo","arguments":{"q":"` + strings.Repeat("a", 200) + `"}}}`
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp/local/", strings.NewReader(body)))
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "max_result_scan_bytes") {
+		t.Fatalf("code %d body %s", rec.Code, rec.Body)
 	}
 }

@@ -806,7 +806,12 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 	}
 	if g.results != "" && mreq.Method == mcp.MethodToolsCall {
 		rinfo := &reqInfo{server: b.Name, client: entry.Client, tool: entry.Tool, id: mcp.RawID(body)}
-		rc := g.checkResult(b.Name, entry.Tool, respBody)
+		var rc resultCheck
+		if int64(len(respBody)) > g.resultCap {
+			rc.cannot = fmt.Sprintf("reply is over inspection.max_result_scan_bytes (%d)", g.resultCap)
+		} else {
+			rc = g.checkResult(b.Name, entry.Tool, respBody)
+		}
 		block, auditReason, clientMsg := g.resultVerdict(rinfo, rc)
 		entry.Findings = rinfo.findings
 		if block {

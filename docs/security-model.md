@@ -53,14 +53,14 @@ A `tools/call` result is text the model reads, which makes it the usual path for
 | `warn` | A flagged reply is forwarded unchanged. The audit entry gets `findings` (the rule ids) and a `reason` that names each rule and where in the reply it fired, never the matched text. |
 | `enforce` | A flagged reply, or one the gateway cannot read, is replaced by a JSON-RPC error with the request's id (`502` for a `2xx` reply, the backend's status otherwise) and an audit entry with `allowed: false`. |
 
-**What it scans.** Every string in the `result` (or `error`) object: `content[].text`, `structuredContent` (any JSON value), embedded `resource` text, `resource_link` names and descriptions, and the `message` of an `input_required` result. Long object keys are scanned too. Base64 media (image and audio `data`, resource `blob`) is skipped, but only when the value really is base64, so the key name cannot hide text.
+**What it scans.** Every string in the `result` (or `error`) object: `content[].text`, `structuredContent` (any JSON value), embedded `resource` text, `resource_link` names and descriptions, and the `message` of an `input_required` result. Long object keys are scanned too. Base64 media (image and audio `data`, binary resource `blob`) is skipped, but only when the value really is base64, so the key name cannot hide text.
 
 **Which rules.** The [scan rules](scan-rules.md) that apply to text a tool returns: `MCPX001` hidden Unicode (tag characters, bidirectional overrides, zero-width characters; up to 8 joiners U+200C and U+200D are tolerated, because emoji sequences and some scripts use them), `MCPX002` prompt injection, `MCPX004` exfiltration instructions, `MCPX007` directive language and `MCPX008` long encoded blobs. Rules about tool definitions (`MCPX003`, `005`, `006`, `009` to `012`) do not apply: a file listing may name `~/.ssh`, and a result cannot shadow a tool.
 
 **Limits, stated plainly.**
 
 - It is a best-effort filter. It catches hidden Unicode, the phrases in the rules above, and long encoded blobs. It does not catch a paraphrase, another language, a homoglyph spelling, or an instruction split over several results. A clean result is not a safe result.
-- Only replies to `tools/call` are scanned, and only the `result` or `error` of a JSON-RPC response. Server notifications (such as `notifications/message`) and server-to-client requests (sampling, elicitation) are not scanned yet.
+- Only replies to `tools/call` are scanned, and only the `result` or `error` of a JSON-RPC response. Server notifications (such as `notifications/message`), server-to-client requests (sampling, elicitation), the standalone GET stream, resumed streams and `tasks/result` are not scanned yet. A `blob` with a text, JSON or XML `mimeType` is not decoded; only a long one is flagged, as an encoded blob.
 - Matching is on text with white space collapsed, invisible characters removed and text hidden in tag characters decoded, so spacing and zero-width tricks do not hide a phrase.
 - Expect false positives in `enforce`: a page that quotes an injection example, or a result with a long base64 string, is flagged. Run `warn` first and read the audit log.
 

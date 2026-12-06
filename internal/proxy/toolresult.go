@@ -90,6 +90,16 @@ func ruleList(fs []scan.Finding) []string {
 	return out
 }
 
+// ruleFindings turns rule ids back into findings so ruleList can merge them
+// with new ones (a stream may flag several events).
+func ruleFindings(ids []string) []scan.Finding {
+	var out []scan.Finding
+	for _, id := range ids {
+		out = append(out, scan.Finding{RuleID: id})
+	}
+	return out
+}
+
 // describe renders findings for the audit log: rule id, name and location,
 // never the matched text, which may be sensitive.
 func describe(fs []scan.Finding) string {
@@ -103,6 +113,16 @@ func describe(fs []scan.Finding) string {
 		loc := f.Location
 		if loc == "" {
 			loc = "(body)"
+		}
+		// The location holds keys from the reply: keep it short and printable.
+		loc = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return '?'
+			}
+			return r
+		}, loc)
+		if len(loc) > 80 {
+			loc = strings.ToValidUTF8(loc[:80], "") + "..."
 		}
 		parts = append(parts, fmt.Sprintf("%s %s at %s", f.RuleID, f.Rule, loc))
 	}
@@ -124,7 +144,7 @@ func (g *Gateway) resultVerdict(info *reqInfo, rc resultCheck) (block bool, audi
 	if len(rc.findings) == 0 {
 		return false, "", ""
 	}
-	info.findings = ruleList(rc.findings)
+	info.findings = ruleList(append(ruleFindings(info.findings), rc.findings...))
 	d := describe(rc.findings)
 	if enforce {
 		return true, "tool result blocked by inspection.tool_results: enforce: " + d,
@@ -139,6 +159,10 @@ func (g *Gateway) resultVerdict(info *reqInfo, rc resultCheck) (block bool, audi
 // the size caps.
 func (g *Gateway) inspectToolResult(resp *http.Response, info *reqInfo) error {
 	if isEventStream(resp.Header.Get("Content-Type")) {
+		// A replaced event changes the length, so the backend's
+		// Content-Length no longer describes the body.
+		resp.Header.Del("Content-Length")
+		resp.ContentLength = -1
 		resp.Body = &sseResultBody{g: g, rc: resp.Body, info: info}
 		return nil
 	}
@@ -156,6 +180,12 @@ func (g *Gateway) inspectToolResult(resp *http.Response, info *reqInfo) error {
 		reason := "reading the tool result failed: " + err.Error()
 		if timedOut.Load() {
 			reason = "timed out waiting for the tool result (inspection.tools_list_timeout)"
+		}
+		if !enforce {
+			// Warn never blocks: pass on what arrived, then the failure.
+			info.resultNote = "tool result not inspected: " + reason
+			resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), errReader{err}))
+			return nil
 		}
 		return blockReply(resp, info, "tool result blocked, reply cannot be inspected: "+reason,
 			"tool result could not be inspected and was blocked: "+reason)
@@ -189,6 +219,10 @@ func (g *Gateway) inspectToolResult(resp *http.Response, info *reqInfo) error {
 	return g.blockResult(resp, info, rc)
 }
 
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+
 // blockResult applies the verdict for rc to resp.
 func (g *Gateway) blockResult(resp *http.Response, info *reqInfo, rc resultCheck) error {
 	if block, auditReason, clientMsg := g.resultVerdict(info, rc); block {
@@ -218,6 +252,7 @@ type sseResultBody struct {
 	rc   io.ReadCloser
 	info *reqInfo
 
+	buf    []byte // read buffer, reused
 	out    []byte // bytes ready for the reader
 	err    error  // read error to report once out is drained
 	raw    []byte // raw bytes of the current event
@@ -231,9 +266,11 @@ type sseResultBody struct {
 
 func (s *sseResultBody) Read(p []byte) (int, error) {
 	for len(s.out) == 0 && s.err == nil {
-		buf := make([]byte, 4096)
-		n, err := s.rc.Read(buf)
-		for _, b := range buf[:n] {
+		if s.buf == nil {
+			s.buf = make([]byte, 4096)
+		}
+		n, err := s.rc.Read(s.buf)
+		for _, b := range s.buf[:n] {
 			s.feed(b)
 		}
 		if err != nil {
@@ -312,7 +349,7 @@ func (s *sseResultBody) firstLine(line []byte) []byte {
 
 // field records the data of one complete line.
 func (s *sseResultBody) field(line []byte) {
-	if line[0] == ':' {
+	if len(line) == 0 || line[0] == ':' {
 		return
 	}
 	name, value, _ := strings.Cut(string(line), ":")

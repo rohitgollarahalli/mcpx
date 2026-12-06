@@ -60,7 +60,11 @@ func skipMedia(m map[string]any, k string) bool {
 	}
 	switch k {
 	case "blob":
-		return true
+		// A text blob is base64 a client may decode for the model: keep
+		// it in the scan (the encoded-blob rule then flags a long one).
+		mt, _ := m["mimeType"].(string)
+		mt = strings.ToLower(mt)
+		return !strings.HasPrefix(mt, "text/") && !strings.Contains(mt, "json") && !strings.Contains(mt, "xml")
 	case "data":
 		t, _ := m["type"].(string)
 		return t == "image" || t == "audio"
