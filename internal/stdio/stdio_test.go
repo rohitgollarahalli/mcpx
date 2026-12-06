@@ -458,3 +458,19 @@ func TestChildEnvCleanNeverNil(t *testing.T) {
 		t.Fatalf("got %#v, want empty non-nil slice (nil would make exec inherit the gateway environment)", got)
 	}
 }
+
+func TestDrainStderrCapsLinesAndKeepsReading(t *testing.T) {
+	long := strings.Repeat("x", 300000)
+	in := "first\n" + long + "\nmiddle\n" + long + long + "\nlast no newline"
+	var got []string
+	c := NewClient("t", Config{OnStderr: func(l string) { got = append(got, l) }})
+	c.drainStderr(strings.NewReader(in))
+	if len(got) != 5 || got[0] != "first" || got[2] != "middle" || got[4] != "last no newline" {
+		t.Fatalf("lines = %d: %.80q", len(got), got)
+	}
+	for _, l := range got {
+		if len(l) > stderrLineCap {
+			t.Fatalf("line of %d bytes not capped", len(l))
+		}
+	}
+}
