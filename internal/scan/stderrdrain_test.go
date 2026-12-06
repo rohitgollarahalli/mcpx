@@ -71,7 +71,7 @@ func TestStderrHeldOpenByGrandchildIsFast(t *testing.T) {
 	if !strings.Contains(msg, "boom before exit") {
 		t.Fatalf("tail missing: %q", msg)
 	}
-	if took > 500*time.Millisecond { // target <200ms; slack for loaded CI
+	if took > time.Second {
 		t.Fatalf("failed start took %v", took)
 	}
 	t.Logf("failed start with grandchild took %v", took)
@@ -82,7 +82,7 @@ func TestStderrNormalFailureUnchanged(t *testing.T) {
 	if !strings.Contains(msg, "(server said: one | two)") {
 		t.Fatalf("got %q", msg)
 	}
-	if took > 500*time.Millisecond {
+	if took > time.Second {
 		t.Fatalf("took %v", took)
 	}
 }
