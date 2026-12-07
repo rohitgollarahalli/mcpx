@@ -425,3 +425,12 @@ func TestKey_LargeIntegersDoNotAlias(t *testing.T) {
 		t.Error("different large integers must not share a cache key (#69)")
 	}
 }
+
+// Like the other exported methods, Waiters works on a nil store: the gateway
+// runs with one when no cache is configured.
+func TestStore_WaitersOnNilStore(t *testing.T) {
+	var s *Store
+	if n := s.Waiters("k"); n != 0 {
+		t.Fatalf("Waiters on a nil store = %d, want 0", n)
+	}
+}
