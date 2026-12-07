@@ -44,10 +44,15 @@ The gateway's HTTP server gives every request 60 seconds, counted from when the 
 
 - The time a request may need is its server's `request_timeout`, plus 30 seconds to write the reply. For an `http`, `sse` or `openapi` server, `inspection.tools_list_timeout` is added for a `tools/list` request when pinning or list filtering is on, and for a `tools/call` request when `inspection.tool_results` is on, because the gateway reads those replies whole before it writes anything.
 - If that is more than 60 seconds, the deadline for this request becomes that long from now. With `request_timeout: 90s` a reply has 120 seconds.
-- If it is 60 seconds or less, nothing changes. With the default `request_timeout` that is every request (`30s` + 30 seconds), except the inspected replies above, which get 90 seconds with the default `inspection.tools_list_timeout` of `30s`.
-- Requests the gateway refuses (`401`, `403`, `429`, unknown server) and the `/health`, `/metrics` and `/servers` endpoints always keep the 60 seconds.
+- If it is 60 seconds or less, nothing changes (one exception: the waiting request described below). With the default `request_timeout` that is every request (`30s` + 30 seconds), except the inspected replies above, which get 90 seconds with the default `inspection.tools_list_timeout` of `30s`.
+- Requests the gateway refuses before that point (`401`, `403`, `429`, unknown server) and the `/health`, `/metrics` and `/servers` endpoints always keep the 60 seconds.
+- The deadline moves as soon as the request is let through, before the response cache and the circuit breaker are looked at. So a reply served from the cache, and a `503` because the server's circuit is open, have the longer deadline too, although they are written at once.
+
+A request for a cached tool can wait for another request that is already making the same call. If that request brings back nothing to share, the waiting one calls the server itself, and its time starts again at that moment: the deadline becomes the full time from then, whenever that is later than the deadline the request already has. This also happens when the time is 60 seconds or less, because the wait has used up part of the server's 60 seconds. Such a request can hold its connection for the wait plus its own time.
 
 A request that sends `Accept: text/event-stream` to an `http`, `sse` or `openapi` server has no write deadline at all, as before, so a stream can stay open. MCP clients send that header on every request. A `stdio` server never streams, so its requests always have a deadline.
+
+With `inspection.dlp` checking results, the gateway also reads a plain JSON `tools/call` reply from an `http` or `sse` server whole before it writes it. No timeout bounds that read yet, so no time is added for it. Like the wait for the backend (#182), a body that keeps arriving after `request_timeout` plus 30 seconds can still be lost.
 
 The deadline counts `request_timeout` once. A `stdio` call that also spent a long time writing a large request to a server that reads slowly, or waiting behind such a write, can take longer than that, and its reply can then still be lost.
 
