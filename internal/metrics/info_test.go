@@ -49,6 +49,8 @@ func TestInfoLabelValuesAreEscaped(t *testing.T) {
 		{"backslash", `a\b`, `c\`, `mcpx_info{version="a\\b",commit="c\\"} 1`},
 		{"control characters", "1.0\r\n2.0\x00\t3", "c", `mcpx_info{version="1.0 \n2.0  3",commit="c"} 1`},
 		{"invalid utf-8", "1.0\xff", "c", "mcpx_info{version=\"1.0\uFFFD\",commit=\"c\"} 1"},
+		{"DEL", "1.0\x7f2", "c", `mcpx_info{version="1.0 2",commit="c"} 1`},
+		{"run of invalid bytes is one U+FFFD", "1.0\xff\xfe", "c", "mcpx_info{version=\"1.0\uFFFD\",commit=\"c\"} 1"},
 		{"semver build metadata", "0.4.0-rc.1+build.5", "0123456", `mcpx_info{version="0.4.0-rc.1+build.5",commit="0123456"} 1`},
 	}
 	for _, tt := range tests {
@@ -59,7 +61,7 @@ func TestInfoLabelValuesAreEscaped(t *testing.T) {
 			if !strings.Contains(body, tt.want+"\n") {
 				t.Fatalf("scrape lacks %q:\n%s", tt.want, body[:200])
 			}
-			if strings.Contains(body, "\nevil{") || strings.ContainsAny(body, "\r\x00\t") {
+			if strings.Contains(body, "\nevil{") || strings.ContainsAny(body, "\r\x00\t\x7f") {
 				t.Fatalf("label value broke out of its line:\n%s", body[:200])
 			}
 		})
