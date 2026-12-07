@@ -207,6 +207,8 @@ metric labels, or use the policy engine without inspection.
 
 ### Fixed
 
+- `tracing.sample_ratio` now rejects YAML NaN values instead of accepting a
+  value outside the supported range. (#167)
 - `mcpx scan` and stdio backends: one over-long stderr line no longer hides
   the lines after it. A line over 4 KiB keeps its first 1 KiB and last 3 KiB and reading continues, so the
   `(server said: ...)` text and `-v` output include the server's final error.

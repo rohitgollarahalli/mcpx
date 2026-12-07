@@ -585,7 +585,20 @@ tracing:
 			wantErr: "tracing.exporter must be",
 		},
 		{
-			name: "sample_ratio out of range",
+			name: "sample_ratio below range",
+			yaml: `
+servers:
+  - name: test
+    url: http://localhost:3001
+tracing:
+  enabled: true
+  exporter: stdout
+  sample_ratio: -0.1
+`,
+			wantErr: "tracing.sample_ratio must be between",
+		},
+		{
+			name: "sample_ratio above range",
 			yaml: `
 servers:
   - name: test
@@ -594,6 +607,32 @@ tracing:
   enabled: true
   exporter: stdout
   sample_ratio: 1.5
+`,
+			wantErr: "tracing.sample_ratio must be between",
+		},
+		{
+			name: "sample_ratio NaN",
+			yaml: `
+servers:
+  - name: test
+    url: http://localhost:3001
+tracing:
+  enabled: true
+  exporter: stdout
+  sample_ratio: .nan
+`,
+			wantErr: "tracing.sample_ratio must be between",
+		},
+		{
+			name: "sample_ratio NaN with uppercase spelling",
+			yaml: `
+servers:
+  - name: test
+    url: http://localhost:3001
+tracing:
+  enabled: true
+  exporter: stdout
+  sample_ratio: .NaN
 `,
 			wantErr: "tracing.sample_ratio must be between",
 		},
