@@ -32,6 +32,27 @@ Request bodies must be exactly one strictly parsed JSON-RPC message. These are r
 
 `tools/call` params with duplicate or case-variant `name` or `arguments` keys, or a duplicate key at any depth inside params, are rejected with `400` always, with or without inspection or a policy.
 
+## Timeouts
+
+`request_timeout` is set per server and says how long the gateway waits for that server's reply to one request. Unset or `0` means `30s`; a negative value is a config error.
+
+- `stdio`: a call with no reply in that time, counted from when the request has been written to the server, fails with a `502` JSON-RPC error. The same value limits a stalled write (see [Stdio Transport](#stdio-transport-local-mcp-servers)).
+- `openapi`: it bounds the call to the REST API. A timeout is a backend failure (`502`).
+- `http` and `sse`: the wait itself is not bounded yet (#182). The value still sets how long a reply may take to be written, as described next.
+
+The gateway's HTTP server gives every request 60 seconds, counted from when the request headers were read, to finish writing its reply. A reply that was not written by then is lost: the connection is closed and the client gets nothing. So that a larger `request_timeout` can work, the gateway moves this deadline for a request once it has passed authentication, rate limiting and policy:
+
+- The time a request may need is its server's `request_timeout`, plus 30 seconds to write the reply. For an `http`, `sse` or `openapi` server, `inspection.tools_list_timeout` is added for a `tools/list` request when pinning or list filtering is on, and for a `tools/call` request when `inspection.tool_results` is on, because the gateway reads those replies whole before it writes anything.
+- If that is more than 60 seconds, the deadline for this request becomes that long from now. With `request_timeout: 90s` a reply has 120 seconds.
+- If it is 60 seconds or less, nothing changes. With the default `request_timeout` that is every request (`30s` + 30 seconds), except the inspected replies above, which get 90 seconds with the default `inspection.tools_list_timeout` of `30s`.
+- Requests the gateway refuses (`401`, `403`, `429`, unknown server) and the `/health`, `/metrics` and `/servers` endpoints always keep the 60 seconds.
+
+A request that sends `Accept: text/event-stream` to an `http`, `sse` or `openapi` server has no write deadline at all, as before, so a stream can stay open. MCP clients send that header on every request. A `stdio` server never streams, so its requests always have a deadline.
+
+The deadline counts `request_timeout` once. A `stdio` call that also spent a long time writing a large request to a server that reads slowly, or waiting behind such a write, can take longer than that, and its reply can then still be lost.
+
+A larger `request_timeout` also means a client that reads its reply slowly can hold a connection for that much longer. Only requests that were let through get the longer deadline.
+
 ## Size limits
 
 A broken or malicious backend can send a huge `tools/list` or an event that never ends. A client can send a huge body. The `limits:` block caps what the gateway accepts from both. Unset or `0` means the default; a negative value or one above 1 GiB is a config error, and a limit cannot be switched off.
