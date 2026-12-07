@@ -239,8 +239,10 @@ func (c *Collector) SetBuildInfo(version, commit string) {
 
 // infoLabelValue makes a build-time string safe as a label value in the
 // Prometheus text format. The format has three escapes (backslash, double
-// quote, line feed). Other control characters have none, so they become
-// spaces, and invalid UTF-8 becomes U+FFFD.
+// quote, line feed). ASCII control characters (U+0000-U+001F and DEL) have
+// none, so they become spaces, and a run of invalid UTF-8 bytes becomes one
+// U+FFFD. Other characters, the C1 controls and U+2028/U+2029 included, are
+// kept: they do not end a line in the text format.
 func infoLabelValue(s string) string {
 	if s == "" {
 		return "unknown"
