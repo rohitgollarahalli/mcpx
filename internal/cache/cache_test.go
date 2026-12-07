@@ -184,12 +184,12 @@ func waitForWaiters(t *testing.T, s *Store, key string, n int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if s.waiters(key) >= n {
+		if s.Waiters(key) >= n {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %d followers on %q (have %d)", n, key, s.waiters(key))
+	t.Fatalf("timed out waiting for %d followers on %q (have %d)", n, key, s.Waiters(key))
 }
 
 func TestStore_SingleFlightSharesTheLeadersEntry(t *testing.T) {
