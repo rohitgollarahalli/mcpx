@@ -67,7 +67,7 @@ func TestLoadAcceptsSingleDocumentForms(t *testing.T) {
 		"several trailing separators":  multiDocBase + "---\n---\n...\n---\n",
 		"end marker then separator":    multiDocBase + "...\n---\n",
 		"leading and trailing":         "---\n" + multiDocBase + "---\n",
-		"trailing explicit null":       multiDocBase + "---\n~\n",
+		"trailing null":                multiDocBase + "---\n~\n",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -122,5 +122,99 @@ func TestLoadSkippingSpecURLsRejectsSecondDocument(t *testing.T) {
 	}
 	if _, err := LoadSkippingSpecURLs(path); err == nil || !strings.Contains(err.Error(), "more than one YAML document") {
 		t.Fatalf("err = %v, want the single-document error", err)
+	}
+}
+
+// More rejected shapes: line endings, a BOM, content on the separator line,
+// a "..." end marker with no "---", a %YAML directive, a later document that
+// is not the second, and a tagged null that carries text.
+func TestLoadRejectsLaterDocumentShapes(t *testing.T) {
+	const secret = "SEKRET123"
+	crlf := strings.ReplaceAll(multiDocBase, "\n", "\r\n")
+	cases := []struct {
+		name string
+		yaml string
+		line string
+	}{
+		{"CRLF line endings", crlf + "---\r\nauth: {enabled: true, type: bearer, token: " + secret + "}\r\n", "line 6"},
+		{"UTF-8 BOM", "\xef\xbb\xbf" + multiDocBase + "---\nauth: {enabled: true, type: bearer, token: " + secret + "}\n", "line 6"},
+		{"separator with comment", multiDocBase + "--- # more\nauth: {enabled: true, type: bearer, token: " + secret + "}\n", "line 6"},
+		{"inline mapping on separator line", multiDocBase + "--- {auth: {enabled: true, type: bearer, token: " + secret + "}}\n", "line 5"},
+		// No document start after "...": the later document does not parse,
+		// so the error has no line.
+		{"end marker then content, no separator", multiDocBase + "...\nauth:\n  enabled: true\n  type: bearer\n  token: " + secret + "\n", ""},
+		{"YAML directive", multiDocBase + "...\n%YAML 1.1\n---\nauth: {enabled: true, type: bearer, token: " + secret + "}\n", "line 8"},
+		{"third document", multiDocBase + "---\n---\ntoken: " + secret + "\n", "line 7"},
+		{"tagged null with text", multiDocBase + "--- !!null " + secret + "\n", "line 5"},
+		{"tagged null", multiDocBase + "--- !!null\n", "line 5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := loadFromStringErr(tc.yaml)
+			if err == nil {
+				t.Fatalf("multi-document config loaded: %+v", cfg)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "more than one YAML document") {
+				t.Errorf("error %q does not name the problem", msg)
+			}
+			if strings.Contains(msg, `"---"`) {
+				t.Errorf("error %q blames a --- separator, which the file may not have", msg)
+			}
+			if tc.line == "" {
+				if strings.Contains(msg, "line") {
+					t.Errorf("error %q has a line, want none", msg)
+				}
+			} else if !strings.Contains(msg, "a later document with content starts at "+tc.line+")") {
+				t.Errorf("error %q does not point at %s", msg, tc.line)
+			}
+			if strings.Contains(msg, "second") {
+				t.Errorf("error %q calls the document the second one", msg)
+			}
+			if strings.Contains(msg, secret) {
+				t.Errorf("error %q echoes file content", msg)
+			}
+		})
+	}
+}
+
+// The yaml scanner reads ahead, so some broken later documents fail the
+// decode of the first one with a plain yaml syntax error instead of the
+// multi-document error. They must still be rejected without echoing the
+// content.
+func TestLoadRejectsUnscannableLaterDocument(t *testing.T) {
+	const secret = "SEKRET123"
+	for name, tail := range map[string]string{
+		"tab indent":        "---\n\t" + secret + "\n",
+		"unclosed tag":      "---\n!<" + secret + " x\n",
+		"invalid UTF-8":     "---\n" + secret + "\xff\xfe\n",
+		"control character": "---\n" + secret + "\x01\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := loadFromStringErr(multiDocBase + tail)
+			if err == nil {
+				t.Fatalf("config loaded: %+v", cfg)
+			}
+			if !strings.HasPrefix(err.Error(), "parsing config file: ") {
+				t.Errorf("error %q is not a parse error", err)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error %q echoes file content", err)
+			}
+		})
+	}
+}
+
+// YAML nulls after a separator hold nothing and are still accepted.
+func TestLoadAcceptsTrailingNullDocument(t *testing.T) {
+	for _, tail := range []string{"--- ~\n", "--- null\n", "---\nnull\n", "---\nNull\n", "---\nNULL\n", "--- # done\n", "---\r\n"} {
+		cfg, err := loadFromStringErr(multiDocBase + tail)
+		if err != nil {
+			t.Errorf("%q: rejected: %v", tail, err)
+			continue
+		}
+		if len(cfg.Servers) != 1 {
+			t.Errorf("%q: config not read: %+v", tail, cfg)
+		}
 	}
 }

@@ -904,7 +904,7 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 
 // errMultiDocument is returned for a config file that holds settings in more
 // than one YAML document.
-var errMultiDocument = errors.New(`more than one YAML document: mcpx reads a single document, so remove the "---" separator and keep every setting in one document`)
+var errMultiDocument = errors.New("more than one YAML document: mcpx reads a single document, so remove the document separator (--- or ...) and keep every setting in one document")
 
 // rejectExtraDocuments reads what is left in dec after the config document
 // and fails if any later document holds content. Only one document is
@@ -913,9 +913,9 @@ var errMultiDocument = errors.New(`more than one YAML document: mcpx reads a sin
 //
 // A later document that is empty is allowed: a file that ends in "---", or
 // has only comments after it, carries no settings that could be lost. So is
-// an explicit null ("~"). Everything else is an error, including "{}" and a
-// document that does not parse. The error gives the line and never the
-// content, which may hold secrets.
+// a plain YAML null ("~" or "null"). Everything else is an error, including
+// "{}", a tagged null ("!!null") and a document that does not parse. The
+// error gives the line and never the content, which may hold secrets.
 func rejectExtraDocuments(dec *yaml.Decoder) error {
 	for {
 		var doc yaml.Node
@@ -924,19 +924,36 @@ func rejectExtraDocuments(dec *yaml.Decoder) error {
 			return nil
 		}
 		if err != nil {
-			// The yaml error is dropped on purpose: the file is rejected
-			// either way, and this keeps the message free of file content.
+			// The yaml error is not passed on: the file is rejected either
+			// way, and the message stays free of file content. This covers
+			// only errors found here. The scanner reads ahead, so some
+			// broken later documents (a tab indent, bad UTF-8) already
+			// failed the decode of the first document with a yaml error.
 			return errMultiDocument
 		}
-		if len(doc.Content) == 1 && doc.Content[0].Kind == yaml.ScalarNode && doc.Content[0].Tag == "!!null" {
+		if isEmptyDocument(&doc) {
 			continue
 		}
 		line := doc.Line
 		if len(doc.Content) > 0 {
 			line = doc.Content[0].Line
 		}
-		return fmt.Errorf("%w (a second document with content starts at line %d)", errMultiDocument, line)
+		return fmt.Errorf("%w (a later document with content starts at line %d)", errMultiDocument, line)
 	}
+}
+
+// isEmptyDocument reports whether doc holds nothing: no node, or an untagged
+// null scalar written as nothing, "~" or "null". A tagged scalar is not
+// empty: "!!null some text" resolves to null but carries text.
+func isEmptyDocument(doc *yaml.Node) bool {
+	if len(doc.Content) != 1 {
+		return false
+	}
+	n := doc.Content[0]
+	if n.Kind != yaml.ScalarNode || n.Tag != "!!null" || n.Style&yaml.TaggedStyle != 0 {
+		return false
+	}
+	return n.Value == "" || n.Value == "~" || strings.EqualFold(n.Value, "null")
 }
 
 // LoadStarted reports when Load began reading the config file. Loads can
