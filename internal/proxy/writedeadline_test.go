@@ -337,10 +337,11 @@ func TestWriteDeadlineCountsInspectionRead(t *testing.T) {
 const searchCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"q":"go"}}}`
 
 // cacheDeadlineGateway builds a gateway over one http server "up" whose
-// "search" tool is cached, with the given request_timeout (0 is the default).
-func cacheDeadlineGateway(t *testing.T, url string, requestTimeout time.Duration) (*proxy.Gateway, *cache.Store) {
+// "search" tool is cached, with the given request_timeout (0 is the default)
+// and inspection config (nil is none).
+func cacheDeadlineGateway(t *testing.T, url string, requestTimeout time.Duration, insp *config.InspectionConfig) (*proxy.Gateway, *cache.Store) {
 	t.Helper()
-	cfg := &config.Config{Servers: []config.ServerConfig{{
+	cfg := &config.Config{Inspection: insp, Servers: []config.ServerConfig{{
 		Name: "up", URL: url, Transport: "http", RequestTimeout: config.Duration(requestTimeout),
 		Cache: &config.ServerCacheConfig{Tools: map[string]config.CacheRule{"search": {}}},
 	}}}
@@ -356,14 +357,26 @@ func cacheDeadlineGateway(t *testing.T, url string, requestTimeout time.Duration
 	return gw, cs
 }
 
+// follower describes one request that waits as a cache follower.
+type follower struct {
+	requestTimeout time.Duration            // 0: the default 30s
+	writeTimeout   time.Duration            // the HTTP server's WriteTimeout
+	noServer       bool                     // no http.Server in the request context
+	insp           *config.InspectionConfig // nil: no inspection
+	// hold keeps the follower waiting this much longer once it is known to
+	// be blocked. It is not there to let something happen: it is the wait a
+	// case needs the follower to have spent.
+	hold time.Duration
+}
+
 // followerAfterWait runs a request for a cached tool as a follower: it waits
 // for a leader (held by the test), which then releases with nothing
 // cacheable, so the follower calls the backend itself. It returns the
 // deadlines the gateway set and the time just before the release.
-func followerAfterWait(t *testing.T, requestTimeout, serverWriteTimeout time.Duration) (calls []time.Time, released time.Time) {
+func followerAfterWait(t *testing.T, f follower) (calls []time.Time, released time.Time) {
 	t.Helper()
 	up := newCountingUpstream(t, okResult("hello"))
-	gw, cs := cacheDeadlineGateway(t, up.URL, requestTimeout)
+	gw, cs := cacheDeadlineGateway(t, up.URL, f.requestTimeout, f.insp)
 	key := cache.Key("up", "search", "", map[string]any{"q": "go"})
 	if lead, _ := cs.Lead(context.Background(), key); !lead {
 		t.Fatal("test should own the in-flight fetch")
@@ -374,7 +387,7 @@ func followerAfterWait(t *testing.T, requestTimeout, serverWriteTimeout time.Dur
 	}
 	done := make(chan result, 1)
 	go func() {
-		c, rec := serveRecorded(t, gw, serverWriteTimeout, true, "/mcp/up/", "application/json", searchCall)
+		c, rec := serveRecorded(t, gw, f.writeTimeout, !f.noServer, "/mcp/up/", "application/json", searchCall)
 		done <- result{c, rec.Code}
 	}()
 	// Wait until the follower is blocked on the leader, without sleeping for
@@ -385,6 +398,7 @@ func followerAfterWait(t *testing.T, requestTimeout, serverWriteTimeout time.Dur
 			t.Fatal("follower never started waiting")
 		}
 	}
+	time.Sleep(f.hold)
 	released = time.Now()
 	cs.Release(key, nil) // nothing cacheable came back
 	res := <-done
@@ -399,38 +413,85 @@ func followerAfterWait(t *testing.T, requestTimeout, serverWriteTimeout time.Dur
 // backend itself, and its time budget must start again from there, whether or
 // not that budget is longer than the server's write timeout.
 func TestWriteDeadlineRestartsAfterCacheWait(t *testing.T) {
-	const budget = 60 * time.Second // default request_timeout 30s + 30s to write
 	for _, tc := range []struct {
-		name         string
-		writeTimeout time.Duration
-		wantCalls    int
+		name      string
+		f         follower
+		budget    time.Duration
+		wantCalls int
 	}{
-		// The default config: the budget fits in the server's write timeout,
-		// so nothing is set before the wait. The wait used part of the
-		// server's deadline, so the restart sets one.
-		{"budget equals the server's write timeout", 60 * time.Second, 1},
+		// The default config: the budget (30s + 30s) fits in the server's
+		// write timeout, so nothing is set before the wait. The wait used
+		// part of the server's deadline, so the restart sets one.
+		{"budget equals the server's write timeout", follower{writeTimeout: 60 * time.Second}, 60 * time.Second, 1},
 		// The budget is longer: set before the wait and again at the restart.
-		{"budget longer than the server's write timeout", 20 * time.Second, 2},
+		{"budget longer than the server's write timeout", follower{writeTimeout: 20 * time.Second}, 60 * time.Second, 2},
+		// The budget (1s + 30s) is 20ms shorter than the server's write
+		// timeout, and the follower waited longer than those 20ms: now plus
+		// the budget is later than the server's deadline, so it is set.
+		{"budget shorter than the server's write timeout, used up by the wait",
+			follower{requestTimeout: time.Second, writeTimeout: 31*time.Second + 20*time.Millisecond, hold: 40 * time.Millisecond}, 31 * time.Second, 1},
+		// The restart counts the time to read a reply whole for inspection,
+		// like the first deadline: 30s + 45s tools_list_timeout + 30s.
+		{"budget with the inspection read",
+			follower{writeTimeout: 60 * time.Second, insp: &config.InspectionConfig{ToolResults: "warn", ToolsListTimeout: config.Duration(45 * time.Second)}}, 105 * time.Second, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			calls, released := followerAfterWait(t, 0, tc.writeTimeout)
+			calls, released := followerAfterWait(t, tc.f)
 			if len(calls) != tc.wantCalls {
 				t.Fatalf("deadline set %d times, want %d", len(calls), tc.wantCalls)
 			}
-			if last := calls[len(calls)-1]; last.Before(released.Add(budget)) {
-				t.Fatalf("last deadline is %v before release+budget; the follower's budget did not restart", released.Add(budget).Sub(last))
+			if last := calls[len(calls)-1]; last.Before(released.Add(tc.budget)) {
+				t.Fatalf("last deadline is %v before release+budget; the follower's budget did not restart", released.Add(tc.budget).Sub(last))
 			}
 		})
 	}
 }
 
-// The restart never shortens a deadline. With request_timeout 2s the budget
-// is 32s; after a short wait, now+32s is earlier than the server's own 60s,
-// which stays.
+// The restart never shortens a deadline, and never gives one to a request
+// that had none.
 func TestWriteDeadlineRestartNeverShortens(t *testing.T) {
-	calls, _ := followerAfterWait(t, 2*time.Second, 60*time.Second)
-	if len(calls) != 0 {
-		t.Fatalf("deadline set %d times (%v); a 32s budget must not replace the server's 60s", len(calls), calls)
+	for _, tc := range []struct {
+		name string
+		f    follower
+	}{
+		// request_timeout 2s: the budget is 32s. After a short wait, now+32s
+		// is earlier than the server's own 60s, which stays.
+		{"budget ends before the server's deadline", follower{requestTimeout: 2 * time.Second, writeTimeout: 60 * time.Second}},
+		{"server without a write timeout", follower{writeTimeout: 0, hold: 20 * time.Millisecond}},
+		{"no server in the request context", follower{noServer: true, hold: 20 * time.Millisecond}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if calls, _ := followerAfterWait(t, tc.f); len(calls) != 0 {
+				t.Fatalf("deadline set %d times (%v), want none", len(calls), calls)
+			}
+		})
+	}
+}
+
+// Only a follower restarts its deadline. A request that leads the fetch for
+// a cached tool did not wait for anyone: it gets what any admitted request
+// gets, nothing with the default config and one deadline with a longer
+// request_timeout.
+func TestWriteDeadlineLeaderMissIsNotRestarted(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		requestTimeout time.Duration
+		wantCalls      int
+	}{
+		{"default request_timeout", 0, 0},
+		{"request_timeout 90s", 90 * time.Second, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newCountingUpstream(t, okResult("hello"))
+			gw, _ := cacheDeadlineGateway(t, up.URL, tc.requestTimeout, nil)
+			calls, rec := serveRecorded(t, gw, 60*time.Second, true, "/mcp/up/", "application/json", searchCall)
+			if rec.Code != http.StatusOK || rec.Header().Get(proxy.CacheHeader) != "miss" || up.calls.Load() != 1 {
+				t.Fatalf("status %d, cache %q, upstream calls %d; want a 200 miss", rec.Code, rec.Header().Get(proxy.CacheHeader), up.calls.Load())
+			}
+			if len(calls) != tc.wantCalls {
+				t.Fatalf("deadline set %d times (%v), want %d", len(calls), calls, tc.wantCalls)
+			}
+		})
 	}
 }
 
@@ -439,7 +500,7 @@ func TestWriteDeadlineRestartNeverShortens(t *testing.T) {
 // to wait there). So a hit has the long deadline too. The docs say so.
 func TestWriteDeadlineCacheHitIsExtended(t *testing.T) {
 	up := newCountingUpstream(t, okResult("hello"))
-	gw, _ := cacheDeadlineGateway(t, up.URL, 90*time.Second)
+	gw, _ := cacheDeadlineGateway(t, up.URL, 90*time.Second, nil)
 	serveRecorded(t, gw, 60*time.Second, true, "/mcp/up/", "application/json", searchCall)
 	before := time.Now()
 	calls, rec := serveRecorded(t, gw, 60*time.Second, true, "/mcp/up/", "application/json", searchCall)
