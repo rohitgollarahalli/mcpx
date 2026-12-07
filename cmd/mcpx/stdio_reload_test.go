@@ -314,8 +314,65 @@ func TestReloadRestartsOnlyChangedStdioServer(t *testing.T) {
 	}
 }
 
-// The reply size limit is part of how a child is run, so a reload that
-// changes it restarts the stdio children.
+// Each spawn setting of a stdio server restarts its child when a reload
+// changes it. These are the fields stdio.FromServerConfig reads.
+func TestReloadRestartsStdioChildOnEachSpawnSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	entry := ""
+	rl := startStdioGateway(t, path, stdioHeader+"servers:\n"+stdioServerYAML(t, "a", "1", entry))
+	h := rl.handler
+	pid := childPid(t, h, "a")
+
+	// Each step adds one setting to the entry and keeps the earlier ones.
+	// The first line continues the env map that stdioServerYAML ends with.
+	for _, step := range []struct{ field, yaml string }{
+		{"env", "      MCPX_TEST_EXTRA: \"x\"\n"},
+		{"args", "    args: [\"one\"]\n"},
+		{"workdir", fmt.Sprintf("    workdir: %q\n", t.TempDir())},
+		{"request_timeout", "    request_timeout: 20s\n"},
+		{"inherit_env", "    inherit_env: false\n"},
+		{"env_allow", "    env_allow: [\"MCPX_TEST_ALLOWED\"]\n"},
+	} {
+		entry += step.yaml
+		writeConfig(t, path, stdioHeader+"servers:\n"+stdioServerYAML(t, "a", "1", entry))
+		if err := rl.loadAndApply(path); err != nil {
+			t.Fatalf("%s: reload: %v", step.field, err)
+		}
+		got := childPid(t, h, "a")
+		if got == pid {
+			t.Errorf("%s changed: still pid %d, want a new child", step.field, pid)
+		}
+		pid = got
+	}
+}
+
+// A reload that changes only a stdio server's policy keeps its child, and the
+// new policy applies to the next request.
+func TestReloadPolicyChangeKeepsStdioChild(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	rl := startStdioGateway(t, path, stdioHeader+"servers:\n"+stdioServerYAML(t, "a", "1", ""))
+	h := rl.handler
+
+	pid := childPid(t, h, "a")
+	if code, body := toolCall(h, "a", "blocked", nil); code != http.StatusOK {
+		t.Fatalf("call to the tool before it is denied: status %d, body %s", code, body)
+	}
+	writeConfig(t, path, stdioHeader+"servers:\n"+stdioServerYAML(t, "a", "1", "    policy:\n      deny_tools: [blocked]\n"))
+	if err := rl.loadAndApply(path); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if code, body := toolCall(h, "a", "blocked", nil); code != http.StatusForbidden {
+		t.Errorf("call to the denied tool after the reload: status %d, body %s, want 403", code, body)
+	}
+	if got := childPid(t, h, "a"); got != pid {
+		t.Errorf("pid %d after a policy-only reload, want the same child %d", got, pid)
+	}
+}
+
+// The child's reply cap is the larger of limits.max_response_bytes and
+// limits.max_tools_list_bytes, and it is part of how a child is run: a reload
+// that changes the cap restarts the stdio children, and one that changes a
+// limit without moving the cap does not.
 func TestReloadRestartsStdioChildWhenReplyLimitChanges(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcpx.yaml")
 	servers := "servers:\n" + stdioServerYAML(t, "a", "1", "")
@@ -332,13 +389,23 @@ func TestReloadRestartsStdioChildWhenReplyLimitChanges(t *testing.T) {
 		t.Errorf("still pid %d after limits.max_response_bytes changed, want a new child", pid)
 	}
 
+	// The cap is now the default max_tools_list_bytes (16 MiB), the larger of
+	// the two. Raising max_response_bytes below it leaves the cap alone.
+	writeConfig(t, path, stdioHeader+"limits:\n  max_response_bytes: 2097152\n"+servers)
+	if err := rl.loadAndApply(path); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := childPid(t, h, "a"); got != pid2 {
+		t.Errorf("pid %d after max_response_bytes moved below the tools-list cap, want the same child %d", got, pid2)
+	}
+
 	// max_tools_list_bytes sets the cap when it is the larger of the two.
-	writeConfig(t, path, stdioHeader+"limits:\n  max_response_bytes: 1048576\n  max_tools_list_bytes: 2097152\n"+servers)
+	writeConfig(t, path, stdioHeader+"limits:\n  max_response_bytes: 1048576\n  max_tools_list_bytes: 33554432\n"+servers)
 	if err := rl.loadAndApply(path); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
 	if got := childPid(t, h, "a"); got == pid2 {
-		t.Errorf("still pid %d after limits.max_tools_list_bytes rose above max_response_bytes, want a new child", pid2)
+		t.Errorf("still pid %d after limits.max_tools_list_bytes changed the cap, want a new child", pid2)
 	}
 }
 
@@ -457,7 +524,10 @@ func TestHealthStdioUnhealthyWhenGatewayNotBuilt(t *testing.T) {
 	if code, _ := toolCall(h, "a", "pid", nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("call with no gateway: status %d, want 503", code)
 	}
-	if s := healthByName(t, h)["a"]; s.Healthy || s.Error == "" {
-		t.Errorf("/health says a healthy=%v error=%q with no gateway, want unhealthy with an error", s.Healthy, s.Error)
+	// The exact text pins the probe: without it /health would fall back to an
+	// HTTP GET of "stdio:<command>", which is unhealthy for the wrong reason.
+	const want = "gateway misconfigured: this server is not being served"
+	if s := healthByName(t, h)["a"]; s.Healthy || s.Error != want {
+		t.Errorf("/health says a healthy=%v error=%q with no gateway, want unhealthy with %q", s.Healthy, s.Error, want)
 	}
 }
