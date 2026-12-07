@@ -777,7 +777,7 @@ func (r *reloader) apply(newCfg *config.Config) {
 	r.lastApplied = newCfg.LoadStarted()
 	authNow := authOn(newCfg)
 	if r.authWasOn && !authNow {
-		slog.Warn("config reload turned auth off; requests to /mcp/ no longer need credentials")
+		slog.Warn("config reload turned auth off; requests no longer need credentials")
 	}
 	r.authWasOn = authNow
 	if newCfg.Listen != r.initialListen {

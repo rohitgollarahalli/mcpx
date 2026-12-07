@@ -16,8 +16,9 @@ const defaultWatchInterval = 2 * time.Second
 // Watch polls the config file for modifications and calls onReload
 // with a freshly validated Config each time the file changes on disk.
 // A changed file is loaded only after its size and modification time
-// have stayed the same for one more poll, so a reload follows a save by
-// one to two intervals.
+// have stayed the same for about one interval, so a reload follows a
+// save by one to two intervals. A file that keeps changing more often
+// than that is not loaded until it stops (SIGHUP still reloads it).
 //
 // Polling is used (instead of fsnotify) to preserve mcpx's zero-dependency
 // promise. The default interval is 2 seconds when interval <= 0.
@@ -25,7 +26,7 @@ const defaultWatchInterval = 2 * time.Second
 // Watch blocks until ctx is cancelled. Load errors are reported via
 // onError but do not stop the watcher — a broken config should not
 // take down a running gateway.
-// Retries back off up to 5 minutes; file edits retry on the next poll.
+// Retries back off up to 5 minutes; a new edit is tried once it settles.
 func Watch(ctx context.Context, path string, interval time.Duration, onReload ReloadFunc, onError func(error)) {
 	if interval <= 0 {
 		interval = defaultWatchInterval
@@ -51,11 +52,14 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 	}
 	lastMod, lastSize := statSnapshot(path)
 	// pendingMod/pendingSize hold a changed version seen on an earlier
-	// poll. A version is loaded only once it has been seen unchanged on two
-	// polls in a row, so a write that pauses for less than one interval is
-	// not applied half done.
-	var pendingMod time.Time
+	// poll, and pendingSince when it was first seen. A version is loaded
+	// only once it has stayed unchanged for about one interval of wall
+	// time (not just one more poll: after a slow load the ticker can fire
+	// twice in quick succession), so a write that pauses for less than
+	// that is not applied half done.
+	var pendingMod, pendingSince time.Time
 	var pendingSize int64 = -1
+	settle := interval - interval/10 // allow for ticker jitter
 	var failedMod time.Time
 	var failedSize int64 = -1
 	var nextRetry time.Time
@@ -84,7 +88,10 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		// before the auth block), and loading it would briefly apply the
 		// wrong config.
 		if !mod.Equal(pendingMod) || size != pendingSize {
-			pendingMod, pendingSize = mod, size
+			pendingMod, pendingSize, pendingSince = mod, size, now()
+			return
+		}
+		if now().Sub(pendingSince) < settle {
 			return
 		}
 
@@ -95,7 +102,8 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		}
 		cfg, err := load(path)
 		// If the file changed while it was being read, the read may
-		// have seen a partial write. Retry on the next tick.
+		// have seen a partial write. The new version goes through the
+		// settle wait above on a later poll.
 		if mod2, size2 := statSnapshot(path); !mod2.Equal(mod) || size2 != size {
 			return
 		}
