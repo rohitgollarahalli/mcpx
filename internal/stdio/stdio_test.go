@@ -91,7 +91,17 @@ func helperMain() {
 			reply("last words")
 			os.Exit(0)
 		case "test/deaf":
-			time.Sleep(time.Hour) // ignores stdin closing
+			reply("ready")
+			time.Sleep(time.Hour) // then ignores stdin closing
+		case "test/bannerThenReplyThenExit":
+			gc := exec.Command(os.Args[0])
+			gc.Env = append(os.Environ(), "MCPX_STDIO_GRANDCHILD=1")
+			gc.Stdout = os.Stdout
+			_ = gc.Start()
+			os.Stdout.WriteString("not json\n")
+			time.Sleep(50 * time.Millisecond)
+			reply("after banner")
+			os.Exit(0)
 		case "test/hang":
 			// never replies
 		case "test/big":
@@ -531,6 +541,7 @@ func TestCloseWithGrandchildHoldingStdout(t *testing.T) {
 	start := time.Now()
 	closeWithin(t, c, 2*time.Second)
 	t.Logf("Close took %s", time.Since(start))
+	assertGone(t, pid) // killed with the group while the exited server was still unreaped
 }
 
 // Same, for a server that ignores the stdin close and has to be killed.
@@ -539,8 +550,7 @@ func TestCloseKillsDeafServerWithGrandchild(t *testing.T) {
 	initialize(t, c)
 	pid := intResult(t, call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/spawn"}`))
 	t.Cleanup(func() { killPid(pid) })
-	go c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":3,"method":"test/deaf"}`))
-	time.Sleep(200 * time.Millisecond)
+	call(t, c, `{"jsonrpc":"2.0","id":3,"method":"test/deaf"}`) // the reply means it is now deaf
 	start := time.Now()
 	closeWithin(t, c, shutdownGrace+3*time.Second)
 	t.Logf("Close took %s", time.Since(start))
@@ -572,5 +582,20 @@ func TestReplyBeforeExitWithGrandchildIsDelivered(t *testing.T) {
 	out := call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/replyThenExit"}`)
 	if got := string(out["result"]); got != `"last words"` {
 		t.Errorf("result = %s, want the reply written before exit", got)
+	}
+}
+
+// A consumer that is slower than the exit grace must still get a reply that
+// was already in the pipe when the server exited: the read deadline only
+// counts time spent waiting on an idle pipe, not time spent in the callback.
+func TestSlowReaderStillGetsReplyAfterExit(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.OnInvalidJSON = func(string) { time.Sleep(4 * stdoutExitGrace) }
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+	out := call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/bannerThenReplyThenExit"}`)
+	if got := string(out["result"]); got != `"after banner"` {
+		t.Errorf("result = %s, want the reply that followed the banner", got)
 	}
 }

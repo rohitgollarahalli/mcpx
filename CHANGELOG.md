@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- A stdio server that leaves a child process holding its stdout open no longer hangs `mcpx scan` or the gateway's shutdown and config reload. The client now reaps the server as soon as it exits instead of waiting for the pipe to close, gives what it already wrote a short grace to be read, and on Unix starts the server in its own process group and kills the whole group on close. Before, `Close()` could block until the grandchild exited, which `--timeout` did not bound. (#161)
+- A stdio server that leaves a child process holding its stdout open no longer hangs `mcpx scan` or the gateway's shutdown and config reload. The client now reaps the server as soon as it exits instead of waiting for the pipe to close, and reads what the server already wrote until the pipe has been idle for 100ms (at most 5s). Before, `Close()` could block until the grandchild exited, which `--timeout` did not bound. On Linux, stdio servers now also run in their own process group and are killed with their whole group on close, so a terminal Ctrl-C reaches mcpx (which shuts the servers down through `Close`) and not the servers directly; a grandchild that calls `setsid` or `setpgid` escapes the group kill but no longer blocks shutdown. On macOS and Windows only the server itself is killed, and lingering grandchildren are left running. (#161)
 - `tracing.sample_ratio: .nan` (or `.NaN`) is rejected with `tracing.sample_ratio must be a number, not NaN` instead of loading. NaN compares false to both range bounds, so the range check missed it; `math.IsNaN` catches it now. (#167)
 
 ## [0.4.0] - TBD
