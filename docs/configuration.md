@@ -100,7 +100,7 @@ The first word may be a command: `scan`, `version` or `help`. Any other first wo
 | `-watch-interval` | `2s` | How often `-watch` checks the file |
 | `-version`, `-v` | | Print the version and exit |
 
-Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. An invalid config (a file with more than one YAML document included) is rejected, an error is logged, and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
+Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. Stdio servers are the one exception: a server keeps its process, and calls in flight on it complete, unless the reload changes how the process is run (`command`, `args`, `env`, `inherit_env`, `env_allow`, `workdir`, `request_timeout`, or the reply size cap from `limits`). Then that server is restarted, and a call in flight on it can fail with a `502`. A change to its `policy` applies at once without a restart (see [Transports](transports.md#stdio-transport-local-mcp-servers)). An invalid config (a file with more than one YAML document included) is rejected, an error is logged, and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
 
 With `-watch`, a changed file is applied only after its size and modification time have stayed the same for one interval, so a reload lands one to two intervals (2 to 4 seconds by default) after the save. This keeps a file that is written in steps from being applied half done. A writer that pauses for longer than a whole interval can still be caught part way, so scripts and config tools should write a temporary file and rename it over the config (an atomic replace). A file that keeps changing more often than once per interval is not applied until it stops; send `SIGHUP` to reload it anyway. A reload that turns auth from on to off is logged at WARN (`config reload turned auth off`), whether it came from `-watch` or `SIGHUP`. With auth off, `/mcp/` and the ops endpoints take requests without credentials.
 
@@ -264,11 +264,13 @@ rate_limit:
   rps: 100          # global requests per second, all clients together (must be above 0)
   burst: 20         # bucket size (must be above 0)
   per_tool: true    # also limit each tool name separately
-  tool_rps: 10
-  tool_burst: 5
+  tool_rps: 10      # per-tool rate; 0 or unset = use rps (must be finite and not negative)
+  tool_burst: 5     # per-tool bucket size; 0 or unset = use burst (must not be negative)
 ```
 
 A request over a limit gets `429` with a `Retry-After: 1` header. The global limit protects all backends and runs before the request body is read. The per-tool limit has to parse the body to find the tool name, so it runs after the [request size limit](transports.md#size-limits).
+
+`rps` and `tool_rps` must be finite numbers: both fail the load when set to `.nan` or `.inf` (YAML parses both as floats), because NaN compares false against every bound and infinity is no limit at all. A negative `tool_rps` or `tool_burst` also fails the load, with the key named in the error. Setting `tool_rps` or `tool_burst` to `0` (or leaving them unset) means "use the global `rps` and `burst`".
 
 The per-tool limit is keyed by the tool name in the request, across all servers, and the name comes from the client. To keep memory bounded, mcpx keeps at most 1,024 tool names with a bucket of their own. When that table is full, mcpx drops the entries whose bucket has refilled (an idle bucket behaves exactly like a new one, so no decision changes), at most once a second. A name that still finds no room, or a name longer than 128 bytes (the MCP spec says tool names should be 1 to 128 characters from an ASCII set), shares one overflow bucket with the same `tool_rps` and `tool_burst`. So a client that sends many made-up names gets one shared bucket, not a fresh burst per name, and names it sent once and then dropped stop taking up room. A client that keeps 1,024 buckets busy can still push a tool called for the first time into the overflow bucket; the global `rps` limit (required when rate limiting is on) bounds how much it can send. Buckets start full again on every config reload.
 
