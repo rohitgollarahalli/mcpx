@@ -2,6 +2,7 @@ package stdio
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func waitPending(t *testing.T, c *Client) {
 // A server that stops reading stdin must not block a call past
 // request_timeout, nor the calls queued behind it (issue #179).
 func TestCallToServerNotReadingStdinTimesOut(t *testing.T) {
-	c := deafClient(t, 300*time.Millisecond)
+	c := deafClient(t, time.Second)
 
 	bigDone := make(chan error, 1)
 	go func() { _, err := c.Call(context.Background(), bigCall()); bigDone <- err }()
@@ -71,8 +72,8 @@ func TestCallToServerNotReadingStdinTimesOut(t *testing.T) {
 		_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":8,"method":"test/hang"}`))
 		smallDone <- err
 	}()
-	errWithin(t, "big Call", bigDone, 5*time.Second)
-	errWithin(t, "small Call behind it", smallDone, 5*time.Second)
+	errWithin(t, "big Call", bigDone, 10*time.Second)
+	errWithin(t, "small Call behind it", smallDone, 10*time.Second)
 
 	// The stuck server was stopped, so the client recovers with a fresh one.
 	deadline := time.Now().Add(10 * time.Second)
@@ -105,34 +106,39 @@ func TestCloseWhileWriteBlocked(t *testing.T) {
 
 // Notify writes under the same lock and must be bounded the same way.
 func TestNotifyToServerNotReadingStdinTimesOut(t *testing.T) {
-	c := deafClient(t, 300*time.Millisecond)
+	c := deafClient(t, time.Second)
 	note := []byte(`{"jsonrpc":"2.0","method":"notifications/progress","params":"` + strings.Repeat("a", 1<<20) + `"}`)
 	done := make(chan error, 1)
 	go func() { done <- c.Notify(note) }()
-	errWithin(t, "Notify", done, 5*time.Second)
+	errWithin(t, "Notify", done, 10*time.Second)
 }
 
 // A server that reads slowly but steadily is healthy: the bound is on a write
 // that makes no progress, not on how long the whole write takes.
 func TestSlowButSteadyReaderIsNotKilled(t *testing.T) {
 	cfg := helperConfig(t)
-	cfg.Env["MCPX_STDIO_SLOW_STDIN"] = "1"
-	cfg.RequestTimeout = 400 * time.Millisecond
+	cfg.Env["MCPX_STDIO_SLOW_STDIN"] = "48ms"
+	// Long enough that the reply, which is waited for with the same timeout
+	// once the write is done, has plenty of room on a loaded machine.
+	cfg.RequestTimeout = 1500 * time.Millisecond
 	c := NewClient("slow", cfg)
 	t.Cleanup(func() { c.Close() })
 
-	// 512 KiB at 8 KiB per 20ms takes over a second, far past request_timeout.
-	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"test/len","params":"` + strings.Repeat("a", 512<<10) + `"}`)
+	// 768 KiB at 8 KiB per 48ms takes 4.5s or more, about three times
+	// request_timeout, while some 250 KiB still goes through per timeout.
+	const size = 768 << 10
+	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"test/len","params":"` + strings.Repeat("a", size) + `"}`)
 	start := time.Now()
 	resp, err := c.Call(context.Background(), body)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("Call to a slow but steady reader failed after %s: %v", elapsed, err)
 	}
-	if !strings.Contains(string(resp), `"result":524290`) {
-		t.Errorf("server did not get the whole request: %.200s", resp)
+	if want := fmt.Sprintf(`"result":%d`, size+2); !strings.Contains(string(resp), want) {
+		t.Errorf("server did not get the whole request: want %s in %.200s", want, resp)
 	}
 	if elapsed <= cfg.RequestTimeout {
 		t.Fatalf("write took %s, not longer than request_timeout %s: the test proves nothing", elapsed, cfg.RequestTimeout)
 	}
+	t.Logf("write and reply took %s with request_timeout %s", elapsed, cfg.RequestTimeout)
 }

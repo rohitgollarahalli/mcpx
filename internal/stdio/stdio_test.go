@@ -38,8 +38,8 @@ func helperMain() {
 		return
 	}
 	var in io.Reader = os.Stdin
-	if os.Getenv("MCPX_STDIO_SLOW_STDIN") == "1" {
-		in = slowReader{os.Stdin}
+	if every, err := time.ParseDuration(os.Getenv("MCPX_STDIO_SLOW_STDIN")); err == nil {
+		in = slowReader{os.Stdin, every}
 	}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
@@ -125,11 +125,14 @@ func helperMain() {
 	}
 }
 
-// slowReader takes at most 8 KiB every 20ms: slow, but never stalled.
-type slowReader struct{ r io.Reader }
+// slowReader takes at most 8 KiB per interval: slow, but never stalled.
+type slowReader struct {
+	r     io.Reader
+	every time.Duration
+}
 
 func (s slowReader) Read(p []byte) (int, error) {
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(s.every)
 	return s.r.Read(p[:min(len(p), 8<<10)])
 }
 
