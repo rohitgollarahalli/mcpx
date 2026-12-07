@@ -326,30 +326,36 @@ func (c *Client) ensureStartedLocked() error {
 		c.lastErr = err
 		return err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// The stdout and stderr pipes are owned here, not by exec: Wait does not
+	// touch them, so the readers can take what the child wrote before exiting
+	// even after the process is reaped, and a grandchild holding a write end
+	// open cannot stall the exit path.
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		c.lastErr = err
 		return err
 	}
-	// The stderr pipe is owned here, not by exec: Wait does not touch it, so
-	// the reader can take what the child wrote before exiting even after the
-	// process is reaped, and a grandchild holding the write end open cannot
-	// stall the exit path.
 	stderr, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stdoutW.Close()
 		c.lastErr = err
 		return err
 	}
+	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
-	if err := cmd.Start(); err != nil {
+	setProcessGroup(cmd)
+	err = cmd.Start()
+	_ = stdoutW.Close() // the child has its own copy
+	_ = stderrW.Close()
+	if err != nil {
+		_ = stdout.Close()
 		_ = stderr.Close()
-		_ = stderrW.Close()
 		c.lastErr = err
 		return fmt.Errorf("starting %q: %w", c.cfg.Command, err)
 	}
-	_ = stderrW.Close() // the child has its own copy
 
 	c.cmd = cmd
 	c.stdin = stdin
@@ -420,8 +426,20 @@ func (c *Client) replayInitLocked() error {
 }
 
 // readLoop delivers child responses to their waiting callers until the
-// child's stdout closes, then reaps the process and fails its stragglers.
-func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}, stderr *os.File, drained <-chan struct{}) {
+// child's stdout closes or, if a grandchild keeps it open, until shortly after
+// the child exits. It then reaps the process and fails its stragglers.
+func (c *Client) readLoop(cmd *exec.Cmd, stdout *os.File, gen uint64, exited chan struct{}, stderr *os.File, drained <-chan struct{}) {
+	// Reap the process as soon as it exits, independently of stdout: a
+	// grandchild that inherited the pipe would otherwise hold EOF back for as
+	// long as it lives. What the child wrote before exiting is already in the
+	// pipe, so the reader gets a short grace to take it and is then cut off.
+	waited := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		close(waited)
+		_ = stdout.SetReadDeadline(time.Now().Add(stdoutExitGrace))
+	}()
 	sc := bufio.NewScanner(stdout)
 	maxLine := c.cfg.MaxLineBytes
 	if maxLine <= 0 {
@@ -470,9 +488,14 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		// Kill it, otherwise Wait would block until it exits by itself.
 		tooLong = true
 		c.log().Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
-		_ = cmd.Process.Kill()
+		killGroup(cmd)
 	}
-	err := cmd.Wait()
+	<-waited
+	err := waitErr
+	// Closing releases the read end; where a read deadline is unsupported
+	// (Windows pipes) a blocked read may stay stuck until the last holder of
+	// the pipe exits, but that no longer holds up the exit path.
+	_ = stdout.Close()
 	finishStderr(stderr, drained)
 
 	c.mu.Lock()
@@ -520,6 +543,10 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 	}
 	c.pmu.Unlock()
 }
+
+// stdoutExitGrace bounds how long the stdout reader may keep reading after the
+// child has exited, for the same reason as stderrExitGrace.
+const stdoutExitGrace = 100 * time.Millisecond
 
 // stderrExitGrace bounds how long the stderr reader may keep reading after
 // the child has exited. What the child wrote is already buffered in the pipe
@@ -633,7 +660,9 @@ func (c *Client) Probe(context.Context) error {
 }
 
 // Close shuts the child down: closing stdin asks a well-behaved MCP server
-// to exit; one that lingers past the grace period is killed.
+// to exit; one that lingers past the grace period is killed. Where supported
+// (Unix) the child runs in its own process group and the whole group is
+// killed, so grandchildren do not outlive the gateway or hold its pipes.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.closed = true
@@ -649,11 +678,14 @@ func (c *Client) Close() error {
 	case <-exited:
 	case <-time.After(shutdownGrace):
 		c.log().Warn("stdio backend ignored stdin close, killing", "server", c.name, "pid", cmd.Process.Pid)
-		if err := cmd.Process.Kill(); err != nil {
+		killGroup(cmd)
+		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}
 		<-exited
 	}
+	// The server may have exited by itself and left helpers behind.
+	killGroup(cmd)
 	return nil
 }
 
