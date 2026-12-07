@@ -4,7 +4,9 @@ package stdio
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -12,13 +14,29 @@ import (
 
 func killPid(pid int) { _ = syscall.Kill(pid, syscall.SIGKILL) }
 
+// isZombie reports whether the process is a zombie, which happens in
+// containers whose init does not reap orphans.
+func isZombie(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	// Format: pid (comm) S ...; comm may contain spaces or parens.
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 || i+2 >= len(s) {
+		return false
+	}
+	return s[i+2] == 'Z'
+}
+
 // assertGone fails unless the process is gone (or only a zombie awaiting
 // its reaper) shortly after Close returned.
 func assertGone(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+		if err := syscall.Kill(pid, 0); err == syscall.ESRCH || isZombie(pid) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -62,4 +80,21 @@ func TestWaitKillsGroupMembersWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertGone(t, pid)
+}
+
+// A killed child that nobody has reaped is a zombie and counts as gone.
+func TestIsZombie(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("no sleep binary: %v", err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	if isZombie(cmd.Process.Pid) {
+		t.Fatal("running process reported as zombie")
+	}
+	killPid(cmd.Process.Pid)
+	assertGone(t, cmd.Process.Pid)
+	if !isZombie(cmd.Process.Pid) {
+		t.Error("killed, unreaped child not reported as zombie")
+	}
 }

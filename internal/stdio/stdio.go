@@ -502,9 +502,9 @@ func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited 
 	<-waited
 	err := waitErr
 	// Closing releases the read end. Where a read deadline is unsupported
-	// (pipes on Windows, not run here, only cross-compiled) a blocked read may
-	// stay stuck until the last holder of the pipe exits; that no longer holds
-	// up the exit path, and grandchildren are not killed there.
+	// (os.Pipe on Windows returns ErrNoDeadline, which arm ignores) a blocked
+	// read stays stuck until the last holder of the pipe exits, so the #161
+	// hang is NOT fixed there, and grandchildren are not killed there.
 	_ = stdoutFile.Close()
 	finishStderr(stderr, drained)
 
