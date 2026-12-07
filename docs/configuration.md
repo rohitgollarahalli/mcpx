@@ -1,6 +1,10 @@
 # Configuration
 
-mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Keys are checked: an unknown or misspelled key (for example `deny_toolz`) stops the load with an error that names the key and its line, so a typo cannot silently switch off a setting. This includes a top-level key used only to hold a YAML anchor (`x-defaults: &d`): define the anchor on a real key instead, for example on the first server (`- &base`), and reuse it with `<<: *base`. `mcpx scan` reads an `mcpx.yaml` the same way. Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
+mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Keys are checked: an unknown or misspelled key (for example `deny_toolz`) stops the load with an error that names the key and its line, so a typo cannot silently switch off a setting. This includes a top-level key used only to hold a YAML anchor (`x-defaults: &d`): define the anchor on a real key instead, for example on the first server (`- &base`), and reuse it with `<<: *base`. `mcpx scan` reads an `mcpx.yaml` the same way.
+
+The file must be a single YAML document. mcpx reads one document, so settings placed after a `---` separator (an `auth` block, for example) would be dropped. Such a file is rejected at startup, on reload and by `mcpx scan`. When the later document parses, the error is `parsing config file: more than one YAML document: mcpx reads a single document, so remove the document separator (--- or ...) and keep every setting in one document (a later document with content starts at line N)`. A later document that does not parse is rejected too, either with the same message without the line part or with a plain yaml syntax error (`parsing config file: yaml: ...`). None of these errors repeats the content of the later document. On reload the previous config keeps running. These forms are still one document and load as before: a `---` on the first line (also after leading comments), a closing `...`, and a `---` at the end of the file that is followed by nothing, by blank lines and comments only, or by a YAML null (`~` or `null`). Anything else after a `---` or `...` is rejected, including `{}`, a tagged null (`!!null`) and a document that repeats the first one. A file whose first document is empty and whose settings come after a second `---` is rejected too.
+
+Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
 
 ## Full example
 
@@ -96,11 +100,17 @@ The first word may be a command: `scan`, `version` or `help`. Any other first wo
 | `-watch-interval` | `2s` | How often `-watch` checks the file |
 | `-version`, `-v` | | Print the version and exit |
 
-Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. An invalid config is rejected and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
+Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. An invalid config (a file with more than one YAML document included) is rejected, an error is logged, and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
+
+With `-watch`, a changed file is applied only after its size and modification time have stayed the same for one interval, so a reload lands one to two intervals (2 to 4 seconds by default) after the save. This keeps a file that is written in steps from being applied half done. A writer that pauses for longer than a whole interval can still be caught part way, so scripts and config tools should write a temporary file and rename it over the config (an atomic replace). A file that keeps changing more often than once per interval is not applied until it stops; send `SIGHUP` to reload it anyway. A reload that turns auth from on to off is logged at WARN (`config reload turned auth off`), whether it came from `-watch` or `SIGHUP`. With auth off, `/mcp/` and the ops endpoints take requests without credentials.
 
 ## Authentication
 
 `auth.type` is `bearer`, `api_key`, `oauth` or `none`. Requests without valid credentials are rejected before they reach any backend.
+
+`auth.type` is required whenever `auth.enabled` is `true`. A config with `enabled: true` and a missing or empty `type` is rejected at startup and on reload with `auth.type is required when auth.enabled is true ("bearer", "api_key", "oauth" or "none")`. To run without authentication on purpose, leave the `auth` block out (the local-development default) or set `type: none`. mcpx treats `type: none` as auth off: the startup log shows `auth=false` and the [DNS-rebinding warning](#host-check-dns-rebinding) still applies.
+
+mcpx logs a warning at startup and on every reload when the `auth` block has settings that are not used because auth is off. Auth is off when `enabled` is not `true`, or when `type` is `none`. The warning appears if, in that state, the block sets `token`, `clients`, `header` or an `oauth` section, or (on a block that is not enabled) a `type` other than `none`. It names the keys that are set and never their values, and the config still loads, so a block that is parked on purpose keeps working. A block with only `type: none` and nothing else gets no warning.
 
 - `bearer`: the client sends `Authorization: Bearer <token>`.
 - `api_key`: the client sends the key in a header, `X-API-Key` unless `auth.header` names another.
@@ -311,7 +321,7 @@ allowed_hosts:                 # optional
 - Only the request's own `Host` is used. For an absolute-form request line (`GET http://x/ HTTP/1.1`) that is the host in the request line, as RFC 9112 requires. `X-Forwarded-Host`, `Forwarded` and similar headers are client-controlled and are ignored.
 - Behind a reverse proxy, list the name the proxy forwards: nginx with `proxy_set_header Host $host` sends the public name, so add it; with the nginx default the proxy sends `127.0.0.1:8080` (the upstream), which the loopback default already allows. If you cannot list the names, set `allowed_hosts: ["*"]` and rely on auth.
 - Reloading (`SIGHUP`, `-watch`) applies a changed list. The listen address does not change on reload, so the loopback default follows the address the process started with.
-- mcpx logs a warning at startup and on every reload when auth is off and no Host check is active (loopback with `allowed_hosts: ["*"]`, or a gateway on all interfaces with no list).
+- mcpx logs a warning at startup and on every reload when auth is off (no `auth` block, `enabled: false` or `type: none`) and no Host check is active (loopback with `allowed_hosts: ["*"]`, or a gateway on all interfaces with no list).
 
 Limits: this stops a browser that was rebound to your gateway. It does not replace auth: any local process, or anyone who can reach the port and set a `Host` header, still passes. Keep auth on for anything beyond a single-user local setup.
 

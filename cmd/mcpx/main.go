@@ -145,90 +145,33 @@ func main() {
 	initialHandler, initialAudit := buildHandler(cfg, mc, ts, bm, sm, cs)
 	reloadable := newReloadableHandler(initialHandler)
 
-	// currentAudit tracks the live audit logger so its file handle can be
-	// closed when retired. Guarded by auditMu: reload runs on the SIGHUP
-	// and watch goroutines, the final Close on the main goroutine.
-	var auditMu sync.Mutex
-	currentAudit := initialAudit
+	// rl owns the reload state: the swappable handler, the live audit logger
+	// (closed when retired, guarded by its own mutex because reload runs on
+	// the SIGHUP and watch goroutines while the final Close runs on main) and
+	// the guards for stale loads. The listen address is captured from the
+	// initial config; changing it requires a restart.
+	rl := &reloader{
+		handler:        reloadable,
+		mc:             mc,
+		ts:             ts,
+		bm:             bm,
+		sm:             sm,
+		cs:             cs,
+		currentAudit:   initialAudit,
+		initialListen:  cfg.Listen,
+		initialTracing: initialTracing,
+		lastApplied:    cfg.LoadStarted(),
+		authWasOn:      authOn(cfg),
+	}
+	reload := rl.apply
 
-	// Build HTTP server against the reloadable wrapper. The listen address
-	// is captured from the initial config; changing it requires a restart.
+	// Build HTTP server against the reloadable wrapper.
 	srv := &http.Server{
 		Addr:         cfg.Listen,
 		Handler:      reloadable,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  120 * time.Second,
-	}
-
-	initialListen := cfg.Listen
-
-	// reload applies a freshly loaded config by rebuilding the handler
-	// chain and atomically swapping it. It never mutates srv.Addr.
-	//
-	// SIGHUP and -watch reloads can overlap, and a load may be slow (spec
-	// URLs are fetched), so reloads are serialized and a config whose load
-	// started before the last applied one is dropped as stale.
-	var reloadMu sync.Mutex
-	lastApplied := cfg.LoadStarted()
-	reload := func(newCfg *config.Config) {
-		reloadMu.Lock()
-		defer reloadMu.Unlock()
-		if newCfg.LoadStarted().Before(lastApplied) {
-			slog.Warn("dropping stale config reload; a newer load was already applied")
-			return
-		}
-		lastApplied = newCfg.LoadStarted()
-		if newCfg.Listen != initialListen {
-			slog.Warn("listen address change requires restart; ignoring",
-				"current", initialListen, "new", newCfg.Listen)
-		}
-		if newTracing := newCfg.Tracing != nil && newCfg.Tracing.Enabled; newTracing != initialTracing {
-			slog.Warn("tracing enable/disable requires restart; ignoring",
-				"current", initialTracing, "new", newTracing)
-		}
-		if newCache := newCfg.Cache != nil && newCfg.Cache.Enabled; newCache != cs.Enabled() {
-			slog.Warn("cache enable/disable requires restart; ignoring",
-				"current", cs.Enabled(), "new", newCache)
-		}
-		if newCfg.Cache != nil && newCfg.Cache.PurgeOnReload {
-			cs.Purge()
-		}
-		if newCfg.Listen != initialListen {
-			// The listen address is not applied, so the loopback defaults
-			// of the Host check must follow the address in use.
-			newCfg.Listen = initialListen
-		}
-		if w := rebindingWarning(newCfg); w != "" {
-			slog.Warn(w, "listen", newCfg.Listen)
-		}
-		h, newAudit := buildHandler(newCfg, mc, ts, bm, sm, cs)
-		reloadable.swap(h)
-		// Stop child processes for stdio servers dropped from the config.
-		active := make(map[string]bool)
-		for _, s := range newCfg.Servers {
-			if s.Transport == "stdio" {
-				active[s.Name] = true
-			}
-		}
-		sm.Prune(active)
-		// Close the retired audit logger's file handle. In-flight requests
-		// on the old handler may lose their audit lines — acceptable, and
-		// strictly better than leaking a handle on every reload.
-		auditMu.Lock()
-		if currentAudit != nil {
-			if err := currentAudit.Close(); err != nil {
-				slog.Warn("failed to close retired audit logger", "error", err)
-			}
-		}
-		currentAudit = newAudit
-		auditMu.Unlock()
-		slog.Info("config reloaded",
-			"servers", len(newCfg.Servers),
-			"auth", newCfg.Auth != nil && newCfg.Auth.Enabled,
-			"rate_limit", newCfg.RateLimit != nil && newCfg.RateLimit.Enabled,
-			"audit", newCfg.Audit != nil && newCfg.Audit.Enabled,
-		)
 	}
 
 	// Signals: SIGINT/SIGTERM = shutdown, SIGHUP = reload.
@@ -245,12 +188,9 @@ func main() {
 	go func() {
 		for range hupCh {
 			slog.Info("SIGHUP received, reloading config", "path", *configPath)
-			newCfg, err := config.Load(*configPath)
-			if err != nil {
+			if err := rl.loadAndApply(*configPath); err != nil {
 				slog.Error("reload failed, keeping previous config", "error", err)
-				continue
 			}
-			reload(newCfg)
 		}
 	}()
 
@@ -270,13 +210,16 @@ func main() {
 	if w := rebindingWarning(cfg); w != "" {
 		slog.Warn(w, "listen", cfg.Listen)
 	}
+	if w := authIgnoredWarning(cfg); w != "" {
+		slog.Warn(w)
+	}
 
 	go func() {
 		slog.Info("mcpx gateway starting",
 			"version", version,
 			"listen", cfg.Listen,
 			"servers", len(cfg.Servers),
-			"auth", cfg.Auth != nil && cfg.Auth.Enabled,
+			"auth", authOn(cfg),
 			"rate_limit", cfg.RateLimit != nil && cfg.RateLimit.Enabled,
 			"audit", cfg.Audit != nil && cfg.Audit.Enabled,
 			"watch", *watchFlag,
@@ -306,13 +249,7 @@ func main() {
 		slog.Warn("failed to flush traces", "error", err)
 	}
 
-	auditMu.Lock()
-	if currentAudit != nil {
-		if err := currentAudit.Close(); err != nil {
-			slog.Warn("failed to close audit logger", "error", err)
-		}
-	}
-	auditMu.Unlock()
+	rl.closeAudit()
 
 	slog.Info("mcpx stopped")
 }
@@ -562,12 +499,71 @@ func hostRejectReason(host string) string {
 	return fmt.Sprintf("%s: Host %q is not in allowed_hosts", httperr.CodeHostNotAllowed, host)
 }
 
+// authOn reports whether requests to /mcp/ must carry a credential: auth is
+// enabled with a type other than "none". An enabled block with type "none"
+// checks nothing, so it counts as off in the startup log and in
+// rebindingWarning.
+func authOn(cfg *config.Config) bool {
+	return cfg.Auth != nil && cfg.Auth.Enabled && cfg.Auth.Type != "none"
+}
+
+// authIgnoredWarning returns a warning when the auth block carries settings
+// that are not used because auth is off: enabled is not true, or type is
+// "none". The settings are token, clients, header, an oauth section, and a
+// type other than "none" on a disabled block. The gateway then takes
+// requests without credentials, which may not be what the operator meant.
+// It is a warning and not an error so that a config which parks a disabled
+// block keeps loading. A block with only type "none" asks for no auth and
+// sets nothing else, so it gets no warning. The warning names the keys that
+// are set, never their values.
+func authIgnoredWarning(cfg *config.Config) string {
+	a := cfg.Auth
+	if a == nil || authOn(cfg) {
+		return ""
+	}
+	none := a.Type == "none"
+	var set []string
+	if a.Type != "" && !none {
+		set = append(set, "type")
+	}
+	if a.Token != "" {
+		set = append(set, "token")
+	}
+	if len(a.Clients) > 0 {
+		set = append(set, "clients")
+	}
+	if a.Header != "" {
+		set = append(set, "header")
+	}
+	if a.OAuth != nil {
+		set = append(set, "oauth")
+	}
+	if len(set) == 0 {
+		return ""
+	}
+	var why, fix string
+	switch {
+	case !a.Enabled && none:
+		why = `auth.enabled is not true and auth.type is "none"`
+		fix = "set auth.enabled: true and auth.type to bearer, api_key or oauth"
+	case none:
+		why = `auth.type is "none"`
+		fix = "set auth.type to bearer, api_key or oauth"
+	default:
+		why = "auth.enabled is not true"
+		fix = "set auth.enabled: true"
+	}
+	return "auth block sets " + strings.Join(set, ", ") + " but " + why +
+		", so it is ignored and requests need no credentials. To turn auth on, " + fix +
+		"; otherwise remove the unused keys"
+}
+
 // rebindingWarning returns a warning when a web page can reach an
 // unauthenticated gateway through DNS rebinding: auth is off, the Host check
 // is not active, and the gateway listens on loopback (allowed_hosts has "*")
 // or on all interfaces. It returns "" when there is nothing to warn about.
 func rebindingWarning(cfg *config.Config) string {
-	if cfg.Auth != nil && cfg.Auth.Enabled {
+	if authOn(cfg) {
 		return ""
 	}
 	if hostMatcher(cfg).Active() {
@@ -723,4 +719,129 @@ func versionString() string {
 		return "mcpx dev"
 	}
 	return fmt.Sprintf("mcpx v%s (commit %s, built %s)", version, commit, date)
+}
+
+// reloader applies freshly loaded configs to the running gateway: it
+// rebuilds the handler chain, atomically swaps it into handler and retires
+// what the old config owned. The persistent pieces (metrics, integrity
+// store, breakers, stdio children, cache) are shared across reloads.
+type reloader struct {
+	handler *reloadableHandler
+	mc      *metrics.Collector
+	ts      *integrity.Store
+	bm      *breaker.Manager
+	sm      *stdio.Manager
+	cs      *cache.Store
+
+	initialListen  string
+	initialTracing bool
+
+	// authWasOn is whether the config applied last required credentials
+	// (authOn). Guarded by mu. A reload that turns it off is logged at
+	// WARN so the change is visible.
+	authWasOn bool
+
+	// mu serializes reloads. SIGHUP and -watch reloads can overlap, and a
+	// load may be slow (spec URLs are fetched), so a config whose load
+	// started before the last applied one is dropped as stale.
+	mu          sync.Mutex
+	lastApplied time.Time
+
+	// currentAudit is the live audit logger, closed when retired. Guarded
+	// by auditMu: reload runs on the SIGHUP and watch goroutines, the final
+	// Close on the main goroutine.
+	auditMu      sync.Mutex
+	currentAudit *audit.Logger
+}
+
+// loadAndApply loads the config at path and applies it. A config that fails
+// to load is not applied: the previous handler keeps serving.
+func (r *reloader) loadAndApply(path string) error {
+	newCfg, err := config.Load(path)
+	if err != nil {
+		return err
+	}
+	r.apply(newCfg)
+	return nil
+}
+
+// apply applies a freshly loaded config by rebuilding the handler chain and
+// atomically swapping it.
+func (r *reloader) apply(newCfg *config.Config) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if newCfg.LoadStarted().Before(r.lastApplied) {
+		slog.Warn("dropping stale config reload; a newer load was already applied")
+		return
+	}
+	r.lastApplied = newCfg.LoadStarted()
+	authNow := authOn(newCfg)
+	if r.authWasOn && !authNow {
+		slog.Warn("config reload turned auth off; requests no longer need credentials")
+	}
+	r.authWasOn = authNow
+	if newCfg.Listen != r.initialListen {
+		slog.Warn("listen address change requires restart; ignoring",
+			"current", r.initialListen, "new", newCfg.Listen)
+	}
+	if newTracing := newCfg.Tracing != nil && newCfg.Tracing.Enabled; newTracing != r.initialTracing {
+		slog.Warn("tracing enable/disable requires restart; ignoring",
+			"current", r.initialTracing, "new", newTracing)
+	}
+	if newCache := newCfg.Cache != nil && newCfg.Cache.Enabled; newCache != r.cs.Enabled() {
+		slog.Warn("cache enable/disable requires restart; ignoring",
+			"current", r.cs.Enabled(), "new", newCache)
+	}
+	if newCfg.Cache != nil && newCfg.Cache.PurgeOnReload {
+		r.cs.Purge()
+	}
+	if newCfg.Listen != r.initialListen {
+		// The listen address is not applied, so the loopback defaults
+		// of the Host check must follow the address in use.
+		newCfg.Listen = r.initialListen
+	}
+	if w := rebindingWarning(newCfg); w != "" {
+		slog.Warn(w, "listen", newCfg.Listen)
+	}
+	if w := authIgnoredWarning(newCfg); w != "" {
+		slog.Warn(w)
+	}
+	h, newAudit := buildHandler(newCfg, r.mc, r.ts, r.bm, r.sm, r.cs)
+	r.handler.swap(h)
+	// Stop child processes for stdio servers dropped from the config.
+	active := make(map[string]bool)
+	for _, s := range newCfg.Servers {
+		if s.Transport == "stdio" {
+			active[s.Name] = true
+		}
+	}
+	r.sm.Prune(active)
+	// Close the retired audit logger's file handle. In-flight requests
+	// on the old handler may lose their audit lines — acceptable, and
+	// strictly better than leaking a handle on every reload.
+	r.auditMu.Lock()
+	if r.currentAudit != nil {
+		if err := r.currentAudit.Close(); err != nil {
+			slog.Warn("failed to close retired audit logger", "error", err)
+		}
+	}
+	r.currentAudit = newAudit
+	r.auditMu.Unlock()
+	slog.Info("config reloaded",
+		"servers", len(newCfg.Servers),
+		"auth", authOn(newCfg),
+		"rate_limit", newCfg.RateLimit != nil && newCfg.RateLimit.Enabled,
+		"audit", newCfg.Audit != nil && newCfg.Audit.Enabled,
+	)
+}
+
+// closeAudit closes the live audit logger at shutdown.
+func (r *reloader) closeAudit() {
+	r.auditMu.Lock()
+	defer r.auditMu.Unlock()
+	if r.currentAudit != nil {
+		if err := r.currentAudit.Close(); err != nil {
+			slog.Warn("failed to close audit logger", "error", err)
+		}
+	}
 }
