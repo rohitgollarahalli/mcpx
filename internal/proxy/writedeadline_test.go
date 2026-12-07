@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/audit"
+	"github.com/rohitgollarahalli/mcpx/internal/breaker"
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
@@ -333,40 +334,159 @@ func TestWriteDeadlineCountsInspectionRead(t *testing.T) {
 	}
 }
 
-// A request for a cacheable tool can wait for another request's reply to the
-// same call. When that one brings nothing to share, the waiter calls the
-// backend itself, and its time budget must start again from there.
-func TestWriteDeadlineRestartsAfterCacheWait(t *testing.T) {
+const searchCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"q":"go"}}}`
+
+// cacheDeadlineGateway builds a gateway over one http server "up" whose
+// "search" tool is cached, with the given request_timeout (0 is the default).
+func cacheDeadlineGateway(t *testing.T, url string, requestTimeout time.Duration) (*proxy.Gateway, *cache.Store) {
+	t.Helper()
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Name: "up", URL: url, Transport: "http", RequestTimeout: config.Duration(requestTimeout),
+		Cache: &config.ServerCacheConfig{Tools: map[string]config.CacheRule{"search": {}}},
+	}}}
+	cs := cache.New(cache.Config{}, true)
+	al, err := audit.New(config.AuditConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), metrics.New(), cs)
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
+	return gw, cs
+}
+
+// followerAfterWait runs a request for a cached tool as a follower: it waits
+// for a leader (held by the test), which then releases with nothing
+// cacheable, so the follower calls the backend itself. It returns the
+// deadlines the gateway set and the time just before the release.
+func followerAfterWait(t *testing.T, requestTimeout, serverWriteTimeout time.Duration) (calls []time.Time, released time.Time) {
+	t.Helper()
 	up := newCountingUpstream(t, okResult("hello"))
-	gw, cs := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
+	gw, cs := cacheDeadlineGateway(t, up.URL, requestTimeout)
 	key := cache.Key("up", "search", "", map[string]any{"q": "go"})
 	if lead, _ := cs.Lead(context.Background(), key); !lead {
 		t.Fatal("test should own the in-flight fetch")
 	}
-
-	const waited = 200 * time.Millisecond
 	type result struct {
 		calls []time.Time
 		code  int
 	}
 	done := make(chan result, 1)
 	go func() {
-		// Default request_timeout: 30s + 30s to write, against a 20s server.
-		calls, rec := serveRecorded(t, gw, 20*time.Second, true, "/mcp/up/", "application/json",
-			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{"q":"go"}}}`)
-		done <- result{calls, rec.Code}
+		c, rec := serveRecorded(t, gw, serverWriteTimeout, true, "/mcp/up/", "application/json", searchCall)
+		done <- result{c, rec.Code}
 	}()
-	time.Sleep(waited)
+	// Wait until the follower is blocked on the leader, without sleeping for
+	// a fixed time.
+	for end := time.Now().Add(10 * time.Second); cs.Waiters(key) < 1; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			cs.Release(key, nil)
+			t.Fatal("follower never started waiting")
+		}
+	}
+	released = time.Now()
 	cs.Release(key, nil) // nothing cacheable came back
 	res := <-done
-
 	if res.code != http.StatusOK || up.calls.Load() != 1 {
 		t.Fatalf("status %d, upstream calls %d", res.code, up.calls.Load())
 	}
-	if len(res.calls) != 2 {
-		t.Fatalf("deadline set %d times, want 2 (before the wait and before the backend call)", len(res.calls))
+	return res.calls, released
+}
+
+// A request for a cached tool can wait for another request's reply to the
+// same call. When that one brings nothing to share, the waiter calls the
+// backend itself, and its time budget must start again from there, whether or
+// not that budget is longer than the server's write timeout.
+func TestWriteDeadlineRestartsAfterCacheWait(t *testing.T) {
+	const budget = 60 * time.Second // default request_timeout 30s + 30s to write
+	for _, tc := range []struct {
+		name         string
+		writeTimeout time.Duration
+		wantCalls    int
+	}{
+		// The default config: the budget fits in the server's write timeout,
+		// so nothing is set before the wait. The wait used part of the
+		// server's deadline, so the restart sets one.
+		{"budget equals the server's write timeout", 60 * time.Second, 1},
+		// The budget is longer: set before the wait and again at the restart.
+		{"budget longer than the server's write timeout", 20 * time.Second, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, released := followerAfterWait(t, 0, tc.writeTimeout)
+			if len(calls) != tc.wantCalls {
+				t.Fatalf("deadline set %d times, want %d", len(calls), tc.wantCalls)
+			}
+			if last := calls[len(calls)-1]; last.Before(released.Add(budget)) {
+				t.Fatalf("last deadline is %v before release+budget; the follower's budget did not restart", released.Add(budget).Sub(last))
+			}
+		})
 	}
-	if gain := res.calls[1].Sub(res.calls[0]); gain < waited/2 {
-		t.Fatalf("second deadline is only %v after the first, want about %v", gain, waited)
+}
+
+// The restart never shortens a deadline. With request_timeout 2s the budget
+// is 32s; after a short wait, now+32s is earlier than the server's own 60s,
+// which stays.
+func TestWriteDeadlineRestartNeverShortens(t *testing.T) {
+	calls, _ := followerAfterWait(t, 2*time.Second, 60*time.Second)
+	if len(calls) != 0 {
+		t.Fatalf("deadline set %d times (%v); a 32s budget must not replace the server's 60s", len(calls), calls)
+	}
+}
+
+// A reply served from the cache belongs to a request that was let through,
+// and the deadline moves before the cache is consulted (a follower may have
+// to wait there). So a hit has the long deadline too. The docs say so.
+func TestWriteDeadlineCacheHitIsExtended(t *testing.T) {
+	up := newCountingUpstream(t, okResult("hello"))
+	gw, _ := cacheDeadlineGateway(t, up.URL, 90*time.Second)
+	serveRecorded(t, gw, 60*time.Second, true, "/mcp/up/", "application/json", searchCall)
+	before := time.Now()
+	calls, rec := serveRecorded(t, gw, 60*time.Second, true, "/mcp/up/", "application/json", searchCall)
+	if rec.Code != http.StatusOK || rec.Header().Get(proxy.CacheHeader) != "hit" || up.calls.Load() != 1 {
+		t.Fatalf("status %d, cache %q, upstream calls %d; want a 200 hit", rec.Code, rec.Header().Get(proxy.CacheHeader), up.calls.Load())
+	}
+	if len(calls) != 1 || calls[0].Before(before.Add(120*time.Second)) {
+		t.Fatalf("deadlines %v, want one at now+120s", calls)
+	}
+}
+
+// A request refused by an open circuit breaker has already passed
+// authentication, rate limiting and policy, so it has the same deadline as
+// one that reaches the backend. The docs say so.
+func TestWriteDeadlineCircuitOpenRefusalIsExtended(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(backend.Close)
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Name: "up", URL: backend.URL, Transport: "http", RequestTimeout: config.Duration(90 * time.Second),
+	}}}
+	al, err := audit.New(config.AuditConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff),
+		breaker.NewManager(breaker.Config{}, true), nil, metrics.New(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`
+	var rec *httptest.ResponseRecorder
+	var calls []time.Time
+	var before time.Time
+	// Fail until the circuit opens (5 failures by default).
+	for i := 0; i < 20; i++ {
+		before = time.Now()
+		calls, rec = serveRecorded(t, gw, 60*time.Second, true, "/mcp/up/", "application/json", body)
+		if rec.Code == http.StatusServiceUnavailable {
+			break
+		}
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503 from the open circuit", rec.Code)
+	}
+	if len(calls) != 1 || calls[0].Before(before.Add(120*time.Second)) {
+		t.Fatalf("deadlines %v, want one at now+120s", calls)
 	}
 }

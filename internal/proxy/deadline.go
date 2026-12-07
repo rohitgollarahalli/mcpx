@@ -64,8 +64,14 @@ func (g *Gateway) replyBudget(b *Backend, mreq *mcp.Request) time.Duration {
 // has no deadline to extend and gets none.
 //
 // It is called only for a request that passed authentication, rate limiting
-// and policy, so a client that is refused cannot use it to hold a connection
-// for longer than WriteTimeout.
+// and policy, so a client that is refused there cannot use it to hold a
+// connection for longer than WriteTimeout. It is called before the response
+// cache and the circuit breaker, because a cache follower waits there: a
+// cache hit and a circuit-open 503 therefore have the longer deadline too.
+//
+// The budget has no term for inspection.dlp reading an http tools/call reply
+// whole: that read has no timeout of its own to add (like the wait for an
+// http backend, #182).
 func (g *Gateway) extendWriteDeadline(w http.ResponseWriter, r *http.Request, b *Backend, mreq *mcp.Request) {
 	srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
 	if srv == nil || srv.WriteTimeout <= 0 {
@@ -73,5 +79,23 @@ func (g *Gateway) extendWriteDeadline(w http.ResponseWriter, r *http.Request, b 
 	}
 	if budget := g.replyBudget(b, mreq); budget > srv.WriteTimeout {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget))
+	}
+}
+
+// restartWriteDeadline starts the request's time budget again from now, for a
+// cache follower that waited on another request and then calls the backend
+// itself. The server's deadline counts from when the request arrived, so the
+// wait has already used part of it, even when the budget fits in WriteTimeout.
+// The new deadline is now plus the budget. It is set only when that is later
+// than start (when the handler began) plus WriteTimeout, so it never shortens
+// a deadline: the server's own is at most start plus WriteTimeout, and if
+// extendWriteDeadline moved it, that was to an earlier now plus this budget.
+func (g *Gateway) restartWriteDeadline(w http.ResponseWriter, r *http.Request, b *Backend, mreq *mcp.Request, start time.Time) {
+	srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
+	if srv == nil || srv.WriteTimeout <= 0 {
+		return
+	}
+	if d := time.Now().Add(g.replyBudget(b, mreq)); d.After(start.Add(srv.WriteTimeout)) {
+		_ = http.NewResponseController(w).SetWriteDeadline(d)
 	}
 }

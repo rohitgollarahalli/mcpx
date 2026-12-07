@@ -432,7 +432,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			// This request waited for another one's reply to the same call,
 			// got none, and now calls the backend itself. Its time budget
 			// starts here.
-			g.extendWriteDeadline(w, r, b, mreq)
+			g.restartWriteDeadline(w, r, b, mreq, start)
 		}
 		if cop.lead {
 			// Release exactly once, whatever happens below: a follower blocked
