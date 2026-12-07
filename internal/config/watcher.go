@@ -15,6 +15,9 @@ const defaultWatchInterval = 2 * time.Second
 
 // Watch polls the config file for modifications and calls onReload
 // with a freshly validated Config each time the file changes on disk.
+// A changed file is loaded only after its size and modification time
+// have stayed the same for one more poll, so a reload follows a save by
+// one to two intervals.
 //
 // Polling is used (instead of fsnotify) to preserve mcpx's zero-dependency
 // promise. The default interval is 2 seconds when interval <= 0.
@@ -47,6 +50,12 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		interval = defaultWatchInterval
 	}
 	lastMod, lastSize := statSnapshot(path)
+	// pendingMod/pendingSize hold a changed version seen on an earlier
+	// poll. A version is loaded only once it has been seen unchanged on two
+	// polls in a row, so a write that pauses for less than one interval is
+	// not applied half done.
+	var pendingMod time.Time
+	var pendingSize int64 = -1
 	var failedMod time.Time
 	var failedSize int64 = -1
 	var nextRetry time.Time
@@ -57,6 +66,7 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		mod, size := statSnapshot(path)
 		if mod.Equal(lastMod) && size == lastSize {
 			failedSize = -1
+			pendingSize = -1
 			return
 		}
 
@@ -64,6 +74,17 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		// file, which would parse as a valid config with no servers.
 		// Wait for content instead of reloading it.
 		if size == 0 {
+			pendingSize = -1
+			return
+		}
+
+		// Wait until the file has stopped changing for one interval. A
+		// script or editor that writes in steps can leave a prefix on
+		// disk that is valid YAML on its own (for example, everything
+		// before the auth block), and loading it would briefly apply the
+		// wrong config.
+		if !mod.Equal(pendingMod) || size != pendingSize {
+			pendingMod, pendingSize = mod, size
 			return
 		}
 
