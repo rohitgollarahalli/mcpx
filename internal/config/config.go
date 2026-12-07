@@ -870,12 +870,14 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 	}
 
 	// Unknown keys are errors: in a security gateway a typo such as
-	// deny_toolz must not silently leave a tool callable (#82). Only the
-	// first YAML document is read, as yaml.Unmarshal did; an empty file
-	// (io.EOF) keeps the defaults.
+	// deny_toolz must not silently leave a tool callable (#82). An empty
+	// file (io.EOF) keeps the defaults.
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parsing config file: %w", err)
+	}
+	if err := rejectExtraDocuments(dec); err != nil {
 		return nil, fmt.Errorf("parsing config file: %w", err)
 	}
 
@@ -898,6 +900,43 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// errMultiDocument is returned for a config file that holds settings in more
+// than one YAML document.
+var errMultiDocument = errors.New(`more than one YAML document: mcpx reads a single document, so remove the "---" separator and keep every setting in one document`)
+
+// rejectExtraDocuments reads what is left in dec after the config document
+// and fails if any later document holds content. Only one document is
+// decoded into the config, so settings after a "---" separator (an auth
+// block, say) would otherwise be dropped without a word (#192).
+//
+// A later document that is empty is allowed: a file that ends in "---", or
+// has only comments after it, carries no settings that could be lost. So is
+// an explicit null ("~"). Everything else is an error, including "{}" and a
+// document that does not parse. The error gives the line and never the
+// content, which may hold secrets.
+func rejectExtraDocuments(dec *yaml.Decoder) error {
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			// The yaml error is dropped on purpose: the file is rejected
+			// either way, and this keeps the message free of file content.
+			return errMultiDocument
+		}
+		if len(doc.Content) == 1 && doc.Content[0].Kind == yaml.ScalarNode && doc.Content[0].Tag == "!!null" {
+			continue
+		}
+		line := doc.Line
+		if len(doc.Content) > 0 {
+			line = doc.Content[0].Line
+		}
+		return fmt.Errorf("%w (a second document with content starts at line %d)", errMultiDocument, line)
+	}
 }
 
 // LoadStarted reports when Load began reading the config file. Loads can

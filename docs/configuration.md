@@ -1,6 +1,10 @@
 # Configuration
 
-mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Keys are checked: an unknown or misspelled key (for example `deny_toolz`) stops the load with an error that names the key and its line, so a typo cannot silently switch off a setting. This includes a top-level key used only to hold a YAML anchor (`x-defaults: &d`): define the anchor on a real key instead, for example on the first server (`- &base`), and reuse it with `<<: *base`. `mcpx scan` reads an `mcpx.yaml` the same way. Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
+mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Keys are checked: an unknown or misspelled key (for example `deny_toolz`) stops the load with an error that names the key and its line, so a typo cannot silently switch off a setting. This includes a top-level key used only to hold a YAML anchor (`x-defaults: &d`): define the anchor on a real key instead, for example on the first server (`- &base`), and reuse it with `<<: *base`. `mcpx scan` reads an `mcpx.yaml` the same way.
+
+The file must be a single YAML document. mcpx reads one document, so settings placed after a `---` separator (an `auth` block, for example) would be dropped; such a file is rejected at startup, on reload and by `mcpx scan` with `parsing config file: more than one YAML document: mcpx reads a single document, so remove the "---" separator and keep every setting in one document (a second document with content starts at line N)`. The error gives the line and never the content. On reload the previous config keeps running. These forms are still one document and load as before: a `---` on the first line (also after leading comments), a closing `...`, and a `---` at the end of the file that is followed by nothing, by blank lines and comments only, or by an explicit null (`~`). Anything else after a `---` is rejected, including `{}`, a document that repeats the first one, and a document that does not parse. A file whose first document is empty and whose settings come after a second `---` is rejected too.
+
+Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
 
 ## Full example
 
@@ -96,7 +100,7 @@ The first word may be a command: `scan`, `version` or `help`. Any other first wo
 | `-watch-interval` | `2s` | How often `-watch` checks the file |
 | `-version`, `-v` | | Print the version and exit |
 
-Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. An invalid config is rejected and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
+Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. An invalid config (a file with more than one YAML document included) is rejected, an error is logged, and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
 
 ## Authentication
 
