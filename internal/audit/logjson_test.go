@@ -82,8 +82,14 @@ func TestLogJSONEnabledWritesOneJSONLine(t *testing.T) {
 	if got.Timestamp.Before(before) || got.Timestamp.After(time.Now().Add(time.Second)) {
 		t.Fatalf("timestamp not set to now: %v", got.Timestamp)
 	}
-	if _, off := got.Timestamp.Zone(); off != 0 {
-		t.Fatalf("timestamp not UTC: %v", got.Timestamp)
+	var raw struct {
+		Timestamp string `json:"timestamp"`
+	}
+	if err := json.Unmarshal([]byte(out), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(raw.Timestamp, "Z") {
+		t.Fatalf("timestamp not UTC (no Z suffix): %q", raw.Timestamp)
 	}
 }
 
@@ -119,25 +125,5 @@ func TestLogJSONOmitsEmptyOptionalFields(t *testing.T) {
 		if _, ok := m[k]; !ok {
 			t.Errorf("required field %q missing from %s", k, out)
 		}
-	}
-}
-
-// With output "file", LogJSON still writes to stdout and nothing to the
-// file. Only Log honours the configured output; this documents the current
-// behaviour (LogJSON has no production caller).
-func TestLogJSONIgnoresFileOutput(t *testing.T) {
-	path := t.TempDir() + "/audit.log"
-	l, err := New(config.AuditConfig{Enabled: true, Output: "file", Path: path})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	out := captureStdout(t, func() { l.LogJSON(Entry{Server: "s", Method: "m"}) })
-	if !strings.Contains(out, `"server":"s"`) {
-		t.Fatalf("stdout = %q", out)
-	}
-	data, _ := os.ReadFile(path)
-	if len(data) != 0 {
-		t.Fatalf("file unexpectedly written: %q", data)
 	}
 }

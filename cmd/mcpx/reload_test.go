@@ -33,6 +33,9 @@ func serve(h http.Handler) string {
 func TestReloadableHandlerSwapKeepsInFlightOnOldHandler(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var once sync.Once
+	releaseOld := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseOld) // never leave the handler goroutine blocked on a failure path
 	old := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release
@@ -53,7 +56,7 @@ func TestReloadableHandlerSwapKeepsInFlightOnOldHandler(t *testing.T) {
 		t.Fatalf("request after swap served by %q, want new", got)
 	}
 
-	close(release)
+	releaseOld()
 	select {
 	case got := <-inflight:
 		if got != "old" {
@@ -129,19 +132,26 @@ func hostStatus(h http.Handler, host string) int {
 	return w.Code
 }
 
-// reloadFromFile mirrors the SIGHUP path in main: load the file and, only if
-// that succeeds, build a new handler and swap it in. It reports whether the
-// reload was applied.
-func reloadFromFile(t *testing.T, path string, r *reloadableHandler, mc *metrics.Collector, sm *stdio.Manager) bool {
+// newTestReloader returns the production reloader (the one main uses for
+// SIGHUP and -watch) wired to a fresh reloadable handler.
+func newTestReloader(t *testing.T, initial *config.Config) *reloader {
 	t.Helper()
-	cfg, err := config.Load(path)
-	if err != nil {
-		return false
+	mc := metrics.New()
+	ts := integrity.NewStore(integrity.ModeOff)
+	sm := stdio.NewManager()
+	t.Cleanup(sm.CloseAll)
+	h, al := buildHandler(initial, mc, ts, nil, sm, nil)
+	rl := &reloader{
+		handler:       newReloadableHandler(h),
+		mc:            mc,
+		ts:            ts,
+		sm:            sm,
+		currentAudit:  al,
+		initialListen: initial.Listen,
+		lastApplied:   initial.LoadStarted(),
 	}
-	h, al := buildHandler(cfg, mc, integrity.NewStore(integrity.ModeOff), nil, sm, nil)
-	t.Cleanup(func() { _ = al.Close() })
-	r.swap(h)
-	return true
+	t.Cleanup(rl.closeAudit)
+	return rl
 }
 
 // A valid edited config takes effect on the live handler; an invalid one is
@@ -151,13 +161,12 @@ func TestConfigReloadAppliesValidAndKeepsOldOnInvalid(t *testing.T) {
 	const header = "listen: 127.0.0.1:8080\nauth:\n  enabled: false\n"
 	writeConfig(t, path, header+"allowed_hosts: [\"a.example\"]\n")
 
-	mc := metrics.New()
-	sm := stdio.NewManager()
-	t.Cleanup(sm.CloseAll)
-	r := newReloadableHandler(tagHandler("unset"))
-	if !reloadFromFile(t, path, r, mc, sm) {
-		t.Fatal("initial config did not load")
+	initial, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
 	}
+	rl := newTestReloader(t, initial)
+	r := rl.handler
 	if got := hostStatus(r, "a.example"); got != http.StatusOK {
 		t.Fatalf("a.example before reload: %d, want 200", got)
 	}
@@ -167,8 +176,8 @@ func TestConfigReloadAppliesValidAndKeepsOldOnInvalid(t *testing.T) {
 
 	// Valid reload: the allowed host changes.
 	writeConfig(t, path, header+"allowed_hosts: [\"b.example\"]\n")
-	if !reloadFromFile(t, path, r, mc, sm) {
-		t.Fatal("valid config was rejected")
+	if err := rl.loadAndApply(path); err != nil {
+		t.Fatalf("valid config was rejected: %v", err)
 	}
 	if got := hostStatus(r, "b.example"); got != http.StatusOK {
 		t.Fatalf("b.example after reload: %d, want 200", got)
@@ -183,7 +192,7 @@ func TestConfigReloadAppliesValidAndKeepsOldOnInvalid(t *testing.T) {
 		"broken yaml": "listen: [unclosed\n",
 	} {
 		writeConfig(t, path, body)
-		if reloadFromFile(t, path, r, mc, sm) {
+		if err := rl.loadAndApply(path); err == nil {
 			t.Fatalf("%s: invalid config was applied", name)
 		}
 		if got := hostStatus(r, "b.example"); got != http.StatusOK {
