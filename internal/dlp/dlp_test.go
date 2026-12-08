@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -310,24 +311,50 @@ func TestRedactedKeyAfterSuffixedLiteral(t *testing.T) {
 	}
 }
 
+// TestManyRedactedKeysIsLinear times two sizes of the same input and compares
+// them, so a slow or busy machine does not fail it. Ten times the keys should
+// take about ten times as long; quadratic work takes about a hundred.
 func TestManyRedactedKeysIsLinear(t *testing.T) {
+	const small, large, maxRatio = 2000, 20000, 40
 	s := scanner(t, nil)
-	var b strings.Builder
-	b.WriteString("{")
-	for i := 0; i < 40000; i++ {
-		if i > 0 {
-			b.WriteString(",")
+	redact := func(n int) ([]byte, time.Duration) {
+		var b strings.Builder
+		b.WriteString("{")
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `"AKIA%016d":1`, i)
 		}
-		fmt.Fprintf(&b, `"AKIA%016d":1`, i)
+		b.WriteString("}")
+		raw := []byte(b.String())
+		runtime.GC() // keep earlier garbage out of the timing
+		start := time.Now()
+		out, _, err := s.RedactJSON(raw)
+		d := time.Since(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, d
 	}
-	b.WriteString("}")
-	start := time.Now()
-	out, _, err := s.RedactJSON([]byte(b.String()))
-	if err != nil || time.Since(start) > 5*time.Second {
-		t.Fatalf("slow or failed: %v %v", time.Since(start), err)
+	// Best of several runs. The floor is for coarse clocks.
+	_, base := redact(small)
+	for i := 0; i < 4; i++ {
+		_, d := redact(small)
+		base = min(base, d)
+	}
+	base = max(base, time.Millisecond)
+	// The large size is retried only while it is over the limit.
+	out, best := redact(large)
+	for i := 0; i < 2 && best > maxRatio*base; i++ {
+		_, d := redact(large)
+		best = min(best, d)
+	}
+	if best > maxRatio*base {
+		t.Fatalf("not linear: %d keys took %v, %d keys took %v (limit %dx)", small, base, large, best, maxRatio)
 	}
 	var m map[string]any
-	if json.Unmarshal(out, &m) != nil || len(m) != 40000 {
+	if json.Unmarshal(out, &m) != nil || len(m) != large {
 		t.Fatalf("keys lost: %d", len(m))
 	}
 }
