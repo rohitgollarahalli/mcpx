@@ -2,6 +2,7 @@ package proxy_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -283,11 +284,15 @@ func TestServerErrorCutForSizeCountsOnce(t *testing.T) {
 	}
 }
 
-// A healthy reply whose client leaves in the middle of the body is still
-// proof that the backend is alive: it answered and was delivering when the
-// request ended. It must clear the failure count like any other good reply,
-// so a 500 before it and a 500 after it are not two failures in a row.
-func TestClientLeavingMidBodyStillCountsAsSuccess(t *testing.T) {
+// A reply whose client leaves in the middle of the body counts neither as a
+// success nor as a failure. The gateway cannot tell a good reply that was
+// abandoned from one the client gave up on because it had stalled, and
+// counting it as a success would let impatient clients keep the circuit of a
+// dead backend closed (see TestImpatientClientsDoNotKeepCircuitClosed). The
+// price, pinned here: a good reply that is abandoned does not clear the
+// failure count, so a 500 before it and a 500 after it open a circuit with
+// failure_threshold 2.
+func TestClientLeavingMidBodyCountsNeitherWay(t *testing.T) {
 	var mode atomic.Int32 // 0: 500, 1: a large good reply, 2: a small good reply
 	big := `{"jsonrpc":"2.0","id":7,"result":{"pad":"` + strings.Repeat("x", 8<<20) + `"}}`
 	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -329,7 +334,101 @@ func TestClientLeavingMidBodyStillCountsAsSuccess(t *testing.T) {
 		t.Fatalf("third request: %d", a.status)
 	}
 	mode.Store(2)
-	if status, raw, _ := do(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); status != http.StatusOK {
-		t.Fatalf("500, a good reply whose client left, 500: the circuit (failure_threshold 2) opened, next request got %d %s", status, raw)
+	if status, raw, _ := do(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); status != http.StatusServiceUnavailable {
+		t.Fatalf("500, a good reply whose client left, 500: next request got %d, want 503 (the abandoned reply counts neither way): %s", status, raw)
+	}
+}
+
+// partialBackend never finishes a reply. mode says how far it gets: "headers"
+// sends only the response headers, "byte" the headers and the first byte of
+// the body, "silent" nothing. It counts the requests that reach it.
+func partialBackend(t *testing.T, mode *atomic.Value) (string, *atomic.Int32) {
+	t.Helper()
+	var n atomic.Int32
+	stop := make(chan struct{})
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		n.Add(1)
+		if m := mode.Load().(string); m != "silent" {
+			w.Header().Set("Content-Type", "application/json")
+			if m == "byte" {
+				io.WriteString(w, "{")
+			}
+			w.(http.Flusher).Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	t.Cleanup(func() { close(stop); be.Close() })
+	return be.URL, &n
+}
+
+// postFor posts one call and gives up after d, like a client with its own
+// timeout. It returns the status, 0 when the client gave up first.
+func postFor(url string, d time.Duration) int {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url+"/mcp/h", strings.NewReader(breakerCall))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+// A backend that never finishes a reply must open the circuit even when
+// every second client gives up before request_timeout. A client that leaves
+// a stalled reply must not count as a success: it would clear the failure
+// count each time, and the patient clients in between would never be two
+// failures in a row.
+func TestImpatientClientsDoNotKeepCircuitClosed(t *testing.T) {
+	for _, m := range []string{"headers", "byte"} {
+		t.Run(m, func(t *testing.T) {
+			var mode atomic.Value
+			mode.Store(m)
+			url, hits := partialBackend(t, &mode)
+			front := cooldownGateway(t, httpServerConfig(url, 300*time.Millisecond), time.Minute)
+			var got []int
+			for i := 0; i < 6; i++ {
+				d := 3 * time.Second // waits for the gateway's answer
+				if i%2 == 1 {
+					d = 100 * time.Millisecond // gives up first
+				}
+				got = append(got, postFor(front, d))
+				time.Sleep(50 * time.Millisecond)
+			}
+			// Requests 0 and 2 run into request_timeout: two failures, with
+			// the client that left in between counting neither way. From
+			// then on the circuit is open.
+			if got[4] != http.StatusServiceUnavailable || hits.Load() > 4 {
+				t.Fatalf("statuses %v, %d requests reached the backend: the circuit (failure_threshold 2) did not open", got, hits.Load())
+			}
+		})
+	}
+}
+
+// The request that probes a half-open circuit has to have an outcome, or the
+// circuit would stay half-open. When its client leaves after the backend's
+// headers but before the first byte of the body, the probe has failed: the
+// circuit opens again and the next request is refused.
+func TestProbeWhoseClientLeavesBeforeFirstByteFails(t *testing.T) {
+	var mode atomic.Value
+	mode.Store("silent")
+	url, hits := partialBackend(t, &mode)
+	front := cooldownGateway(t, httpServerConfig(url, 300*time.Millisecond), 400*time.Millisecond)
+	postFor(front, time.Second)
+	postFor(front, time.Second) // two timeouts: open
+	time.Sleep(450 * time.Millisecond)
+	mode.Store("headers")
+	before := hits.Load()
+	postFor(front, 100*time.Millisecond) // the probe; its client leaves
+	time.Sleep(100 * time.Millisecond)
+	if got := postFor(front, time.Second); got != http.StatusServiceUnavailable || hits.Load() != before+1 {
+		t.Fatalf("after a probe whose client left before the first body byte: next request got %d, %d requests reached the backend after the cooldown; want 503 and 1", got, hits.Load()-before)
 	}
 }
