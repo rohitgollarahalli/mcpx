@@ -341,3 +341,78 @@ func TestOriginGuardWildcardIsPassThrough(t *testing.T) {
 		t.Fatalf("status = %d", w.Code)
 	}
 }
+
+// Issue #178: enabled: true with only allowed_origins reaches Middleware with
+// nil methods and headers. They must fall back to the defaults, or a browser
+// preflight gets empty Allow-Methods / Allow-Headers and refuses the POST.
+func TestOmittedMethodsAndHeadersDefault(t *testing.T) {
+	def := DefaultConfig()
+	defMethods := strings.Join(def.AllowedMethods, ", ")
+	defHeaders := strings.Join(def.AllowedHeaders, ", ")
+
+	tests := []struct {
+		name        string
+		cfg         Config
+		wantMethods string
+		wantHeaders string
+	}{
+		{
+			name:        "only origins set",
+			cfg:         Config{AllowedOrigins: []string{"https://app.example.com"}},
+			wantMethods: defMethods,
+			wantHeaders: defHeaders,
+		},
+		{
+			name: "empty lists",
+			cfg: Config{
+				AllowedOrigins: []string{"https://app.example.com"},
+				AllowedMethods: []string{},
+				AllowedHeaders: []string{},
+			},
+			wantMethods: defMethods,
+			wantHeaders: defHeaders,
+		},
+		{
+			name: "only methods set",
+			cfg: Config{
+				AllowedOrigins: []string{"https://app.example.com"},
+				AllowedMethods: []string{"POST"},
+			},
+			wantMethods: "POST",
+			wantHeaders: defHeaders,
+		},
+		{
+			name: "only headers set",
+			cfg: Config{
+				AllowedOrigins: []string{"https://app.example.com"},
+				AllowedHeaders: []string{"Content-Type"},
+			},
+			wantMethods: defMethods,
+			wantHeaders: "Content-Type",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := Middleware(tt.cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Error("preflight should not reach the next handler")
+			}))
+			req := httptest.NewRequest("OPTIONS", "/mcp/demo", nil)
+			req.Header.Set("Origin", "https://app.example.com")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want 204", w.Code)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
+				t.Errorf("Allow-Origin = %q", got)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Methods"); got != tt.wantMethods {
+				t.Errorf("Allow-Methods = %q, want %q", got, tt.wantMethods)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Headers"); got != tt.wantHeaders {
+				t.Errorf("Allow-Headers = %q, want %q", got, tt.wantHeaders)
+			}
+		})
+	}
+}

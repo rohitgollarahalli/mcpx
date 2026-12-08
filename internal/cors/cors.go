@@ -28,10 +28,10 @@ type Config struct {
 	// empty list therefore refuses every request that has an Origin.
 	AllowedOrigins []string
 
-	// AllowedMethods defaults to ["GET", "POST", "OPTIONS"].
+	// AllowedMethods defaults to ["GET", "POST", "OPTIONS"] when empty.
 	AllowedMethods []string
 
-	// AllowedHeaders defaults to common MCP headers.
+	// AllowedHeaders defaults to the DefaultConfig headers when empty.
 	AllowedHeaders []string
 
 	// MaxAge is the preflight cache duration in seconds. Defaults to 86400 (24h).
@@ -115,6 +115,16 @@ func OriginGuard(cfg Config, next http.Handler) http.Handler {
 func Middleware(cfg Config, next http.Handler) http.Handler {
 	origins, allowAll := originSet(cfg.AllowedOrigins)
 
+	// An empty list means "not set", not "allow nothing": empty Allow-Methods
+	// and Allow-Headers fail every preflight, which nobody configures on
+	// purpose. Each list falls back to its default on its own.
+	def := DefaultConfig()
+	if len(cfg.AllowedMethods) == 0 {
+		cfg.AllowedMethods = def.AllowedMethods
+	}
+	if len(cfg.AllowedHeaders) == 0 {
+		cfg.AllowedHeaders = def.AllowedHeaders
+	}
 	methods := strings.Join(cfg.AllowedMethods, ", ")
 	headers := strings.Join(cfg.AllowedHeaders, ", ")
 	maxAge := cfg.MaxAge

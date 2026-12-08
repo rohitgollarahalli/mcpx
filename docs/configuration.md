@@ -289,6 +289,16 @@ cors:
 
 If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with its defaults: any origin (`*`), methods `GET, POST, OPTIONS`, headers `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id`, and a preflight cache of 86400 seconds. CORS applies to `/mcp/` only; `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
+With `enabled: true`, only `allowed_origins` has no default: leave it out and every request that carries an `Origin` is refused (see below). `allowed_methods`, `allowed_headers` and `max_age` each fall back to the default above when left out or empty, so this is a complete config:
+
+```yaml
+cors:
+  enabled: true
+  allowed_origins: ["https://app.example.com"]
+```
+
+A list you do set replaces the default, it is not added to it. If you set `allowed_headers`, include every header your client sends (`Mcp-Session-Id` for Streamable HTTP sessions, for example).
+
 ### Origin check (DNS rebinding)
 
 The MCP Streamable HTTP transport says servers "MUST validate the `Origin` header on all incoming connections to prevent DNS rebinding attacks" and "If the `Origin` header is present and invalid, servers MUST respond with HTTP 403 Forbidden" ([spec 2026-07-28, Security](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#security-endpoint); the 403 rule was clarified in the [2025-11-25 changelog](https://modelcontextprotocol.io/specification/2025-11-25/changelog)). mcpx follows it when `allowed_origins` is an explicit list:
