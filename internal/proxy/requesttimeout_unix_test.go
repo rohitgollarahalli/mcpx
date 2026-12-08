@@ -3,6 +3,7 @@
 package proxy_test
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -83,4 +84,69 @@ func TestHalfOpenProbeWithStalledClientClosesCircuit(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("the backend is healthy and answered the probe, but %d requests over 4s were all refused: the circuit stays half-open while the probe's client does not read", refused)
+}
+
+// A success recorded at the end of a body can come long after the request was
+// let through, when the client reads slowly. If the circuit has opened in the
+// meantime, that old success must not close it.
+func TestLateBodyEndDoesNotCloseAnOpenCircuit(t *testing.T) {
+	var healthy atomic.Bool
+	healthy.Store(true)
+	var calls atomic.Int32
+	big := `{"jsonrpc":"2.0","id":7,"result":{"pad":"` + strings.Repeat("x", 8<<20) + `"}}`
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls.Add(1)
+		if bytes.Contains(body, []byte(`"big"`)) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, big)
+			return
+		}
+		if !healthy.Load() {
+			w.WriteHeader(500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{"ok":true}}`)
+	}))
+	t.Cleanup(be.Close)
+	front := cooldownGateway(t, httpServerConfig(be.URL, 10*time.Second), time.Minute)
+
+	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		return c.Control(func(fd uintptr) {
+			_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2048)
+		})
+	}}
+	host := strings.TrimPrefix(front, "http://")
+	conn, err := d.Dial("tcp", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	bigCall := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"big","arguments":{}}}`
+	fmt.Fprintf(conn, "POST /mcp/h HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: %d\r\n\r\n%s", host, len(bigCall), bigCall)
+	time.Sleep(300 * time.Millisecond)
+
+	healthy.Store(false)
+	for i := 0; i < 2; i++ {
+		send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall)
+	}
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != 503 {
+		t.Fatalf("circuit not open: %d", a.status)
+	}
+	// Now the slow client reads its old reply to the end.
+	conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	n, err := io.Copy(io.Discard, resp.Body)
+	t.Logf("slow client read %d bytes, err %v", n, err)
+	time.Sleep(100 * time.Millisecond)
+	before := calls.Load()
+	a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall)
+	if a.status != 503 || calls.Load() != before {
+		t.Errorf("circuit opened <2s ago with a 1 minute cooldown, but an old reply finishing closed it: next request reached the failing backend (status %d)", a.status)
+	}
 }

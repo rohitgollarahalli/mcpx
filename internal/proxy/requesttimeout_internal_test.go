@@ -152,7 +152,7 @@ func TestReplyWatchLeavesAStreamAlone(t *testing.T) {
 	if err := info.reply.started(resp); err != nil {
 		t.Fatalf("started() = %v", err)
 	}
-	if resp.Body != body || info.reply.deferSuccess(func() {}) {
+	if resp.Body != body || info.reply.watched {
 		t.Fatal("a stream's body must not be watched")
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -183,9 +183,10 @@ func TestReplyWatchDoesNotCountTheReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	successes := 0
-	if !info.reply.deferSuccess(func() { successes++ }) {
-		t.Fatal("a plain reply's success must wait for its body")
+	if !info.reply.watched {
+		t.Fatal("a plain reply's body must be watched")
 	}
+	info.reply.onBodyEnd = func() { successes++ }
 	var got []byte
 	buf := make([]byte, 3000)
 	for {
@@ -228,7 +229,7 @@ func TestReplyWatchCutsAStalledBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	successes := 0
-	info.reply.deferSuccess(func() { successes++ })
+	info.reply.onBodyEnd = func() { successes++ }
 	_, err := io.ReadAll(resp.Body)
 	var nr *noReplyError
 	if !errors.As(err, &nr) || !nr.body || nr.Error() != `reply from server "h" was not complete within 200ms (request_timeout)` {

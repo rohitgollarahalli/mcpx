@@ -70,14 +70,19 @@ type replyWatch struct {
 	// is a body timeout. The timer's callback reads it on its own goroutine.
 	inBody  atomic.Bool
 	watched bool // the reply's body is under the watch (it is not a stream)
-	// counted: this reply's status (5xx) was already counted as a backend
-	// failure, so a body timeout must not count the same request again.
-	counted bool
+	// broken: the body ended with an error before its first byte (the
+	// backend reset the connection after the headers, for example).
+	broken bool
+	// counted: a backend failure was already counted for this request (its
+	// 5xx status, or its body), so it must not be counted again. probe: the
+	// request probed a half-open circuit and was recorded as a success. Both
+	// are for Gateway.bodyFailed.
+	counted, probe bool
 	// onBodyTimeout counts a body that ran out of time as a backend failure.
 	// A header timeout reaches the proxy's ErrorHandler, which counts it.
 	onBodyTimeout func()
-	// onBodyEnd, when set, is called once when the reader has been given the
-	// end of the body (see deferSuccess).
+	// onBodyEnd, when set by modifyResponse, is called once when the reader
+	// has been given the end of the body.
 	onBodyEnd func()
 }
 
@@ -144,22 +149,14 @@ func (w *replyWatch) started(resp *http.Response) error {
 	// this the client would get a cut connection. Any other outcome (data,
 	// an empty body, a read error) is left for whoever reads the body next.
 	br := bufio.NewReader(wb)
-	if _, err := br.Peek(1); err != nil && wb.err != nil {
-		return wb.err // ReverseProxy closes resp.Body
+	if _, err := br.Peek(1); err != nil {
+		if wb.err != nil {
+			return wb.err // ReverseProxy closes resp.Body
+		}
+		w.broken = err != io.EOF
 	}
 	resp.Body = &peekedBody{br: br, wb: wb}
 	return nil
-}
-
-// deferSuccess is for the circuit breaker. For a plain reply it takes
-// success, to be called when the reader has been given the end of the body,
-// and reports true. For a stream or a reply without a body it reports false:
-// the caller counts the success itself.
-func (w *replyWatch) deferSuccess(success func()) bool {
-	if w.watched {
-		w.onBodyEnd = success
-	}
-	return w.watched
 }
 
 // watchedBody runs the watch's clock while a Read of a plain reply's body is
@@ -197,7 +194,7 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 func (b *watchedBody) timedOut() error {
 	b.done = true
 	b.err = b.w.err(true)
-	if b.w.onBodyTimeout != nil && !b.w.counted {
+	if b.w.onBodyTimeout != nil {
 		b.w.onBodyTimeout()
 	}
 	return b.err

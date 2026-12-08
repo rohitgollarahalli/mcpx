@@ -3,9 +3,11 @@ package proxy_test
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -166,5 +168,116 @@ func TestTrickledNonSSEReplyIsCutAtTotalRequestTimeout(t *testing.T) {
 				t.Fatalf("cut after %v, want shortly after %v", a.took, timeout)
 			}
 		})
+	}
+}
+
+// A backend that always stalls after its headers and first body byte. The
+// request that probes the half-open circuit is recorded as a success at the
+// first byte, which closes the circuit. When its body then stalls, the
+// circuit must open again at once, not count the stall as the first of
+// failure_threshold failures of a closed circuit and let that many more
+// requests through.
+func TestProbeThatStallsAfterItsFirstByteReopensCircuit(t *testing.T) {
+	const timeout = 300 * time.Millisecond
+	backend, calls := stallingBackend(t, 0)
+	front := cooldownGateway(t, httpServerConfig(backend, timeout), 400*time.Millisecond)
+	for i := 0; i < 2; i++ {
+		send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall)
+	}
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != 503 {
+		t.Fatalf("circuit not open after 2 stalls: %d", a.status)
+	}
+	time.Sleep(450 * time.Millisecond)
+	before := calls.Load()
+	p := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall) // probe: stalls, cut at 300ms
+	t.Logf("probe: status %d err %v took %v", p.status, p.err, p.took)
+	// The probe failed (body stalled). The circuit must be open again.
+	var wg sync.WaitGroup
+	var refused atomic.Int32
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status == 503 {
+				refused.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	reached := calls.Load() - before - 1
+	if reached > 0 {
+		t.Errorf("after a FAILED half-open probe, %d of 20 requests were let through to the stalling backend (each held %v); %d refused", reached, timeout, refused.Load())
+	}
+}
+
+type modeBackend struct {
+	mode  atomic.Value // "500", "reset", "ok", "big500"
+	calls atomic.Int32
+}
+
+func newModeBackend(t *testing.T) (*modeBackend, string) {
+	mb := &modeBackend{}
+	mb.mode.Store("500")
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		mb.calls.Add(1)
+		switch mb.mode.Load().(string) {
+		case "500":
+			w.WriteHeader(500)
+		case "reset":
+			c, _, _ := w.(http.Hijacker).Hijack()
+			io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n")
+			if tc, ok := c.(*net.TCPConn); ok {
+				tc.SetLinger(0)
+			}
+			c.Close()
+		case "big500":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(500)
+			w.(http.Flusher).Flush()
+			io.WriteString(w, strings.Repeat("x", 4096))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{"ok":true}}`)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return mb, ts.URL
+}
+
+// The probe counts as a success once the first byte of its body is in, not on
+// headers alone: a backend that sends headers and then resets the connection
+// has failed its probe, and the circuit stays open.
+func TestProbeWithHeadersThenResetKeepsCircuitOpen(t *testing.T) {
+	mb, url := newModeBackend(t)
+	front := cooldownGateway(t, httpServerConfig(url, 2*time.Second), 300*time.Millisecond)
+	for i := 0; i < 2; i++ {
+		send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall)
+	}
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != 503 {
+		t.Fatalf("circuit not open: %d", a.status)
+	}
+	time.Sleep(350 * time.Millisecond)
+	mb.mode.Store("reset")
+	p := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall)
+	t.Logf("probe: status %d err %v", p.status, p.err)
+	mb.mode.Store("500")
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != 503 {
+		t.Errorf("probe got headers and a reset, no body byte, yet the circuit closed: next request reached the backend (status %d)", a.status)
+	}
+}
+
+// A 5xx reply that is also cut for its size is one failed request and counts
+// once.
+func TestServerErrorCutForSizeCountsOnce(t *testing.T) {
+	mb, url := newModeBackend(t)
+	mb.mode.Store("big500")
+	cfg := httpServerConfig(url, 2*time.Second)
+	cfg.Limits = &config.LimitsConfig{MaxResponseBytes: 1024}
+	front := cooldownGateway(t, cfg, time.Minute)
+	send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall)
+	mb.mode.Store("ok")
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != 200 {
+		t.Errorf("ONE failed request (500 + over size limit) opened a circuit with failure_threshold 2: next got %d", a.status)
 	}
 }

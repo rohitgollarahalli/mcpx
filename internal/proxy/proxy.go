@@ -332,6 +332,36 @@ func (g *Gateway) recordBackendFailure(server string) {
 	g.setBreakerMetric(server, br)
 }
 
+// bodyFailed counts a reply whose body ran out of time or grew past a size
+// limit as a backend failure, once per request: not again when the reply's
+// 5xx status or an earlier body failure was already counted. For the probe
+// of a half-open circuit, which was recorded as a success when its first
+// byte arrived, it opens the circuit again directly; as one failure of a
+// freshly closed circuit it would let failure_threshold more requests through
+// to a backend that has just failed its probe.
+func (g *Gateway) bodyFailed(info *reqInfo) {
+	probe := false
+	if w := info.reply; w != nil {
+		if w.counted {
+			return
+		}
+		w.counted = true
+		probe = w.probe
+	}
+	br := g.breakers.Get(info.server)
+	if br == nil || !probe {
+		g.recordBackendFailure(info.server)
+		return
+	}
+	if br.Trip() {
+		slog.Warn("circuit breaker opened", "server", info.server)
+		if g.metrics != nil {
+			g.metrics.RecordBreakerTrip()
+		}
+	}
+	g.setBreakerMetric(info.server, br)
+}
+
 func (g *Gateway) setBreakerMetric(server string, br *breaker.Breaker) {
 	if g.metrics != nil {
 		g.metrics.SetBreakerState(server, int64(br.State()))
@@ -501,7 +531,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// OpenAPI server behind the same proxy applies request_timeout itself, to
 	// its call to the REST API.
 	if b.Config.Transport != "openapi" {
-		wctx, stop := awaitReply(r.Context(), info, requestTimeout(b.Config), func() { g.recordBackendFailure(sn) })
+		wctx, stop := awaitReply(r.Context(), info, requestTimeout(b.Config), func() { g.bodyFailed(info) })
 		defer stop()
 		r = r.WithContext(wctx)
 	}
@@ -962,31 +992,43 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// failure, and a success counted here first would wipe the failures
 	// before it, so a backend that always stalls after its headers would
 	// never open the circuit. A body that ends early for another reason (the
-	// backend reset the connection, the client left) counts as neither.
+	// backend reset the connection, the client left) counts as neither. The
+	// late success only resets the failure count of a closed circuit: one
+	// that has opened in the meantime stays open.
 	//
-	// The request that probes a half-open circuit is the exception: its
-	// success is counted here, once the headers and the first byte of the
-	// body are in. The gateway reads a body no faster than the client takes
-	// it, so a probe whose client reads slowly or not at all would otherwise
-	// leave the circuit half-open, and every other request refused, for as
-	// long as that client stays connected. If the probe's body then stalls,
-	// that is a failure again.
+	// The request that probes a half-open circuit is the exception, because
+	// a half-open circuit refuses everything else until its probe has an
+	// outcome, and the gateway reads a body no faster than the client takes
+	// it. So the probe is judged here: a success once the first byte of the
+	// body is in (or the body is empty), a failure when the body broke off
+	// before that. If the body of a probe that succeeded then stalls or is
+	// cut for its size, bodyFailed opens the circuit again.
 	if info != nil && info.blockReason == "" {
 		if br := g.breakers.Get(info.server); br != nil {
-			success := func() {
-				br.RecordSuccess()
-				g.setBreakerMetric(info.server, br)
-			}
+			w := info.reply
 			switch {
 			case resp.StatusCode >= http.StatusInternalServerError:
 				g.recordBackendFailure(info.server)
-				if info.reply != nil {
-					info.reply.counted = true
+				if w != nil {
+					w.counted = true
 				}
-			case info.reply != nil && br.State() != breaker.StateHalfOpen && info.reply.deferSuccess(success):
-				// counted when the body has been read to its end
+			case w != nil && w.watched && br.State() == breaker.StateHalfOpen:
+				if w.broken {
+					g.recordBackendFailure(info.server)
+					w.counted = true
+				} else {
+					w.probe = true
+					br.RecordSuccess()
+					g.setBreakerMetric(info.server, br)
+				}
+			case w != nil && w.watched:
+				w.onBodyEnd = func() {
+					br.RecordLateSuccess()
+					g.setBreakerMetric(info.server, br)
+				}
 			default:
-				success()
+				br.RecordSuccess()
+				g.setBreakerMetric(info.server, br)
 			}
 		}
 	}
