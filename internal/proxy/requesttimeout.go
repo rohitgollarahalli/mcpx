@@ -60,6 +60,7 @@ func (e *noReplyError) Error() string {
 type replyWatch struct {
 	server  string
 	timeout time.Duration
+	ctx     context.Context // the backend request's context
 	cancel  context.CancelCauseFunc
 	// timer cancels the request when the time runs out. It is stopped by
 	// pause and started again by resume, so one timer serves the request.
@@ -81,9 +82,11 @@ type replyWatch struct {
 	// onBodyTimeout counts a body that ran out of time as a backend failure.
 	// A header timeout reaches the proxy's ErrorHandler, which counts it.
 	onBodyTimeout func()
-	// onBodyEnd, when set by modifyResponse, is called once when the reader
-	// has been given the end of the body.
+	// onBodyEnd, when set by modifyResponse, is called once: when the reader
+	// has been given the end of the body, or by settle.
 	onBodyEnd func()
+	body      *watchedBody // the plain reply's body, once started wrapped it
+	ended     bool         // onBodyEnd has had its chance
 }
 
 // awaitReply starts the watch and returns the context for the backend
@@ -92,7 +95,7 @@ type replyWatch struct {
 // is over.
 func awaitReply(ctx context.Context, info *reqInfo, timeout time.Duration, onBodyTimeout func()) (_ context.Context, stop func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
-	w := &replyWatch{server: info.server, timeout: timeout, cancel: cancel, left: timeout, since: time.Now(), onBodyTimeout: onBodyTimeout}
+	w := &replyWatch{server: info.server, timeout: timeout, ctx: ctx, cancel: cancel, left: timeout, since: time.Now(), onBodyTimeout: onBodyTimeout}
 	w.timer = time.AfterFunc(timeout, func() { cancel(w.err(w.inBody.Load())) })
 	info.reply = w
 	return ctx, func() {
@@ -143,6 +146,7 @@ func (w *replyWatch) started(resp *http.Response) error {
 	}
 	w.watched = true
 	wb := &watchedBody{rc: resp.Body, w: w}
+	w.body = wb
 	// Wait for the first byte of the body here, before the proxy passes the
 	// status line on. A backend that sends its headers and then nothing is
 	// answered with the same 502 as one that sends nothing at all; without
@@ -159,6 +163,29 @@ func (w *replyWatch) started(resp *http.Response) error {
 	return nil
 }
 
+// bodyEnded calls onBodyEnd, once.
+func (w *replyWatch) bodyEnded() {
+	if w.ended {
+		return
+	}
+	w.ended = true
+	if w.onBodyEnd != nil {
+		w.onBodyEnd()
+	}
+}
+
+// settle is called when the request is over. A plain reply that the backend
+// was still delivering without trouble at that point counts like one that was
+// read to its end: the request ended on the client's side (the client left in
+// the middle of the body), and the backend had answered. A body the backend
+// broke off, one that ran out of time and one that was cut for its size do
+// not count here.
+func (w *replyWatch) settle() {
+	if b := w.body; b != nil && !w.counted && (!b.done || b.cancelled) {
+		w.bodyEnded()
+	}
+}
+
 // watchedBody runs the watch's clock while a Read of a plain reply's body is
 // waiting for the backend.
 type watchedBody struct {
@@ -166,6 +193,10 @@ type watchedBody struct {
 	w    *replyWatch
 	done bool  // the body ended (EOF or an error): the clock stays stopped
 	err  error // the timeout, once it has happened
+	// cancelled: the read that ended the body failed because the request
+	// was cancelled (the client left, the gateway is shutting down), not
+	// because of the backend.
+	cancelled bool
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {
@@ -187,6 +218,7 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 	}
 	if err != nil {
 		b.done = true
+		b.cancelled = err != io.EOF && b.w.ctx.Err() != nil
 	}
 	return n, err
 }
@@ -212,18 +244,14 @@ func (b *watchedBody) Close() error { return b.rc.Close() }
 // limits, inspection) has seen the whole body by then; a reply that is cut
 // for its size or runs out of time never gets that far.
 type peekedBody struct {
-	br    *bufio.Reader
-	wb    *watchedBody
-	ended bool
+	br *bufio.Reader
+	wb *watchedBody
 }
 
 func (b *peekedBody) Read(p []byte) (int, error) {
 	n, err := b.br.Read(p)
-	if err == io.EOF && !b.ended {
-		b.ended = true
-		if b.wb.w.onBodyEnd != nil {
-			b.wb.w.onBodyEnd()
-		}
+	if err == io.EOF {
+		b.wb.w.bodyEnded()
 	}
 	return n, err
 }

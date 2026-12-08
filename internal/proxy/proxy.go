@@ -532,7 +532,10 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// its call to the REST API.
 	if b.Config.Transport != "openapi" {
 		wctx, stop := awaitReply(r.Context(), info, requestTimeout(b.Config), func() { g.bodyFailed(info) })
-		defer stop()
+		defer func() {
+			stop()
+			info.reply.settle()
+		}()
 		r = r.WithContext(wctx)
 	}
 	// Clients that accept SSE may receive a long-lived stream, which must
@@ -991,9 +994,10 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// body that stalls past request_timeout or grows past a size limit is a
 	// failure, and a success counted here first would wipe the failures
 	// before it, so a backend that always stalls after its headers would
-	// never open the circuit. A body that ends early for another reason (the
-	// backend reset the connection, the client left) counts as neither. The
-	// late success only resets the failure count of a closed circuit: one
+	// never open the circuit. A reply the backend was still delivering when
+	// the request ended (the client left) counts as a success too (settle);
+	// a body the backend itself broke off counts as neither. The late
+	// success only resets the failure count of a closed circuit: one
 	// that has opened in the meantime stays open.
 	//
 	// The request that probes a half-open circuit is the exception, because

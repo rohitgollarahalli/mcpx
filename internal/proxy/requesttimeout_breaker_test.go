@@ -1,6 +1,7 @@
 package proxy_test
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net"
@@ -279,5 +280,56 @@ func TestServerErrorCutForSizeCountsOnce(t *testing.T) {
 	mb.mode.Store("ok")
 	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != 200 {
 		t.Errorf("ONE failed request (500 + over size limit) opened a circuit with failure_threshold 2: next got %d", a.status)
+	}
+}
+
+// A healthy reply whose client leaves in the middle of the body is still
+// proof that the backend is alive: it answered and was delivering when the
+// request ended. It must clear the failure count like any other good reply,
+// so a 500 before it and a 500 after it are not two failures in a row.
+func TestClientLeavingMidBodyStillCountsAsSuccess(t *testing.T) {
+	var mode atomic.Int32 // 0: 500, 1: a large good reply, 2: a small good reply
+	big := `{"jsonrpc":"2.0","id":7,"result":{"pad":"` + strings.Repeat("x", 8<<20) + `"}}`
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		switch mode.Load() {
+		case 0:
+			w.WriteHeader(http.StatusInternalServerError)
+		case 1:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, big)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{"ok":true}}`)
+		}
+	}))
+	t.Cleanup(be.Close)
+	front := cooldownGateway(t, httpServerConfig(be.URL, 5*time.Second), time.Minute)
+
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != http.StatusInternalServerError {
+		t.Fatalf("first request: %d", a.status)
+	}
+	mode.Store(1)
+	host := strings.TrimPrefix(front, "http://")
+	conn, err := net.Dial("tcp", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "POST /mcp/h HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", host, len(breakerCall), breakerCall)
+	line, _ := bufio.NewReader(conn).ReadString('\n')
+	conn.Close() // the client leaves with most of the body unread
+	if !strings.Contains(line, "200") {
+		t.Fatalf("status line %q", line)
+	}
+	mode.Store(0)
+	// The gateway notices the closed connection on a later write; give the
+	// request time to end before the next failure is counted.
+	time.Sleep(300 * time.Millisecond)
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); a.status != http.StatusInternalServerError {
+		t.Fatalf("third request: %d", a.status)
+	}
+	mode.Store(2)
+	if status, raw, _ := do(t, http.MethodPost, front+"/mcp/h", "application/json", breakerCall); status != http.StatusOK {
+		t.Fatalf("500, a good reply whose client left, 500: the circuit (failure_threshold 2) opened, next request got %d %s", status, raw)
 	}
 }

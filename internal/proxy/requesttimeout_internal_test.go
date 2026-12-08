@@ -248,3 +248,35 @@ func TestReplyWatchCutsAStalledBody(t *testing.T) {
 		t.Fatalf("context cause = %v, want the body timeout", context.Cause(ctx))
 	}
 }
+
+// The time is one budget for the whole reply: what the headers used up is
+// gone for the body. With half of it spent before the headers, a body that
+// stalls is cut after the other half, not after a full timeout more.
+func TestReplyWatchBodyGetsOnlyWhatTheHeadersLeft(t *testing.T) {
+	const timeout = time.Second
+	info := &reqInfo{server: "h"}
+	ctx, stop := awaitReply(context.Background(), info, timeout, nil)
+	defer stop()
+	start := time.Now()
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	go pw.Write([]byte("ab")) // then nothing
+	go func() { <-ctx.Done(); pr.CloseWithError(context.Cause(ctx)) }()
+
+	time.Sleep(timeout / 2) // the headers take half the time
+	resp := jsonResponse(pr)
+	defer resp.Body.Close()
+	if err := info.reply.started(resp); err != nil {
+		t.Fatal(err)
+	}
+	_, err := io.ReadAll(resp.Body)
+	var nr *noReplyError
+	if !errors.As(err, &nr) || !nr.body {
+		t.Fatalf("read error = %v", err)
+	}
+	// Cut at about 1s in all. A body that got a whole timeout of its own
+	// would be cut at 1.5s.
+	if d := time.Since(start); d < timeout-50*time.Millisecond || d > timeout+300*time.Millisecond {
+		t.Fatalf("cut %v after the request started, want about %v", d, timeout)
+	}
+}
