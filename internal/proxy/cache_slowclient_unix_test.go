@@ -185,31 +185,36 @@ func followerBehindStalledLeader(t *testing.T, front string, cs *cache.Store, he
 // client still gets the whole reply once it reads.
 func TestCacheFollowerIsServedWhileLeadersClientStalls(t *testing.T) {
 	reply := bigReply("")
-	be := newHeldBackend(t, lengthReply(http.StatusOK, reply))
-	front, cs, _ := slowClientGateway(t, config.ServerConfig{Transport: "http", URL: be.url}, slowOpts{})
+	// The sse transport is the http one under another name; both are run.
+	for _, transport := range []string{"http", "sse"} {
+		t.Run(transport, func(t *testing.T) {
+			be := newHeldBackend(t, lengthReply(http.StatusOK, reply))
+			front, cs, _ := slowClientGateway(t, config.ServerConfig{Transport: transport, URL: be.url}, slowOpts{})
 
-	a, leader := followerBehindStalledLeader(t, front, cs, func() bool { return be.calls.Load() == 1 }, func(net.Conn) { be.open() })
-	want := strings.Replace(reply, `"id":1`, `"id":7`, 1)
-	if a.err != nil || a.status != http.StatusOK || a.cache != "hit" || a.raw != want {
-		t.Fatalf("the backend answered, but the follower did not get the leader's reply: status %d, cache %q, err %v, %d bytes (want %d)", a.status, a.cache, a.err, len(a.raw), len(want))
-	}
-	if b := send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall); b.cache != "hit" || b.raw != want {
-		t.Errorf("a later request: status %d, cache %q, err %v; want the cached reply", b.status, b.cache, b.err)
-	}
-	if n := be.calls.Load(); n != 1 {
-		t.Errorf("backend was called %d times, want 1", n)
-	}
+			a, leader := followerBehindStalledLeader(t, front, cs, func() bool { return be.calls.Load() == 1 }, func(net.Conn) { be.open() })
+			want := strings.Replace(reply, `"id":1`, `"id":7`, 1)
+			if a.err != nil || a.status != http.StatusOK || a.cache != "hit" || a.raw != want {
+				t.Fatalf("the backend answered, but the follower did not get the leader's reply: status %d, cache %q, err %v, %d bytes (want %d)", a.status, a.cache, a.err, len(a.raw), len(want))
+			}
+			if b := send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall); b.cache != "hit" || b.raw != want {
+				t.Errorf("a later request: status %d, cache %q, err %v; want the cached reply", b.status, b.cache, b.err)
+			}
+			if n := be.calls.Load(); n != 1 {
+				t.Errorf("backend was called %d times, want 1", n)
+			}
 
-	// The leader's client starts to read: its reply is all there.
-	_ = leader.SetReadDeadline(time.Now().Add(10 * time.Second))
-	resp, err := http.ReadResponse(bufio.NewReader(leader), nil)
-	if err != nil {
-		t.Fatalf("leader's reply: %v", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get(proxy.CacheHeader) != "miss" || string(body) != reply {
-		t.Fatalf("leader's reply: status %d, cache %q, err %v, %d bytes (want %d)", resp.StatusCode, resp.Header.Get(proxy.CacheHeader), err, len(body), len(reply))
+			// The leader's client starts to read: its reply is all there.
+			_ = leader.SetReadDeadline(time.Now().Add(10 * time.Second))
+			resp, err := http.ReadResponse(bufio.NewReader(leader), nil)
+			if err != nil {
+				t.Fatalf("leader's reply: %v", err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK || resp.Header.Get(proxy.CacheHeader) != "miss" || string(body) != reply {
+				t.Fatalf("leader's reply: status %d, cache %q, err %v, %d bytes (want %d)", resp.StatusCode, resp.Header.Get(proxy.CacheHeader), err, len(body), len(reply))
+			}
+		})
 	}
 }
 
