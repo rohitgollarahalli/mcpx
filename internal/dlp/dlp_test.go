@@ -311,13 +311,16 @@ func TestRedactedKeyAfterSuffixedLiteral(t *testing.T) {
 	}
 }
 
-// TestManyRedactedKeysIsLinear times two sizes of the same input and compares
-// them, so a slow or busy machine does not fail it. Ten times the keys should
-// take about ten times as long; quadratic work takes about a hundred.
+// TestManyRedactedKeysIsLinear redacts the same number of keys twice: as 64
+// small objects, then as one object 64 times their size. Linear work takes
+// about as long both ways, quadratic work up to 64 times as long for the one
+// object. Both timings are about equally long, so a slow or busy machine
+// affects them alike. A mildly quadratic step, cheap next to the rest of the
+// work at these sizes, is not caught.
 func TestManyRedactedKeysIsLinear(t *testing.T) {
-	const small, large, maxRatio = 2000, 20000, 40
+	const parts, maxRatio = 64, 6
 	s := scanner(t, nil)
-	redact := func(n int) ([]byte, time.Duration) {
+	object := func(n int) []byte {
 		var b strings.Builder
 		b.WriteString("{")
 		for i := 0; i < n; i++ {
@@ -327,35 +330,42 @@ func TestManyRedactedKeysIsLinear(t *testing.T) {
 			fmt.Fprintf(&b, `"AKIA%016d":1`, i)
 		}
 		b.WriteString("}")
-		raw := []byte(b.String())
+		return []byte(b.String())
+	}
+	redact := func(raw []byte, times int) (out []byte, d time.Duration) {
 		runtime.GC() // keep earlier garbage out of the timing
 		start := time.Now()
-		out, _, err := s.RedactJSON(raw)
-		d := time.Since(start)
-		if err != nil {
-			t.Fatal(err)
+		for i := 0; i < times; i++ {
+			var err error
+			if out, _, err = s.RedactJSON(raw); err != nil {
+				t.Fatal(err)
+			}
 		}
-		return out, d
+		return out, time.Since(start)
 	}
-	// Best of several runs. The floor is for coarse clocks.
-	_, base := redact(small)
-	for i := 0; i < 4; i++ {
-		_, d := redact(small)
-		base = min(base, d)
-	}
-	base = max(base, time.Millisecond)
-	// The large size is retried only while it is over the limit.
-	out, best := redact(large)
-	for i := 0; i < 2 && best > maxRatio*base; i++ {
-		_, d := redact(large)
-		best = min(best, d)
-	}
-	if best > maxRatio*base {
-		t.Fatalf("not linear: %d keys took %v, %d keys took %v (limit %dx)", small, base, large, best, maxRatio)
-	}
-	var m map[string]any
-	if json.Unmarshal(out, &m) != nil || len(m) != large {
-		t.Fatalf("keys lost: %d", len(m))
+	// The smaller size goes first, so that strongly quadratic code fails
+	// there instead of running for minutes at the larger one.
+	for _, n := range []int{8000, 64000} {
+		small, large := object(n/parts), object(n)
+		var out []byte
+		// A noisy round is retried: it takes three slow rounds to fail, or one
+		// that is far over the limit.
+		for round := 1; ; round++ {
+			_, base := redact(small, parts)
+			base = max(base, 20*time.Millisecond) // above a coarse clock's tick
+			o, d := redact(large, 1)
+			out = o
+			if d <= maxRatio*base {
+				break
+			}
+			if round == 3 || d > 3*maxRatio*base {
+				t.Fatalf("not linear: %d keys in %d objects took %v, in one object %v (limit %dx)", n, parts, base, d, maxRatio)
+			}
+		}
+		var m map[string]any
+		if json.Unmarshal(out, &m) != nil || len(m) != n {
+			t.Fatalf("keys lost: %d of %d", len(m), n)
+		}
 	}
 }
 
