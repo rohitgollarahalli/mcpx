@@ -2,6 +2,8 @@ package scan
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -56,6 +58,26 @@ func TestUnpinnedPackage(t *testing.T) {
 		{"file: spec", stdioServer("npx", "file:../server"), ""},
 		{"git spec out of scope", stdioServer("npx", "github:org/server"), ""},
 		{"plain node", stdioServer("node", "server.js"), ""},
+		// value flags found in review: their values are not the package
+		{"docker --memory-swap", stdioServer("docker", "run", "--rm", "-i", "--memory-swap", "512m", "img:1.0"), ""},
+		{"docker --link", stdioServer("docker", "run", "-i", "--link", "db:db", "acme/img"), "acme/img"},
+		{"docker --sysctl", stdioServer("docker", "run", "--sysctl", "net.x=1", "acme/img"), "acme/img"},
+		{"docker --volumes-from", stdioServer("docker", "run", "--volumes-from", "data", "acme/img"), "acme/img"},
+		{"docker --expose", stdioServer("docker", "run", "--expose", "80", "acme/img"), "acme/img"},
+		{"docker --pids-limit", stdioServer("docker", "run", "--pids-limit", "10", "acme/img"), "acme/img"},
+		{"docker --cpu-shares", stdioServer("docker", "run", "--cpu-shares", "2", "acme/img"), "acme/img"},
+		{"docker bundled -ie value", stdioServer("docker", "run", "-ie", "TOKEN=s3cret", "acme/img:1.0"), ""},
+		{"docker bundled -itv value", stdioServer("docker", "run", "-itv", "/a:/b", "acme/img"), "acme/img"},
+		{"docker attached -eKEY=v", stdioServer("docker", "run", "-i", "-eTOKEN=s3cret", "acme/img"), "acme/img"},
+		{"npx --prefix", stdioServer("npx", "--prefix", "/tmp", "pkg"), "pkg"},
+		{"npx --loglevel", stdioServer("npx", "--loglevel", "silent", "pkg"), "pkg"},
+		{"npx github shorthand", stdioServer("npx", "-y", "user/repo"), ""},
+		{"npx templated version", stdioServer("npx", "pkg@${VER}"), "pkg@${VER}"},
+		{"uvx -i", stdioServer("uvx", "-i", "https://host/simple", "pkg"), "pkg"},
+		{"uvx --keyring-provider", stdioServer("uvx", "--keyring-provider", "subprocess", "srv==1.0.0"), ""},
+		{"uvx --refresh-package", stdioServer("uvx", "--refresh-package", "x", "pkg"), "pkg"},
+		{"uvx name@version", stdioServer("uvx", "pkg@1.2.3"), ""},
+		{"unknown flag value is not echoed", stdioServer("docker", "run", "--made-up-flag", "TOKEN=s3cret", "acme/img"), ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,13 +141,14 @@ func TestConfigFindingsNeverLeakSecrets(t *testing.T) {
 			Headers: map[string]string{"Authorization": "Bearer s3cr3t-header"}},
 		{Name: "local", Transport: "stdio", Command: "npx", Args: []string{"-y", "srv"},
 			Env: map[string]string{"API_KEY": "envs3cr3t"}},
+		{Name: "docker", Transport: "stdio", Command: "docker", Args: []string{"run", "-ie", "TOKEN=envs3cr3t", "acme/img"}},
 	}
 	var all []Finding
 	for _, s := range servers {
 		all = append(all, AnalyzeServer(s)...)
 	}
-	if len(all) != 2 {
-		t.Fatalf("want 2 findings, got %+v", all)
+	if len(all) != 3 {
+		t.Fatalf("want 3 findings, got %+v", all)
 	}
 	raw, err := json.Marshal(all)
 	if err != nil {
@@ -152,5 +175,43 @@ func TestAnalyzeRunsConfigRulesForFailedAndSkippedServers(t *testing.T) {
 	}
 	if got := strings.Join(ids, ","); got != "broken:MCPX014,skipped:MCPX015" {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestOpenAPIEntryKeepsHeadersForInsecureTransport(t *testing.T) {
+	dir := t.TempDir()
+	spec, err := os.ReadFile(filepath.Join("..", "..", "examples", "openapi", "notes.openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.openapi.yaml"), spec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `servers:
+  - name: notes
+    transport: openapi
+    url: http://notes.internal:3002
+    headers:
+      Authorization: "Bearer s3cr3t-openapi"
+    openapi:
+      spec: notes.openapi.yaml
+`
+	path := filepath.Join(dir, "mcpx.yaml")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	servers, err := loadMCPXConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 1 || servers[0].Skip == "" {
+		t.Fatalf("want one skipped openapi server, got %+v", servers)
+	}
+	got := AnalyzeServer(servers[0])
+	if len(got) != 1 || got[0].RuleID != "MCPX015" || got[0].Severity != SevHigh {
+		t.Fatalf("want one high MCPX015, got %+v", got)
+	}
+	if strings.Contains(got[0].Message+got[0].Evidence, "s3cr3t-openapi") {
+		t.Fatalf("finding leaks the header value: %+v", got[0])
 	}
 }

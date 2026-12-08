@@ -128,12 +128,16 @@ Pin an exact version:
 
 - npm style: `name@1.2.3` or `@scope/name@1.2.3`. A bare name, `@latest`, a
   tag such as `@next` and ranges such as `@^1` are not pinned.
-- Python style: `name==1.2.3`, or `uvx --from name==1.2.3 cmd`. `@latest` and
-  ranges such as `>=1.0` are not pinned.
+- Python style: `name==1.2.3`, `uvx --from name==1.2.3 cmd`, or uvx's
+  `name@1.2.3`. `@latest` and ranges such as `>=1.0` are not pinned.
 - Docker: `image@sha256:<digest>`, or a tag other than `latest` such as
   `image:1.4.2`. A digest is the stronger pin, because a tag can be moved.
 
-A local path or `file:` reference is not a package and is not reported.
+A local path, a `file:` reference, a git or URL spec and npm's `user/repo`
+GitHub shorthand are not registry packages and are not reported. A version
+taken from a variable, such as `pkg@${VER}`, cannot be checked and is reported
+as unpinned. Only an argument that reads as a package or image name is ever
+reported, so the value of a flag scan does not know is never shown.
 
 ## MCPX015 insecure-transport
 

@@ -36,6 +36,12 @@ var (
 	releaseNumber = regexp.MustCompile(`^\d+(?:\.\d+)*$`)
 	// Everything from the first version operator or extras bracket on.
 	pythonSpecTail = regexp.MustCompile(`[<>=!~\[ ].*$`)
+
+	// Backstops: a candidate is reported only when it reads as a package or image reference,
+	// so the value of a flag missing from the lists below is never echoed into a finding.
+	npmSpec    = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*(?:@[A-Za-z0-9._~^<>=|*+${} -]+)?$`)
+	pythonSpec = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9,._ -]*\])?(?:\s*(?:===?|~=|!=|<=|>=|<|>|@)\s*[A-Za-z0-9.*+!,<>=~${} -]*)?$`)
+	imageRef   = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$`)
 )
 
 // launcher describes how a package runner takes its package argument.
@@ -46,16 +52,48 @@ type launcher struct {
 	pkgFlags   map[string]bool // flags whose value is the package itself (npx -p, uvx --from)
 }
 
+// Flags that take a value, per launcher, from each tool's --help. Flags not listed are taken to be
+// booleans; if one is missing, the backstop regexps above keep its value out of the report.
 var (
-	npmLauncher = launcher{style: "npm",
-		valueFlags: set("-c", "--call", "--node-options", "--registry", "--cache", "--userconfig", "-w", "--workspace", "--shell-mode"),
+	// npx (npm exec) and bunx.
+	npxLauncher = launcher{style: "npm",
+		valueFlags: set("-c", "--call", "--shell", "--script-shell", "-w", "--workspace", "--prefix", "--loglevel",
+			"--registry", "--cache", "--userconfig", "--globalconfig", "--node-options", "--scope", "--include",
+			"--omit", "--location", "--tag", "--before"),
+		pkgFlags: set("-p", "--package")}
+	// pnpm dlx and yarn dlx (their -c/--shell-mode is a boolean).
+	dlxLauncher = launcher{style: "npm",
+		valueFlags: set("--allow-build", "--reporter", "--dir", "-C", "--registry", "--loglevel"),
 		pkgFlags:   set("-p", "--package")}
+	// uvx / uv tool run and pipx run.
 	pythonLauncher = launcher{style: "python",
-		valueFlags: set("--with", "-w", "--with-requirements", "--python", "-p", "--index", "--index-url", "--default-index", "--extra-index-url", "--find-links", "-f", "--constraints", "-c", "--overrides", "--directory", "--project", "--config-file", "--env-file", "--pip-args", "--index-strategy", "--python-preference", "--cache-dir"),
-		pkgFlags:   set("--from", "--spec")}
-	dockerLauncher = launcher{name: "docker run", style: "docker",
-		valueFlags: set("-e", "--env", "--env-file", "-v", "--volume", "--mount", "-p", "--publish", "--name", "--network", "--net", "-w", "--workdir", "-u", "--user", "-l", "--label", "--entrypoint", "--platform", "-h", "--hostname", "-m", "--memory", "--cpus", "--add-host", "--cap-add", "--cap-drop", "--security-opt", "--device", "--pull", "--restart", "--log-driver", "--log-opt", "--ulimit", "--tmpfs", "--dns", "--label-file", "--cidfile", "--runtime", "--shm-size", "--gpus", "--ipc", "--pid", "--userns", "--group-add", "--stop-signal", "--stop-timeout", "--health-cmd", "--init-path", "-a", "--attach"),
-		pkgFlags:   set()}
+		valueFlags: set("--with", "-w", "--with-editable", "--with-requirements", "--python", "-p", "--index",
+			"--index-url", "-i", "--default-index", "--extra-index-url", "--find-links", "-f", "--index-strategy",
+			"--keyring-provider", "--resolution", "--prerelease", "--fork-strategy", "--exclude-newer",
+			"--exclude-newer-package", "--constraints", "-c", "--overrides", "--build-constraints", "-b",
+			"--no-build-package", "--no-binary-package", "--no-build-isolation-package", "--refresh-package",
+			"--reinstall-package", "--upgrade-package", "-P", "--link-mode", "--config-setting", "-C",
+			"--python-preference", "--python-platform", "--directory", "--project", "--config-file", "--cache-dir",
+			"--color", "--allow-insecure-host", "--env-file", "--torch-backend", "--pip-args", "--backend",
+			"--preinstall"),
+		pkgFlags: set("--from", "--spec")}
+	// docker run / podman run.
+	dockerLauncher = launcher{style: "docker",
+		valueFlags: set("-a", "--attach", "--add-host", "--annotation", "--blkio-weight", "--blkio-weight-device",
+			"--cap-add", "--cap-drop", "--cgroup-parent", "--cgroupns", "--cidfile", "--cpu-period", "--cpu-quota",
+			"--cpu-rt-period", "--cpu-rt-runtime", "-c", "--cpu-shares", "--cpus", "--cpuset-cpus", "--cpuset-mems",
+			"--detach-keys", "--device", "--device-cgroup-rule", "--device-read-bps", "--device-read-iops",
+			"--device-write-bps", "--device-write-iops", "--dns", "--dns-option", "--dns-search", "--domainname",
+			"--entrypoint", "-e", "--env", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd",
+			"--health-interval", "--health-retries", "--health-start-interval", "--health-start-period",
+			"--health-timeout", "-h", "--hostname", "--ip", "--ip6", "--ipc", "--isolation", "--kernel-memory", "-l",
+			"--label", "--label-file", "--link", "--link-local-ip", "--log-driver", "--log-opt", "--mac-address", "-m",
+			"--memory", "--memory-reservation", "--memory-swap", "--memory-swappiness", "--mount", "--name",
+			"--network", "--net", "--network-alias", "--net-alias", "--oom-score-adj", "--pid", "--pids-limit",
+			"--platform", "-p", "--publish", "--pull", "--restart", "--runtime", "--security-opt", "--shm-size",
+			"--stop-signal", "--stop-timeout", "--storage-opt", "--sysctl", "--tmpfs", "--ulimit", "-u", "--user",
+			"--userns", "--uts", "-v", "--volume", "--volume-driver", "--volumes-from", "-w", "--workdir"),
+		pkgFlags: set()}
 )
 
 func set(items ...string) map[string]bool {
@@ -104,11 +142,11 @@ func detectLauncher(prog string, args []string) (launcher, []string, bool) {
 	}
 	switch {
 	case prog == "npx" || prog == "bunx":
-		l := npmLauncher
+		l := npxLauncher
 		l.name = prog
 		return l, args, true
 	case (prog == "pnpm" || prog == "yarn") && sub(1, "dlx"):
-		l := npmLauncher
+		l := dlxLauncher
 		l.name = prog + " dlx"
 		return l, args[1:], true
 	case prog == "uvx":
@@ -144,6 +182,30 @@ func packageArg(l launcher, args []string) string {
 		if !strings.HasPrefix(a, "-") || a == "-" {
 			return a
 		}
+		if !strings.HasPrefix(a, "--") && len(a) > 2 {
+			// A bundle of short flags (-it, -ie VALUE, -itv VALUE) or a value attached to a short
+			// flag (-eKEY=v, -pPKG). The first letter that takes a value ends the bundle: the rest of
+			// the word is its value, or the next argument is when nothing follows the letter.
+			for j := 1; j < len(a); j++ {
+				f := "-" + a[j:j+1]
+				if l.pkgFlags[f] {
+					if j+1 < len(a) {
+						return strings.TrimPrefix(a[j+1:], "=")
+					}
+					if i+1 < len(args) {
+						return args[i+1]
+					}
+					return ""
+				}
+				if l.valueFlags[f] {
+					if j+1 == len(a) {
+						i++ // its value is the next argument
+					}
+					break
+				}
+			}
+			continue
+		}
 		name, value, hasValue := strings.Cut(a, "=")
 		if l.pkgFlags[name] {
 			if hasValue {
@@ -172,6 +234,23 @@ func isLocalPath(spec string) bool {
 func isRemoteSpec(spec string) bool {
 	return strings.Contains(spec, "://") || strings.HasPrefix(spec, "git+") ||
 		strings.HasPrefix(spec, "github:") || strings.HasPrefix(spec, "gitlab:") || strings.HasPrefix(spec, "bitbucket:")
+}
+
+// looksLikePackage is the backstop: only a candidate shaped like a package or image reference for
+// the launcher's ecosystem is reported, and npm's user/repo GitHub shorthand is a git spec.
+func looksLikePackage(style, spec string) bool {
+	switch style {
+	case "npm":
+		if !strings.HasPrefix(spec, "@") && strings.Contains(spec, "/") {
+			return false // user/repo is npm's GitHub shorthand
+		}
+		return npmSpec.MatchString(spec)
+	case "python":
+		return pythonSpec.MatchString(spec)
+	case "docker":
+		return imageRef.MatchString(spec)
+	}
+	return false
 }
 
 // npmPinned splits name@version (minding a leading @scope/) and checks for an exact version.
@@ -215,7 +294,7 @@ func unpinnedPackage(s Server) (Finding, bool) {
 		return Finding{}, false
 	}
 	spec := packageArg(l, rest)
-	if spec == "" || isLocalPath(spec) || isRemoteSpec(spec) {
+	if spec == "" || isLocalPath(spec) || isRemoteSpec(spec) || !looksLikePackage(l.style, spec) {
 		return Finding{}, false
 	}
 	var name, pin string
