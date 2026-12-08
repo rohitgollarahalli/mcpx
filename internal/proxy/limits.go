@@ -34,7 +34,12 @@ func (g *Gateway) limitResponse(resp *http.Response, info *reqInfo) error {
 		g.recordBackendFailure(info.server)
 		return blockReply(resp, info, "reply blocked: "+reason, "reply blocked: "+reason)
 	}
-	onHit := func() { g.recordBackendFailure(info.server) }
+	onHit := func() {
+		if info.reply != nil {
+			info.reply.failed = true
+		}
+		g.recordBackendFailure(info.server)
+	}
 	if isEventStream(resp.Header.Get("Content-Type")) {
 		resp.Body = &sseCapBody{rc: resp.Body, limit: g.limits.MaxSSEEventBytes, info: info, onHit: onHit}
 		return nil

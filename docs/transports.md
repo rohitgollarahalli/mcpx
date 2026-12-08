@@ -34,11 +34,19 @@ Request bodies must be exactly one strictly parsed JSON-RPC message. These are r
 
 ## Timeouts
 
-`request_timeout` is set per server and says how long the gateway waits for that server's reply to one request. Unset or `0` means `30s`; a negative value is a config error.
+`request_timeout` is set per server and says how long the gateway waits for that server's reply to one request. Unset or `0` means `30s`; a negative value is a config error. A reload applies a changed value to the next request.
 
 - `stdio`: a call with no reply in that time, counted from when the request has been written to the server, fails with a `502` JSON-RPC error. The same value limits a stalled write (see [Stdio Transport](#stdio-transport-local-mcp-servers)).
 - `openapi`: it bounds the call to the REST API. A timeout is a backend failure (`502`).
-- `http` and `sse`: the wait itself is not bounded yet (#182). The value still sets how long a reply may take to be written, as described next.
+- `http` and `sse`: the backend has that long to answer. The time counts from when the gateway forwards the request, so it includes connecting to the backend. What it covers depends on the reply:
+  - An event stream (`Content-Type: text/event-stream`) only has to start in time, which means the backend has to send its response headers. After that `request_timeout` is over: a stream that has started is never cut by it, however long it stays open.
+  - Any other reply, such as a plain JSON one, has to arrive whole in that time: headers and body.
+
+  When no headers have come in time, or headers but no byte of the body, the gateway drops the backend request and answers `502` with a JSON-RPC error that carries the request id: `no reply from server "<name>" within <time> (request_timeout)`, or `reply from server "<name>" was not complete within <time> (request_timeout)`. A request that is not a JSON-RPC message (a `GET` that opens a stream) gets the same message in the plain error envelope. When a body stops in the middle, the status line has usually gone to the client already, so the gateway can only close the connection; the client sees a reply that was cut off. If the gateway was still holding the whole reply (it does that to check it, see below), the client gets the `502`. Each of these counts as a backend failure for the circuit breaker.
+
+  Only the time the gateway spends waiting for the backend counts. Time it spends writing a large reply to a client that reads slowly does not, so a slow client is not counted against the backend.
+
+  A backend that sends nothing, not even headers, until a slow tool has finished needs a `request_timeout` longer than its slowest call. This holds whether it then answers with JSON or with a stream.
 
 The gateway's HTTP server gives every request 60 seconds, counted from when the request headers were read, to finish writing its reply. A reply that was not written by then is lost: the connection is closed and the client gets nothing. So that a larger `request_timeout` can work, the gateway moves this deadline for a request once it has passed authentication, rate limiting and policy:
 
@@ -50,15 +58,19 @@ The gateway's HTTP server gives every request 60 seconds, counted from when the 
 
 A request for a cached tool can wait for another request that is already making the same call. If that request brings back nothing to share, the waiting one calls the server itself, and its time starts again at that moment: the deadline becomes the full time from then, whenever that is later than the deadline the request already has. This also happens when the time is 60 seconds or less, because the wait has used up part of the server's 60 seconds. Such a request can hold its connection for the wait plus its own time. For a `stdio` or `openapi` server the wait is at most `request_timeout`, so with the defaults a client that reads slowly can hold such a connection for up to 90 seconds (30 seconds of waiting plus 60), where it was 60 before.
 
-A waiting request that is handed the other request's reply does not call the server, and keeps the deadline it has. For an `http` or `sse` server, where the wait is not bounded yet (#182), that reply can come after the deadline and is then lost: with the default `request_timeout`, when the other request took more than 60 seconds. This is the one case where a reply that arrives with the cache off is lost with the cache on. It will be fixed together with #182.
+A waiting request that is handed the other request's reply does not call the server, and keeps the deadline it has. That is always enough. A reply is only shared when the other request received it whole, which takes at most `request_timeout` for every transport, and the waiting request arrived later than the other one, with a deadline of at least `request_timeout` plus 30 seconds.
 
 A request that sends `Accept: text/event-stream` and is forwarded to an `http`, `sse` or `openapi` server has its write deadline removed at that point, as before, so a stream can stay open. MCP clients send that header on every request. A request that is not forwarded keeps its deadline whatever it accepts: one answered from the response cache, or refused with `503` for an open circuit. A `stdio` server never streams, so its requests always have a deadline.
 
-With `inspection.dlp` checking results, the gateway also reads a plain JSON `tools/call` reply from an `http` or `sse` server whole before it writes it. No timeout bounds that read yet, so no time is added for it. Like the wait for the backend (#182), a body that keeps arriving after `request_timeout` plus 30 seconds can still be lost.
+With `inspection.dlp` checking results, the gateway also reads a plain JSON `tools/call` reply from an `http` or `sse` server whole before it writes it. No time is added for that read, and none is needed: `request_timeout` covers the whole of such a reply. The same holds for the replies read whole for `inspection.tool_results`, pinning and list filtering: `inspection.tools_list_timeout` still limits those reads, counted from the response headers, but for a plain reply from an `http` or `sse` server `request_timeout` now ends them first if it is used up.
 
 The deadline counts `request_timeout` once. A `stdio` call that also spent a long time writing a large request to a server that reads slowly, or waiting behind such a write, can take longer than that, and its reply can then still be lost.
 
 A larger `request_timeout` also means a client that reads its reply slowly can hold a connection for that much longer. Only requests that were let through get the longer deadline.
+
+### Shutdown
+
+On `SIGINT` or `SIGTERM` the gateway stops accepting connections and gives open requests 5 seconds to finish. After that it ends the ones that are still open: a call that is waiting for a backend is answered with `502`, and an open event stream is closed. Then it exits, at most 10 seconds after the signal.
 
 ## Size limits
 
