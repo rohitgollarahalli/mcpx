@@ -177,8 +177,9 @@ func (g *Gateway) storeCacheable(op *cacheOp, status int, contentType string, bo
 type captureWriter struct {
 	http.ResponseWriter
 	max int
-	// onGiveUp is called once, when buffering is abandoned and before
-	// anything is written to the client: from then on nothing will be cached.
+	// onGiveUp is called once, when buffering is abandoned and before the
+	// reply's status line or any of its body is written to the client: from
+	// then on nothing will be cached.
 	// The proxy can call Flush from its flush timer's goroutine, so it may run
 	// there; the proxy never calls Write and Flush at the same time.
 	onGiveUp func()
@@ -196,6 +197,13 @@ func newCaptureWriter(w http.ResponseWriter, max int, onGiveUp func()) *captureW
 
 func (c *captureWriter) WriteHeader(code int) {
 	if c.wroteHeader {
+		return
+	}
+	// An informational response (103 Early Hints) comes before the reply
+	// and is not its status: pass it on and keep waiting for the real one.
+	// statusWriter draws the same line.
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		c.ResponseWriter.WriteHeader(code)
 		return
 	}
 	c.wroteHeader = true
@@ -242,6 +250,7 @@ func (c *captureWriter) stopBuffering() {
 		return
 	}
 	c.passthrough = true
+	// First, before the status line: nothing below may hold this up.
 	if c.onGiveUp != nil {
 		c.onGiveUp()
 	}

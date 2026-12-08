@@ -1,11 +1,67 @@
 package proxy
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/rohitgollarahalli/mcpx/internal/cache"
 )
+
+// headerCounter counts the status lines a handler sends.
+type headerCounter struct {
+	*httptest.ResponseRecorder
+	headers int
+}
+
+func (h *headerCounter) WriteHeader(code int) {
+	h.headers++
+	h.ResponseRecorder.WriteHeader(code)
+}
+
+// flightHeld reports whether key still has a leader: a second Lead with a
+// context that is already over comes back at once as a follower then, and
+// would become the leader otherwise.
+func flightHeld(cs *cache.Store, key string) bool {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	lead, _ := cs.Lead(ctx, key)
+	if lead {
+		cs.Release(key, nil)
+	}
+	return !lead
+}
+
+// Only the request that leads a flight may end it. A follower that got
+// nothing from its leader calls the backend itself and carries a cache op
+// too; when it ends, the flight on its key belongs to someone else.
+func TestReleaseFlightIsOnlyForTheLeader(t *testing.T) {
+	cs := cache.New(cache.Config{}, true)
+	g := &Gateway{cache: cs}
+	if lead, _ := cs.Lead(context.Background(), "k"); !lead {
+		t.Fatal("test should lead the flight")
+	}
+	g.releaseFlight(nil, nil)
+	g.releaseFlight(&cacheOp{key: "k"}, nil)
+	if !flightHeld(cs, "k") {
+		t.Fatal("a request that does not lead the flight ended it")
+	}
+	op := &cacheOp{key: "k", lead: true}
+	g.releaseFlight(op, nil)
+	if flightHeld(cs, "k") {
+		t.Fatal("the leader did not end its flight")
+	}
+	// The key is led again, by someone else; the old leader is done with it.
+	if lead, _ := cs.Lead(context.Background(), "k"); !lead {
+		t.Fatal("test should lead the second flight")
+	}
+	g.releaseFlight(op, nil)
+	if !flightHeld(cs, "k") {
+		t.Fatal("a leader that had already released ended a later flight")
+	}
+}
 
 // A reply that will not be cached must not be held in memory: from the moment
 // the capture writer gives up, everything it has and everything that follows
@@ -40,15 +96,18 @@ func TestCaptureWriterGivesUpBeforeWritingToTheClient(t *testing.T) {
 		}, chunk},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			gaveUp, sentBefore := 0, -1
+			rec := &headerCounter{ResponseRecorder: httptest.NewRecorder()}
+			gaveUp, sentBefore, headersBefore := 0, -1, -1
 			c := newCaptureWriter(rec, 250, func() {
 				gaveUp++
-				sentBefore = rec.Body.Len()
+				sentBefore, headersBefore = rec.Body.Len(), rec.headers
 			})
 			tc.do(c)
-			if gaveUp != 1 || sentBefore != 0 {
-				t.Errorf("gave up %d times with %d bytes already sent; want once, before the first byte", gaveUp, sentBefore)
+			if gaveUp != 1 || sentBefore != 0 || headersBefore != 0 {
+				t.Errorf("gave up %d times, with %d status lines and %d bytes already sent; want once, before the status line", gaveUp, headersBefore, sentBefore)
+			}
+			if rec.headers != 1 {
+				t.Errorf("%d status lines were sent, want 1", rec.headers)
 			}
 			if got := rec.Body.String(); got != tc.want {
 				t.Errorf("client was sent %d bytes, want %d: the rest is still held", len(got), len(tc.want))

@@ -68,6 +68,11 @@ type Backend struct {
 	Config config.ServerConfig
 }
 
+// replyFlushInterval is the reverse proxies' FlushInterval. It is a variable
+// only so that a test can switch the flush timer off (SetReplyFlushInterval
+// in export_test.go); it is read when a gateway is built.
+var replyFlushInterval = 100 * time.Millisecond
+
 // ctxKey is the private type for request-scoped values the gateway threads
 // through the reverse proxy into ModifyResponse.
 type ctxKey int
@@ -194,7 +199,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// gateway: it has to arrive whole within request_timeout (see
 			// replyWatch). MCP's Streamable HTTP streams only as
 			// text/event-stream.
-			p.FlushInterval = 100 * time.Millisecond
+			p.FlushInterval = replyFlushInterval
 			serverName := sc.Name
 			p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 				nr := noReply(r.Context(), err)
