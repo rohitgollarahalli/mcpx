@@ -480,11 +480,11 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			// starts here.
 			g.restartWriteDeadline(w, r, b, mreq, start)
 		}
-		if cop.lead {
-			// Release exactly once, whatever happens below: a follower blocked
-			// on this key must never be stranded by an early return or panic.
-			defer func() { g.cache.Release(cop.key, cop.stored) }()
-		}
+		// Release whatever happens below: a follower blocked on this key
+		// must never be stranded by an early return or panic. The paths that
+		// produce a reply release earlier, before they write it to the
+		// client; this is then a no-op.
+		defer g.releaseFlight(cop, nil)
 	}
 	// Fail fast while the backend's circuit is open instead of queueing
 	// requests against a dead upstream.
@@ -570,9 +570,14 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if cop != nil && cop.lead {
-		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes())
+		// A reply that will not be cached (a stream, an error status, a body
+		// over cache.max_body_bytes) lets the followers go the moment that is
+		// known; a reply that is cached lets them go with the entry once the
+		// proxy has read it whole. Either way that is before the reply is
+		// written to this request's own client, which may be slow to read it.
+		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes(), func() { g.releaseFlight(cop, nil) })
 		b.Proxy.ServeHTTP(cw, r)
-		cop.stored = g.storeCacheable(cop, cw.status, cw.Header().Get("Content-Type"), cw.body())
+		g.releaseFlight(cop, g.storeCacheable(cop, cw.status, cw.Header().Get("Content-Type"), cw.body()))
 		cw.finish()
 	} else {
 		b.Proxy.ServeHTTP(sw, r)
@@ -957,7 +962,9 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 	if cop != nil {
 		w.Header().Set(CacheHeader, "miss")
 		if cop.lead {
-			cop.stored = g.storeCacheable(cop, http.StatusOK, "application/json", respBody)
+			// Before the write below, so a client that is slow to read the
+			// reply does not keep the followers waiting.
+			g.releaseFlight(cop, g.storeCacheable(cop, http.StatusOK, "application/json", respBody))
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

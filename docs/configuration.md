@@ -417,7 +417,7 @@ Every response carries `X-Mcpx-Cache: hit|miss`, and hits also carry an `Age` he
 
 Entries are keyed by **server + tool + client identity + canonical arguments**, so two clients with different per-client policies never share one, and argument key order doesn't split entries. Cached bodies are re-pointed at the current request's JSON-RPC `id` before being served, so a client always sees a reply to the request it actually sent.
 
-Concurrent identical misses are collapsed by **single-flight**: the first caller fetches, the rest wait and share its result rather than stampeding the backend. A waiter whose client disconnects stops waiting instead of outliving its request.
+Concurrent identical misses are collapsed by **single-flight**: the first caller fetches, the rest wait and share its result rather than stampeding the backend. They get the result as soon as the gateway has it whole from the backend, before it is written to the first caller, so a first caller that reads its reply slowly does not hold up the others. If the reply turns out to be one that is never cached (a stream, a non-`200` status, a body past `max_body_bytes`), the waiters stop waiting at that point and each call the backend themselves. A waiter whose client disconnects stops waiting instead of outliving its request.
 
 Because a hit costs the backend nothing, the cache sits *in front of* the circuit breaker: cached tools keep answering while a backend is down.
 
