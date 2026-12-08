@@ -261,11 +261,15 @@ func main() {
 }
 
 const (
-	// shutdownLimit is how long a graceful shutdown may take in all.
+	// shutdownLimit is how long the HTTP server gets to shut down gracefully.
+	// Closing stdio servers, flushing traces and closing the audit log come
+	// after it and can add a few seconds.
 	shutdownLimit = 10 * time.Second
 	// shutdownGrace is how long open requests get to finish by themselves
-	// once a shutdown has begun.
-	shutdownGrace = 5 * time.Second
+	// once a shutdown has begun. It is close to the limit on purpose: a
+	// request that would have finished inside the limit still gets its
+	// answer, and the last second is for answering the ones that are ended.
+	shutdownGrace = 9 * time.Second
 )
 
 // shutdownServer stops srv gracefully: it stops accepting connections and
@@ -274,8 +278,8 @@ const (
 // by default) for its backend, and an event stream has no end. So after
 // grace, cancelRequests cancels the context of every request that is still
 // open. A call that is waiting for a backend then fails with a 502 and a
-// stream is closed, which lets the shutdown finish inside its limit instead
-// of running into it and dropping those connections without an answer (#182).
+// stream is closed, which lets the server finish inside its limit instead of
+// running into it and dropping those connections without an answer (#182).
 func shutdownServer(ctx context.Context, srv *http.Server, cancelRequests context.CancelFunc, grace time.Duration) error {
 	t := time.AfterFunc(grace, cancelRequests)
 	defer t.Stop()

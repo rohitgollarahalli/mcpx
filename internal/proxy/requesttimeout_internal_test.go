@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,49 @@ func TestHTTPRequestTimeoutDefaultsTo30s(t *testing.T) {
 	}
 }
 
+// An openapi server sits behind the same reverse proxy as an http server but
+// is not put under the watch: it applies request_timeout itself, to its call
+// to the REST API, and answers with its own error.
+func TestOpenAPIServerIsNotWatched(t *testing.T) {
+	spec := filepath.Join(t.TempDir(), "api.json")
+	if err := os.WriteFile(spec, []byte(`{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/x":{"get":{"operationId":"getX"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Servers: []config.ServerConfig{
+		{Name: "api", Transport: "openapi", URL: "http://backend.invalid", OpenAPI: &config.OpenAPIConfig{Spec: spec}, RequestTimeout: config.Duration(time.Second)},
+		{Name: "h", Transport: "http", URL: "http://backend.invalid", RequestTimeout: config.Duration(time.Second)},
+	}}
+	al, err := audit.New(config.AuditConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), metrics.New(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"api": false, "h": true} {
+		seen, watched := false, false
+		gw.servers[name].Proxy.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			info, _ := r.Context().Value(ctxKeyReqInfo).(*reqInfo)
+			seen, watched = info != nil, info != nil && info.reply != nil
+			return &http.Response{
+				StatusCode: http.StatusOK, Request: r,
+				Header: http.Header{"Content-Type": {"application/json"}},
+				Body:   io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`)),
+			}, nil
+		})
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp/"+name,
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getX"}}`)))
+		if w.Code != http.StatusOK || !seen {
+			t.Fatalf("%s: status %d, request seen %v: %s", name, w.Code, seen, w.Body.String())
+		}
+		if watched != want {
+			t.Errorf("%s: under the request_timeout watch = %v, want %v", name, watched, want)
+		}
+	}
+}
+
 func jsonResponse(body io.ReadCloser) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
 }
@@ -107,7 +152,7 @@ func TestReplyWatchLeavesAStreamAlone(t *testing.T) {
 	if err := info.reply.started(resp); err != nil {
 		t.Fatalf("started() = %v", err)
 	}
-	if resp.Body != body || info.reply.deferSuccess() {
+	if resp.Body != body || info.reply.deferSuccess(func() {}) {
 		t.Fatal("a stream's body must not be watched")
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -137,6 +182,10 @@ func TestReplyWatchDoesNotCountTheReader(t *testing.T) {
 	if err := info.reply.started(resp); err != nil {
 		t.Fatal(err)
 	}
+	successes := 0
+	if !info.reply.deferSuccess(func() { successes++ }) {
+		t.Fatal("a plain reply's success must wait for its body")
+	}
 	var got []byte
 	buf := make([]byte, 3000)
 	for {
@@ -153,8 +202,8 @@ func TestReplyWatchDoesNotCountTheReader(t *testing.T) {
 	if string(got) != want || ctx.Err() != nil || failures != 0 {
 		t.Fatalf("got %d bytes, context %v, failures %d", len(got), context.Cause(ctx), failures)
 	}
-	if !info.reply.deferSuccess() || !info.reply.settle() {
-		t.Fatal("a complete plain reply must count as a success when the request is over")
+	if _, err := resp.Body.Read(buf); err != io.EOF || successes != 1 {
+		t.Fatalf("a plain reply read to its end must count as one success, got %d (read again: %v)", successes, err)
 	}
 }
 
@@ -178,7 +227,8 @@ func TestReplyWatchCutsAStalledBody(t *testing.T) {
 	if err := info.reply.started(resp); err != nil {
 		t.Fatal(err)
 	}
-	info.reply.deferSuccess()
+	successes := 0
+	info.reply.deferSuccess(func() { successes++ })
 	_, err := io.ReadAll(resp.Body)
 	var nr *noReplyError
 	if !errors.As(err, &nr) || !nr.body || nr.Error() != `reply from server "h" was not complete within 200ms (request_timeout)` {
@@ -190,8 +240,8 @@ func TestReplyWatchCutsAStalledBody(t *testing.T) {
 	if _, err := resp.Body.Read(make([]byte, 1)); !errors.As(err, &nr) {
 		t.Fatalf("a later read = %v, want the timeout again", err)
 	}
-	if failures != 1 || info.reply.settle() {
-		t.Fatalf("failures = %d, success owed = %v; want 1 and false", failures, info.reply.settle())
+	if failures != 1 || successes != 0 {
+		t.Fatalf("failures = %d, successes = %d; want 1 and 0", failures, successes)
 	}
 	if got := noReply(ctx, context.Canceled); got == nil || !got.body {
 		t.Fatalf("context cause = %v, want the body timeout", context.Cause(ctx))

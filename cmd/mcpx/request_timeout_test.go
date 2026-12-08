@@ -107,7 +107,7 @@ func TestShutdownWithHungHTTPBackendFinishes(t *testing.T) {
 // open when the shutdown limit passes. shutdownServer ends the requests that
 // are still open after a grace period, so the shutdown is clean and the
 // client gets an answer instead of a dropped connection. The 300ms grace and
-// 3s limit stand in for main's 5s and 10s.
+// 3s limit stand in for main's 9s and 10s.
 func TestShutdownEndsRequestsStillWaitingForABackend(t *testing.T) {
 	backend, started := hungBackend(t)
 	srv, cancelRequests, base := gatewayServer(t, backend, 0)
@@ -156,5 +156,47 @@ func TestShutdownLetsARequestFinish(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A request that needs 7 seconds when the shutdown begins still gets its
+// answer: before open requests were ended at all, a shutdown waited its full
+// 10 seconds for them, and ending them must not take that away. They are
+// ended only shortly before the limit, late enough for this request and early
+// enough that the 502 for one that is still waiting can be written. This uses
+// main's own limit and grace, so it takes 7 seconds.
+func TestShutdownLetsASevenSecondRequestFinish(t *testing.T) {
+	if testing.Short() {
+		t.Skip("takes 7 seconds")
+	}
+	started := make(chan struct{}, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		started <- struct{}{}
+		select {
+		case <-time.After(7 * time.Second):
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+	}))
+	defer backend.Close()
+	srv, cancelRequests, base := gatewayServer(t, backend.URL, 0)
+	res := callHung(base, "h")
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownLimit)
+	defer cancel()
+	begin := time.Now()
+	err := shutdownServer(ctx, srv, cancelRequests, shutdownGrace)
+	if r := <-res; r.err != nil || r.status != http.StatusOK || !strings.Contains(r.body, `"ok":true`) {
+		t.Fatalf("a 7s request open at shutdown got status %d, err %v after %v: %s", r.status, r.err, time.Since(begin).Round(time.Millisecond), r.body)
+	}
+	if err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if shutdownGrace >= shutdownLimit || shutdownLimit-shutdownGrace < time.Second {
+		t.Fatalf("grace %v leaves less than a second of the %v limit to answer the requests it ends", shutdownGrace, shutdownLimit)
 	}
 }

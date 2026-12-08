@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
@@ -60,17 +61,24 @@ type replyWatch struct {
 	server  string
 	timeout time.Duration
 	cancel  context.CancelCauseFunc
-	timer   *time.Timer
-	left    time.Duration // what is left of the timeout while paused
-	since   time.Time     // when the timer was last started
-	watched bool          // the reply's body is under the watch (it is not a stream)
-	// pending: the breaker's success for this reply is counted when the
-	// request is over, unless failed says its body timed out or broke a size
-	// limit (see modifyResponse).
-	pending, failed bool
+	// timer cancels the request when the time runs out. It is stopped by
+	// pause and started again by resume, so one timer serves the request.
+	timer *time.Timer
+	left  time.Duration // what is left of the timeout while paused
+	since time.Time     // when the timer was last started
+	// inBody is set once the headers have arrived: a timeout from then on
+	// is a body timeout. The timer's callback reads it on its own goroutine.
+	inBody  atomic.Bool
+	watched bool // the reply's body is under the watch (it is not a stream)
+	// counted: this reply's status (5xx) was already counted as a backend
+	// failure, so a body timeout must not count the same request again.
+	counted bool
 	// onBodyTimeout counts a body that ran out of time as a backend failure.
 	// A header timeout reaches the proxy's ErrorHandler, which counts it.
 	onBodyTimeout func()
+	// onBodyEnd, when set, is called once when the reader has been given the
+	// end of the body (see deferSuccess).
+	onBodyEnd func()
 }
 
 // awaitReply starts the watch and returns the context for the backend
@@ -80,8 +88,7 @@ type replyWatch struct {
 func awaitReply(ctx context.Context, info *reqInfo, timeout time.Duration, onBodyTimeout func()) (_ context.Context, stop func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	w := &replyWatch{server: info.server, timeout: timeout, cancel: cancel, left: timeout, since: time.Now(), onBodyTimeout: onBodyTimeout}
-	headerErr := w.err(false)
-	w.timer = time.AfterFunc(timeout, func() { cancel(headerErr) })
+	w.timer = time.AfterFunc(timeout, func() { cancel(w.err(w.inBody.Load())) })
 	info.reply = w
 	return ctx, func() {
 		w.timer.Stop()
@@ -103,15 +110,15 @@ func (w *replyWatch) pause() bool {
 }
 
 // resume starts the clock again with what is left. It reports false, and
-// cancels the request, when nothing is left.
+// cancels the request, when nothing is left. It is only called after pause
+// reported true, so the timer is stopped and its callback is not running.
 func (w *replyWatch) resume() bool {
 	if w.left <= 0 {
 		w.cancel(w.err(true))
 		return false
 	}
 	w.since = time.Now()
-	left := w.left
-	w.timer = time.AfterFunc(left, func() { w.cancel(w.err(true)) })
+	w.timer.Reset(w.left)
 	return true
 }
 
@@ -125,6 +132,7 @@ func (w *replyWatch) started(resp *http.Response) error {
 	if !w.pause() {
 		return w.err(false)
 	}
+	w.inBody.Store(true)
 	if isEventStream(resp.Header.Get("Content-Type")) || resp.Body == nil || resp.Body == http.NoBody {
 		return nil
 	}
@@ -139,26 +147,19 @@ func (w *replyWatch) started(resp *http.Response) error {
 	if _, err := br.Peek(1); err != nil && wb.err != nil {
 		return wb.err // ReverseProxy closes resp.Body
 	}
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{br, wb}
+	resp.Body = &peekedBody{br: br, wb: wb}
 	return nil
 }
 
-// deferSuccess reports whether the breaker's success for this reply has to
-// wait for the body, and notes that it is owed.
-func (w *replyWatch) deferSuccess() bool {
+// deferSuccess is for the circuit breaker. For a plain reply it takes
+// success, to be called when the reader has been given the end of the body,
+// and reports true. For a stream or a reply without a body it reports false:
+// the caller counts the success itself.
+func (w *replyWatch) deferSuccess(success func()) bool {
 	if w.watched {
-		w.pending = true
+		w.onBodyEnd = success
 	}
 	return w.watched
-}
-
-// settle is called once when the request is over. It reports whether the
-// success that deferSuccess held back is to be counted now.
-func (w *replyWatch) settle() bool {
-	return w.pending && !w.failed
 }
 
 // watchedBody runs the watch's clock while a Read of a plain reply's body is
@@ -196,8 +197,7 @@ func (b *watchedBody) Read(p []byte) (int, error) {
 func (b *watchedBody) timedOut() error {
 	b.done = true
 	b.err = b.w.err(true)
-	b.w.failed = true
-	if b.w.onBodyTimeout != nil {
+	if b.w.onBodyTimeout != nil && !b.w.counted {
 		b.w.onBodyTimeout()
 	}
 	return b.err
@@ -207,6 +207,31 @@ func (b *watchedBody) timedOut() error {
 // a Read is waiting (the inspection timeout does that to unblock the Read),
 // so it must not touch the watch; the Read that returns stops the clock.
 func (b *watchedBody) Close() error { return b.rc.Close() }
+
+// peekedBody is what started puts in place of a plain reply's body: the
+// watched body behind the buffer its first byte was read into. It tells the
+// watch when its reader has been given the end of the body. bufio hands out
+// an error only after all the data before it, so everything above (the size
+// limits, inspection) has seen the whole body by then; a reply that is cut
+// for its size or runs out of time never gets that far.
+type peekedBody struct {
+	br    *bufio.Reader
+	wb    *watchedBody
+	ended bool
+}
+
+func (b *peekedBody) Read(p []byte) (int, error) {
+	n, err := b.br.Read(p)
+	if err == io.EOF && !b.ended {
+		b.ended = true
+		if b.wb.w.onBodyEnd != nil {
+			b.wb.w.onBodyEnd()
+		}
+	}
+	return n, err
+}
+
+func (b *peekedBody) Close() error { return b.wb.Close() }
 
 // noReply returns the noReplyError behind a failed backend request, or nil
 // when it failed for another reason (the backend is down, the client left).

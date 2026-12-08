@@ -189,7 +189,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				}
 			}
 			// The stdlib flushes text/event-stream bodies immediately; the
-			// interval covers other streaming content types (e.g. ndjson).
+			// interval keeps a reply of another type that arrives in parts
+			// moving to the client. Such a reply is not a stream to the
+			// gateway: it has to arrive whole within request_timeout (see
+			// replyWatch). MCP's Streamable HTTP streams only as
+			// text/event-stream.
 			p.FlushInterval = 100 * time.Millisecond
 			serverName := sc.Name
 			p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -498,17 +502,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// its call to the REST API.
 	if b.Config.Transport != "openapi" {
 		wctx, stop := awaitReply(r.Context(), info, requestTimeout(b.Config), func() { g.recordBackendFailure(sn) })
-		defer func() {
-			stop()
-			// A plain reply proves the backend alive once it is over and
-			// nothing went wrong with its body (see modifyResponse).
-			if info.reply.settle() {
-				if br := g.breakers.Get(sn); br != nil {
-					br.RecordSuccess()
-					g.setBreakerMetric(sn, br)
-				}
-			}
-		}()
+		defer stop()
 		r = r.WithContext(wctx)
 	}
 	// Clients that accept SSE may receive a long-lived stream, which must
@@ -963,20 +957,36 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	}
 	// Feed the circuit breaker: a 5xx counts as a backend failure, anything
 	// else proves the backend alive. For a plain reply from an http or sse
-	// backend that proof waits until the body is over: a body that stalls
-	// past request_timeout or grows past a size limit is a failure, and a
-	// success counted here first would wipe the failures before it, so a
-	// backend that always stalls after its headers would never open the
-	// circuit.
+	// backend that proof waits until the body has been read to its end: a
+	// body that stalls past request_timeout or grows past a size limit is a
+	// failure, and a success counted here first would wipe the failures
+	// before it, so a backend that always stalls after its headers would
+	// never open the circuit. A body that ends early for another reason (the
+	// backend reset the connection, the client left) counts as neither.
+	//
+	// The request that probes a half-open circuit is the exception: its
+	// success is counted here, once the headers and the first byte of the
+	// body are in. The gateway reads a body no faster than the client takes
+	// it, so a probe whose client reads slowly or not at all would otherwise
+	// leave the circuit half-open, and every other request refused, for as
+	// long as that client stays connected. If the probe's body then stalls,
+	// that is a failure again.
 	if info != nil && info.blockReason == "" {
 		if br := g.breakers.Get(info.server); br != nil {
-			if resp.StatusCode >= http.StatusInternalServerError {
-				g.recordBackendFailure(info.server)
-			} else if info.reply != nil && info.reply.deferSuccess() {
-				// counted by handleMCP when the request is over
-			} else {
+			success := func() {
 				br.RecordSuccess()
 				g.setBreakerMetric(info.server, br)
+			}
+			switch {
+			case resp.StatusCode >= http.StatusInternalServerError:
+				g.recordBackendFailure(info.server)
+				if info.reply != nil {
+					info.reply.counted = true
+				}
+			case info.reply != nil && br.State() != breaker.StateHalfOpen && info.reply.deferSuccess(success):
+				// counted when the body has been read to its end
+			default:
+				success()
 			}
 		}
 	}
