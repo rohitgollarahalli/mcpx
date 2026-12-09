@@ -78,6 +78,12 @@ func TestUnpinnedPackage(t *testing.T) {
 		{"uvx --refresh-package", stdioServer("uvx", "--refresh-package", "x", "pkg"), "pkg"},
 		{"uvx name@version", stdioServer("uvx", "pkg@1.2.3"), ""},
 		{"unknown flag value is not echoed", stdioServer("docker", "run", "--made-up-flag", "TOKEN=s3cret", "acme/img"), ""},
+		{"npx --otp", stdioServer("npx", "--otp", "123456", "pkg@1.2.3"), ""},
+		{"podman --secret", stdioServer("podman", "run", "--secret", "mytoken", "img:1.0"), ""},
+		{"podman --pod", stdioServer("podman", "run", "--pod", "mypod", "img:1.0"), ""},
+		{"docker variable tag", stdioServer("docker", "run", "-i", "mcp/x:${TAG}"), "mcp/x:${TAG}"},
+		{"docker variable tag with default", stdioServer("docker", "run", "-i", "mcp/x:${TAG:-latest}"), "mcp/x:${TAG:-latest}"},
+		{"docker bare variable tag", stdioServer("docker", "run", "-i", "mcp/x:$TAG"), "mcp/x:$TAG"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,8 +141,9 @@ func TestInsecureTransport(t *testing.T) {
 }
 
 func TestConfigFindingsNeverLeakSecrets(t *testing.T) {
-	secrets := []string{"Bearer s3cr3t-header", "envs3cr3t", "urlpass", "q-token-value"}
+	secrets := []string{"Bearer s3cr3t-header", "envs3cr3t", "urlpass", "q-token-value", "PATHTOKEN", "SEMITOKEN", "/sse"}
 	servers := []Server{
+		{Name: "pathtoken", Transport: "http", URL: "http://h.example.com/mcp/sk-PATHTOKEN/sse;token=SEMITOKEN"},
 		{Name: "remote", Transport: "http", URL: "http://user:urlpass@mcp.example.com/mcp?token=q-token-value",
 			Headers: map[string]string{"Authorization": "Bearer s3cr3t-header"}},
 		{Name: "local", Transport: "stdio", Command: "npx", Args: []string{"-y", "srv"},
@@ -147,8 +154,8 @@ func TestConfigFindingsNeverLeakSecrets(t *testing.T) {
 	for _, s := range servers {
 		all = append(all, AnalyzeServer(s)...)
 	}
-	if len(all) != 3 {
-		t.Fatalf("want 3 findings, got %+v", all)
+	if len(all) != 4 {
+		t.Fatalf("want 4 findings, got %+v", all)
 	}
 	raw, err := json.Marshal(all)
 	if err != nil {

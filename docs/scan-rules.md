@@ -135,9 +135,11 @@ Pin an exact version:
 
 A local path, a `file:` reference, a git or URL spec and npm's `user/repo`
 GitHub shorthand are not registry packages and are not reported. A version
-taken from a variable, such as `pkg@${VER}`, cannot be checked and is reported
-as unpinned. Only an argument that reads as a package or image name is ever
-reported, so the value of a flag scan does not know is never shown.
+or tag taken from a variable, such as `pkg@${VER}` or `image:${TAG}`, cannot be
+checked and is reported as unpinned. Only an argument that reads as a package
+or image name is reported, which keeps most flag values out of the finding; a
+value-taking flag scan does not know about can still be shown if its value
+looks like a package name.
 
 ## MCPX015 insecure-transport
 
@@ -146,7 +148,8 @@ A remote server URL uses `http://` and the host is not `localhost`,
 clear text, so anyone on the network path can read or change them. The
 finding is medium, and high when the entry also sets `headers`, because those
 usually carry a credential (an `Authorization` token, say) that is then sent
-in clear text. Header values are never shown in the finding.
+in clear text. Header values are never shown in the finding, and the URL is
+shown as scheme and host only, since some servers put a token in the path.
 
 Use the server's `https://` URL. If it only speaks plain http, reach it over a
 tunnel or VPN, or run it on the same machine and connect through loopback.

@@ -41,7 +41,7 @@ var (
 	// so the value of a flag missing from the lists below is never echoed into a finding.
 	npmSpec    = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*(?:@[A-Za-z0-9._~^<>=|*+${} -]+)?$`)
 	pythonSpec = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9,._ -]*\])?(?:\s*(?:===?|~=|!=|<=|>=|<|>|@)\s*[A-Za-z0-9.*+!,<>=~${} -]*)?$`)
-	imageRef   = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$`)
+	imageRef   = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=?+][^}]{0,128})?\}|\$[A-Za-z_][A-Za-z0-9_]*))?(?:@sha256:[0-9a-f]{64})?$`)
 )
 
 // launcher describes how a package runner takes its package argument.
@@ -59,7 +59,7 @@ var (
 	npxLauncher = launcher{style: "npm",
 		valueFlags: set("-c", "--call", "--shell", "--script-shell", "-w", "--workspace", "--prefix", "--loglevel",
 			"--registry", "--cache", "--userconfig", "--globalconfig", "--node-options", "--scope", "--include",
-			"--omit", "--location", "--tag", "--before"),
+			"--omit", "--location", "--tag", "--before", "--otp"),
 		pkgFlags: set("-p", "--package")}
 	// pnpm dlx and yarn dlx (their -c/--shell-mode is a boolean).
 	dlxLauncher = launcher{style: "npm",
@@ -92,7 +92,12 @@ var (
 			"--network", "--net", "--network-alias", "--net-alias", "--oom-score-adj", "--pid", "--pids-limit",
 			"--platform", "-p", "--publish", "--pull", "--restart", "--runtime", "--security-opt", "--shm-size",
 			"--stop-signal", "--stop-timeout", "--storage-opt", "--sysctl", "--tmpfs", "--ulimit", "-u", "--user",
-			"--userns", "--uts", "-v", "--volume", "--volume-driver", "--volumes-from", "-w", "--workdir"),
+			"--userns", "--uts", "-v", "--volume", "--volume-driver", "--volumes-from", "-w", "--workdir",
+			// podman run
+			"--secret", "--pod", "--pod-id-file", "--authfile", "--creds", "--cert-dir", "--decryption-key",
+			"--arch", "--os", "--variant", "--cgroup-conf", "--chrootdirs", "--env-merge", "--hosts-file",
+			"--preserve-fd", "--sdnotify", "--seccomp-policy", "--subgidname", "--subuidname", "--timezone",
+			"--uidmap", "--gidmap", "--umask", "--unsetenv"),
 		pkgFlags: set()}
 )
 
@@ -281,7 +286,8 @@ func dockerPinned(image string) (name string, pinned bool) {
 	last := image[strings.LastIndex(image, "/")+1:] // a registry port lives before the last slash
 	n, tag, ok := strings.Cut(last, ":")
 	repo := strings.TrimSuffix(image, last) + n
-	return repo, ok && tag != "" && tag != "latest"
+	// a tag taken from a variable (${TAG}, ${TAG:-latest}, $TAG) cannot be checked
+	return repo, ok && tag != "" && tag != "latest" && !strings.Contains(tag, "$")
 }
 
 func unpinnedPackage(s Server) (Finding, bool) {
@@ -339,9 +345,9 @@ func insecureTransport(s Server) (Finding, bool) {
 	if err != nil || !strings.EqualFold(u.Scheme, "http") || u.Hostname() == "" || isLoopback(u.Hostname()) {
 		return Finding{}, false
 	}
-	// Evidence keeps only scheme, host and path: a URL can carry credentials in
-	// its userinfo or query string.
-	evidence := "http://" + u.Host + u.EscapedPath()
+	// Evidence keeps only scheme and host: a URL can carry credentials in its
+	// userinfo, its path (/mcp/<token>/sse, ;token=) or its query string.
+	evidence := "http://" + u.Host
 	r := rule("insecure-transport")
 	msg := fmt.Sprintf("Tool calls and results to %s travel over plain http", u.Hostname())
 	f := newFinding(r, s.Name, "", "config.url", msg, evidence)
