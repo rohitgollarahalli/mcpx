@@ -370,6 +370,10 @@ const (
 	writeCancelled
 )
 
+// testHookWriteFinished, when set by a test, runs after writeLine has marked
+// a write finished and before it disarms the watchdog and ctx.
+var testHookWriteFinished func()
+
 // writeLine writes one line to the child's stdin. A child that has stopped
 // reading its stdin blocks the write once the pipe is full, so a stalled write
 // is bounded: the line goes out in chunks of writeChunk, and if the child does
@@ -386,7 +390,11 @@ const (
 // The caller holds wsem, so no other line is written meanwhile. mu need not be
 // held: stdin and proc belong to one child, and writing to one that has since
 // exited just fails.
-func writeLine(ctx context.Context, stdin io.WriteCloser, proc *reaper, line []byte, stall time.Duration) error {
+//
+// stopped reports that the child was killed here. A cancel that lands in the
+// instant between the last chunk going out and the write being marked finished
+// still stops the child, though it had the whole line.
+func writeLine(ctx context.Context, stdin io.WriteCloser, proc *reaper, line []byte, stall time.Duration) (stopped bool, err error) {
 	var state atomic.Int32
 	stop := func(to int32) {
 		if state.CompareAndSwap(writeRunning, to) {
@@ -397,7 +405,6 @@ func writeLine(ctx context.Context, stdin io.WriteCloser, proc *reaper, line []b
 	watchdog := time.AfterFunc(stall, func() { stop(writeStalled) })
 	defer watchdog.Stop()
 	defer context.AfterFunc(ctx, func() { stop(writeCancelled) })()
-	var err error
 	for buf := append(line, '\n'); len(buf) > 0 && err == nil && state.Load() == writeRunning; {
 		var n int
 		n, err = stdin.Write(buf[:min(len(buf), writeChunk)])
@@ -410,17 +417,24 @@ func writeLine(ctx context.Context, stdin io.WriteCloser, proc *reaper, line []b
 	// Write returned; if it fired just after the last chunk went through, the
 	// child had in fact taken everything, but the call has failed all the same.
 	state.CompareAndSwap(writeRunning, writeDone)
+	if testHookWriteFinished != nil {
+		testHookWriteFinished()
+	}
 	switch state.Load() {
 	case writeStalled:
-		err = fmt.Errorf("the server took no further %d KiB of input from its stdin within %s and was stopped", writeChunk>>10, stall)
+		return true, fmt.Errorf("the server took no further %d KiB of input from its stdin within %s and was stopped", writeChunk>>10, stall)
 	case writeCancelled:
-		err = fmt.Errorf("the request was cancelled while it was being written, and the server, left with part of it, was stopped: %w", ctx.Err())
+		return true, fmt.Errorf("the request was cancelled while it was being written, and the server, left with part of it, was stopped: %w", ctx.Err())
 	}
-	return err
+	return false, err
 }
 
 // write runs writeLine for a request written without mu, and records a failure
-// as the server's last error if that server is still the current one.
+// as the server's last error if that server is still the current one. When
+// writeLine stopped the server, it is also marked as not running here, before
+// wsem is released: the next call queued on wsem then starts a fresh server (or
+// reports this error during the respawn backoff) instead of writing to the
+// stopped one's closed stdin before the read loop has noticed the exit.
 func (c *Client) write(ctx context.Context, stdin io.WriteCloser, proc *reaper, gen uint64, line []byte, stall time.Duration) error {
 	if c.closing.Load() {
 		return errors.New("stdio client closed")
@@ -430,10 +444,14 @@ func (c *Client) write(ctx context.Context, stdin io.WriteCloser, proc *reaper, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := writeLine(ctx, stdin, proc, line, stall); err != nil {
+	if stopped, err := writeLine(ctx, stdin, proc, line, stall); err != nil {
 		c.mu.Lock()
 		if c.gen == gen {
 			c.lastErr = err
+			if stopped {
+				c.running = false
+				c.stdin = nil
+			}
 		}
 		c.mu.Unlock()
 		return fmt.Errorf("writing to %q: %w", c.cfg.Command, err)
@@ -447,7 +465,7 @@ func (c *Client) writeLocked(line []byte, stall time.Duration) error {
 	if c.closing.Load() {
 		return errors.New("stdio client closed")
 	}
-	if err := writeLine(context.Background(), c.stdin, c.proc, line, stall); err != nil {
+	if _, err := writeLine(context.Background(), c.stdin, c.proc, line, stall); err != nil {
 		c.lastErr = err
 		return fmt.Errorf("writing to %q: %w", c.cfg.Command, err)
 	}
@@ -656,7 +674,9 @@ func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited 
 	finishStderr(stderr, drained)
 
 	c.mu.Lock()
-	if c.cmd == cmd {
+	// A child that a write already stopped (see write) keeps the error that
+	// says why, rather than "signal: killed".
+	if c.cmd == cmd && c.running {
 		c.running = false
 		c.stdin = nil
 		if err != nil {

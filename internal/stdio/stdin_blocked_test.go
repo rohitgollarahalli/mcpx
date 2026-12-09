@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -332,5 +333,109 @@ func TestCancelAfterWriteKeepsServer(t *testing.T) {
 	call(t, c, `{"jsonrpc":"2.0","id":3,"method":"test/initCount"}`)
 	if g, running := genRunning(c); g != gen || !running {
 		t.Errorf("gen %d running %v, want gen %d running: cancelling a written call stopped the server", g, running, gen)
+	}
+}
+
+// A request queued behind a write that ended with the server being stopped is
+// written to a fresh server, once, instead of failing on the dead one's closed
+// stdin. This holds whether the stuck write's caller left or the write stalled
+// (review of #236).
+func TestQueuedCallAfterStoppedWriteGetsFreshServer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		cancel  bool
+	}{
+		{"cancel", time.Minute, true},
+		{"stall", 1500 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := deafClient(t, tc.timeout)
+			gen, _ := genRunning(c)
+			// Past the respawn backoff, so the queued call may start a new
+			// server as soon as the old one is stopped.
+			time.Sleep(respawnBackoff + 100*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { _, _ = c.Call(ctx, bigCall()) }()
+			waitPending(t, c)
+			done := make(chan error, 1)
+			go func() {
+				qctx, qcancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer qcancel()
+				_, err := c.Call(qctx, []byte(`{"jsonrpc":"2.0","id":8,"method":"test/initCount"}`))
+				done <- err
+			}()
+			time.Sleep(100 * time.Millisecond) // the queued call waits for the write lock
+			if tc.cancel {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("queued call, made once, failed: %v", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("queued call hung")
+			}
+			if g, running := genRunning(c); g != gen+1 || !running {
+				t.Errorf("gen %d running %v, want gen %d running", g, running, gen+1)
+			}
+		})
+	}
+}
+
+// Within the respawn backoff the queued call cannot start a new server; it
+// fails with why the old one was stopped, and /health keeps that reason after
+// the old process has been reaped (review of #236).
+func TestQueuedCallInBackoffGetsRealCause(t *testing.T) {
+	c := deafClient(t, time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _, _ = c.Call(ctx, bigCall()) }()
+	waitPending(t, c)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":8,"method":"test/initCount"}`))
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	const cause = "cancelled while it was being written"
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), cause) {
+			t.Fatalf("queued call error = %v, want one that says %q", err, cause)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("queued call hung")
+	}
+	time.Sleep(500 * time.Millisecond) // the read loop has reaped the old process
+	if err := c.Probe(context.Background()); err == nil || !strings.Contains(err.Error(), cause) {
+		t.Errorf("Probe = %v, want an error that says %q", err, cause)
+	}
+}
+
+// A cancel that lands after the last chunk is written and the write has been
+// marked finished does not stop the server (review of #236).
+func TestCancelJustAfterLastChunkKeepsServer(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	gen, _ := genRunning(c)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	testHookWriteFinished = func() {
+		once.Do(func() {
+			cancel()
+			time.Sleep(100 * time.Millisecond) // room for the cancel's stop to run
+		})
+	}
+	t.Cleanup(func() { testHookWriteFinished = nil })
+	_, _ = c.Call(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"test/initCount"}`))
+	testHookWriteFinished = nil
+	call(t, c, `{"jsonrpc":"2.0","id":3,"method":"test/initCount"}`)
+	if g, running := genRunning(c); g != gen || !running {
+		t.Errorf("gen %d running %v, want gen %d running: a cancel after the write finished stopped the server", g, running, gen)
 	}
 }
