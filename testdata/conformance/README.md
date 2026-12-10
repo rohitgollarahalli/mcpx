@@ -89,7 +89,8 @@ An implementation passes a case when decision, code and (for `reject`)
 1. If inspection is on, the body is parsed strictly. Otherwise, if the server
    or the calling client has an effective policy, the body is screened by the
    narrower policy-mode checks, and so it is when the request has an
-   `Mcp-Method` or `Mcp-Name` header. With none of these, nothing is checked.
+   `Mcp-Method` or `Mcp-Name` header, or an `MCP-Protocol-Version` that
+   requires them (step 3). With none of these, nothing is checked.
 2. For a `tools/call`, params with duplicate or case-variant `name` or
    `arguments` keys, or a duplicate key at any depth, are rejected (this runs
    even with no policy). With a policy or inspection, params that do not parse
@@ -99,7 +100,9 @@ An implementation passes a case when decision, code and (for `reject`)
    methods `Mcp-Name` is ignored. An `Mcp-Name` of the form `=?base64?...?=` is
    decoded first (standard Base64 with padding). A missing header is fine,
    unless `MCP-Protocol-Version` is a date of `2026-07-28` or later and the
-   message has an `id`. This runs even with no policy.
+   message has an `id`. A name spelled with underscores (`Mcp_Name`) counts as
+   the same header when values are compared, not when a header is required.
+   This runs even with no policy.
 4. The server policy and then the client override (if any) are evaluated.
    Order inside one policy: `read_only`, `deny_tools`, `allow_tools`, then
    argument rules. Both policies must allow; the first denial is reported.

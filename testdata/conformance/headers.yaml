@@ -149,3 +149,29 @@ cases:
       headers: {"Mcp-Method": "tools/call", "Mcp-Name": "ls"}
       body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
     expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: header-required-batch
+    description: "A batch can't be used to leave out headers that the declared version requires."
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28"}
+      body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}]"
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: header-required-null-id
+    description: "Neither can a null id, which would otherwise look like a notification."
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: header-name-replacement-character
+    description: "U+FFFD in a name is a character like any other."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "=?base64?77+9?="}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"\uFFFD\"}}"
+    expect: {decision: allow}
+  - id: header-underscore-name
+    description: "Mcp_Name is compared like Mcp-Name: some servers read both as one."
+    both_modes: true
+    request:
+      headers: {"Mcp_Name": "ls"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}

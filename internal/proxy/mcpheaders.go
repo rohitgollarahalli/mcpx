@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
@@ -30,11 +32,24 @@ const (
 	mirrorVersion = "2026-07-28"
 )
 
-// hasMCPHeaders reports whether the request carries a header that mirrors the
-// body. The body is then parsed as strictly as with a policy: a comparison
-// with a body that a backend reads differently would prove nothing.
-func hasMCPHeaders(h http.Header) bool {
-	return len(h.Values(headerMCPMethod)) > 0 || len(h.Values(headerMCPName)) > 0
+// checksMCPHeaders reports whether the request carries a header that mirrors
+// the body, or must. The body is then parsed as strictly as with a policy: a
+// comparison with a body that a backend reads differently would prove nothing,
+// and a body this package can't read would escape the check for missing headers.
+func checksMCPHeaders(h http.Header) bool {
+	return len(mirrorValues(h, headerMCPMethod)) > 0 || len(mirrorValues(h, headerMCPName)) > 0 || requiresMCPHeaders(h)
+}
+
+// mirrorValues returns every value of the header name, also under a spelling
+// with underscores: a CGI-style server reads Mcp_Name and Mcp-Name as one.
+func mirrorValues(h http.Header, name string) []string {
+	var vals []string
+	for k, v := range h {
+		if strings.EqualFold(strings.ReplaceAll(k, "_", "-"), name) {
+			vals = append(vals, v...)
+		}
+	}
+	return vals
 }
 
 // screenHeaders compares the Mcp-Method and Mcp-Name headers with the body
@@ -53,7 +68,7 @@ func screenHeaders(h http.Header, body []byte, req *mcp.Request) *rejection {
 		}
 		return rej
 	}
-	methods, names := h.Values(headerMCPMethod), h.Values(headerMCPName)
+	methods, names := mirrorValues(h, headerMCPMethod), mirrorValues(h, headerMCPName)
 	if req == nil {
 		// No body, as on a GET, leaves nothing to compare with. Any other
 		// body that names no method contradicts a header that does.
@@ -64,7 +79,7 @@ func screenHeaders(h http.Header, body []byte, req *mcp.Request) *rejection {
 	}
 	required := req.ID != nil && requiresMCPHeaders(h)
 
-	if len(methods) == 0 && required {
+	if required && len(h.Values(headerMCPMethod)) == 0 {
 		return refuse("Mcp-Method header is missing; protocol version " + mirrorVersion + " and later require it")
 	}
 	for _, v := range methods {
@@ -77,10 +92,10 @@ func screenHeaders(h http.Header, body []byte, req *mcp.Request) *rejection {
 	if key == "" {
 		return nil
 	}
+	if required && len(h.Values(headerMCPName)) == 0 {
+		return refuse("Mcp-Name header is missing; protocol version " + mirrorVersion + " and later require it for " + req.Method)
+	}
 	if len(names) == 0 {
-		if required {
-			return refuse("Mcp-Name header is missing; protocol version " + mirrorVersion + " and later require it for " + req.Method)
-		}
 		return nil
 	}
 	want, ok := paramString(req.Params, key)
@@ -141,7 +156,7 @@ func nameKey(method string) string {
 
 // paramString returns the string params[key]. It fails when a backend could
 // read another value there: a duplicate or case-variant key, a value that is
-// not a string, or an escape with no Unicode character (decoded as U+FFFD).
+// not a string, or half of a surrogate pair.
 func paramString(params json.RawMessage, key string) (string, bool) {
 	if mcp.CheckExactKeys(params, key) != nil {
 		return "", false
@@ -155,10 +170,48 @@ func paramString(params json.RawMessage, key string) (string, bool) {
 		return "", false
 	}
 	var s string
-	if json.Unmarshal(raw, &s) != nil || strings.ContainsRune(s, utf8.RuneError) {
+	if json.Unmarshal(raw, &s) != nil || hasLoneSurrogate(raw) {
 		return "", false
 	}
 	return s, true
+}
+
+// hasLoneSurrogate reports whether the JSON string raw escapes half of a
+// surrogate pair. It stands for no character: encoding/json reads it as
+// U+FFFD, other parsers keep it or fail.
+func hasLoneSurrogate(raw []byte) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		r := escapedUnit(raw[i:])
+		if r < 0 { // a two-character escape
+			i++
+			continue
+		}
+		i += 5
+		if !utf16.IsSurrogate(r) {
+			continue
+		}
+		if utf16.DecodeRune(r, escapedUnit(raw[i+1:])) == utf8.RuneError {
+			return true
+		}
+		i += 6
+	}
+	return false
+}
+
+// escapedUnit returns the UTF-16 code unit of the \uXXXX escape that b starts
+// with, or -1.
+func escapedUnit(b []byte) rune {
+	if len(b) < 6 || b[0] != '\\' || b[1] != 'u' {
+		return -1
+	}
+	n, err := strconv.ParseUint(string(b[2:6]), 16, 16)
+	if err != nil {
+		return -1
+	}
+	return rune(n)
 }
 
 // decodeHeaderValue returns the value that v stands for. A value that does

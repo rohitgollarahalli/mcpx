@@ -39,9 +39,10 @@ MCP `2026-07-28` has clients repeat the method in an `Mcp-Method` header and the
 - `Mcp-Method` must equal `method`. `Mcp-Name` must equal `params.name` for `tools/call` and `prompts/get`, or `params.uri` for `resources/read`. On other methods `Mcp-Name` is ignored. Values are case-sensitive.
 - An `Mcp-Name` of the form `=?base64?...?=` is decoded first.
 - On a mismatch, or a value that can't be decoded, the request gets `400` with JSON-RPC error code `-32020` and an audit entry. It never reaches the server.
-- A missing header is accepted, so older clients keep working. The exception is a request whose `MCP-Protocol-Version` header is `2026-07-28` or later: that version requires the headers.
+- A missing header is accepted, so older clients keep working. The exception is a request (a message with an `id`) whose `MCP-Protocol-Version` header is `2026-07-28` or later: that version requires the headers. It does not say whether notifications need them, so there a missing one is accepted.
+- If a header is repeated, or also sent with underscores (`Mcp_Name`), every value must match.
 
-When either header is present, the body is also parsed as strictly as it is with a policy, so a body that could be read in two ways is refused. `Mcp-Param-*` headers are passed on and not compared.
+When either header is present or required, the body is also parsed as strictly as it is with a policy, so a body that could be read in two ways is refused. `Mcp-Param-*` headers are passed on and not compared.
 
 ## Timeouts
 

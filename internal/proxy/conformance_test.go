@@ -227,7 +227,7 @@ func runVector(t *testing.T, c vectorCase, body []byte) {
 	var gotCode policy.Code
 	var gotRPC int
 	h := c.Request.header()
-	req, rej := screen(body, eng.Configured(vectorServerName, c.Client) || hasMCPHeaders(h), c.Inspection)
+	req, rej := screen(body, eng.Configured(vectorServerName, c.Client) || checksMCPHeaders(h), c.Inspection)
 	if rej == nil {
 		rej = screenHeaders(h, body, req)
 	}
