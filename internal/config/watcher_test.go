@@ -356,3 +356,36 @@ func TestWatch_SettleIsTimeNotPollCount(t *testing.T) {
 		t.Fatalf("reloads=%d after the version stayed for an interval, want 1", reloads)
 	}
 }
+
+// A config that loads but can't be applied is tried again with the same
+// backoff as one that does not load, and is reported once (#205).
+func TestWatch_RetriesConfigThatFailsToApply(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, minimalYAML)
+
+	now := time.Unix(0, 0)
+	applyErr := errors.New("building gateway")
+	applies, reports := 0, 0
+	poll := configPoller(path, time.Second, func() time.Time { return now }, Load, func(*Config) error {
+		applies++
+		return applyErr
+	}, func(error) { reports++ })
+
+	writeFile(t, path, updatedYAML)
+	poll() // settle
+	step := func(d time.Duration, wantApplies int) {
+		t.Helper()
+		now = now.Add(d)
+		poll()
+		if applies != wantApplies || reports != 1 {
+			t.Fatalf("at %v: applies=%d reports=%d, want %d and 1", now.Sub(time.Unix(0, 0)), applies, reports, wantApplies)
+		}
+	}
+	step(time.Second, 1)
+	step(time.Second, 2)   // first retry, after one interval
+	step(time.Second, 2)   // the second waits twice as long
+	step(time.Second, 3)   // and then runs
+	applyErr = nil         // whatever was missing is back
+	step(4*time.Second, 4) // applied
+	step(time.Hour, 4)     // and left alone from then on
+}

@@ -161,6 +161,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		slog.Warn("limits.max_tools_per_server is set but not enforced: it needs inspection.tool_integrity or inspection.filter_tools_list, because the gateway only parses tools/list replies then")
 	}
 
+	// The stdio manager is shared with the gateway that is serving now, and
+	// Ensure stops a running child whose settings changed. So clients are
+	// taken from it only once nothing below can fail any more: a gateway that
+	// can't be built must not disturb the one it would have replaced (#205).
+	var stdioClients []func()
 	for _, sc := range cfg.Servers {
 		switch sc.Transport {
 		case "http", "sse", "openapi":
@@ -262,9 +267,14 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			if g.limits.MaxToolsListBytes > g.limits.MaxResponseBytes {
 				scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxToolsListBytes), "limits.max_tools_list_bytes"
 			}
-			client := sm.Ensure(sc.Name, scfg)
-			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: "stdio:" + sc.Command, Stdio: client, Config: sc}
+			stdioClients = append(stdioClients, func() {
+				client := sm.Ensure(sc.Name, scfg)
+				g.servers[sc.Name] = &Backend{Name: sc.Name, URL: "stdio:" + sc.Command, Stdio: client, Config: sc}
+			})
 		}
+	}
+	for _, add := range stdioClients {
+		add()
 	}
 	g.mux.HandleFunc("/mcp/", g.handleMCP)
 	g.mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
