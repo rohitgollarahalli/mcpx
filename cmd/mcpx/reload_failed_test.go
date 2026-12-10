@@ -39,6 +39,18 @@ func unbuildableConfig(t *testing.T, path, body string) *config.Config {
 	return cfg
 }
 
+// holdsOpen reports whether this process has path open. It only knows on
+// Linux; elsewhere it reports false.
+func holdsOpen(path string) bool {
+	fds, _ := filepath.Glob("/proc/self/fd/*")
+	for _, fd := range fds {
+		if target, err := os.Readlink(fd); err == nil && target == path {
+			return true
+		}
+	}
+	return false
+}
+
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
@@ -63,8 +75,10 @@ func TestReloadKeepsOldConfigWhenGatewayBuildFails(t *testing.T) {
 	changed, dropped := childPid(t, rl.handler, "changed"), childPid(t, rl.handler, "dropped")
 
 	// Were it applied, this config would restart one child, stop the other,
-	// add a third server and empty the cache.
-	bad := unbuildableConfig(t, path, stdioHeader+"cache:\n  enabled: true\n  purge_on_reload: true\nservers:\n"+
+	// add a third server, write another audit log and empty the cache.
+	newAuditPath := filepath.Join(dir, "audit-new.log")
+	bad := unbuildableConfig(t, path, stdioHeader+
+		fmt.Sprintf("audit:\n  enabled: true\n  output: file\n  path: %q\n", newAuditPath)+"cache:\n  enabled: true\n  purge_on_reload: true\nservers:\n"+
 		stdioServerYAML(t, "changed", "1", "    args: [\"-x\"]\n")+stdioServerYAML(t, "added", "1", ""))
 	logs := captureLogs(t)
 	err := rl.apply(bad)
@@ -75,6 +89,13 @@ func TestReloadKeepsOldConfigWhenGatewayBuildFails(t *testing.T) {
 		if strings.Contains(logs.String(), s) {
 			t.Errorf("failed reload logged %q:\n%s", s, logs)
 		}
+	}
+
+	if _, err := os.Stat(newAuditPath); err != nil {
+		t.Fatalf("the failed reload never opened its audit log: %v", err)
+	}
+	if holdsOpen(newAuditPath) {
+		t.Error("the failed reload left its audit log open")
 	}
 
 	before, err := os.ReadFile(auditPath)
@@ -108,7 +129,9 @@ func TestReloadKeepsOldConfigWhenGatewayBuildFails(t *testing.T) {
 }
 
 // A failed reload to a config without auth must not open the gateway, and
-// must not use up the warning of the good reload that does it later.
+// must not use up the warning of the good reload that does it later. That
+// reload started loading first, as when SIGHUP and -watch race: a load that
+// failed to apply must not make it stale.
 func TestFailedReloadKeepsAuthOn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mcpx.yaml")
 	writeConfig(t, path, "listen: 127.0.0.1:8080\nauth:\n  enabled: true\n  type: bearer\n  token: reload-secret-token\n")
@@ -118,6 +141,11 @@ func TestFailedReloadKeepsAuthOn(t *testing.T) {
 	}
 	rl := newTestReloader(t, initial)
 
+	writeConfig(t, path, stdioHeader)
+	good, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	bad := unbuildableConfig(t, path, stdioHeader+"servers:\n")
 	logs := captureLogs(t)
 	if err := rl.apply(bad); err == nil {
@@ -131,8 +159,7 @@ func TestFailedReloadKeepsAuthOn(t *testing.T) {
 		t.Errorf("failed reload logged %q, but auth is still on", turnedOff)
 	}
 
-	writeConfig(t, path, stdioHeader)
-	if err := rl.loadAndApply(path); err != nil {
+	if err := rl.apply(good); err != nil {
 		t.Fatalf("good reload after a failed one: %v", err)
 	}
 	if got := mcpStatus(rl.handler, nil); got == http.StatusUnauthorized {

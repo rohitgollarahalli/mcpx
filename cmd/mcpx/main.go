@@ -289,9 +289,9 @@ func stdioNotServed(context.Context) error {
 }
 
 // buildGateway builds the audit logger and the MCP gateway of cfg. It is the
-// only step of building a handler that can fail, and on an error it has
-// changed nothing: the logger is closed and the shared stdio children are
-// left alone.
+// only step of building a handler that can fail. On an error the logger is
+// closed again (a new audit file may be left behind, empty) and the shared
+// stdio children are left alone.
 //
 // Policy enforcement and audit logging live inside the gateway: they need the
 // parsed MCP message (server, method, tool), which the proxy already extracts

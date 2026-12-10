@@ -165,8 +165,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 	// Ensure stops a running child whose settings changed. So clients are
 	// taken from it only once nothing below can fail any more: a gateway that
 	// can't be built must not disturb the one it would have replaced (#205).
-	var stdioClients []func()
+	// The map is by name because the last entry of a name wins, as it does in
+	// policy.New: an earlier stdio entry must not replace a later one.
+	stdioClients := make(map[string]func())
 	for _, sc := range cfg.Servers {
+		delete(stdioClients, sc.Name)
 		switch sc.Transport {
 		case "http", "sse", "openapi":
 			var p *httputil.ReverseProxy
@@ -267,10 +270,10 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			if g.limits.MaxToolsListBytes > g.limits.MaxResponseBytes {
 				scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxToolsListBytes), "limits.max_tools_list_bytes"
 			}
-			stdioClients = append(stdioClients, func() {
+			stdioClients[sc.Name] = func() {
 				client := sm.Ensure(sc.Name, scfg)
 				g.servers[sc.Name] = &Backend{Name: sc.Name, URL: "stdio:" + sc.Command, Stdio: client, Config: sc}
-			})
+			}
 		}
 	}
 	for _, add := range stdioClients {
