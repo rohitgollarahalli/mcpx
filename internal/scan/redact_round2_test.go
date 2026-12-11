@@ -159,6 +159,7 @@ func TestDocumentedLimitsHold(t *testing.T) {
 		"Not masked: a secret in a URL path",
 		"a bare positional token",
 		"a value that starts with a dash",
+		"as a best effort on what the server prints",
 		"an existing baseline entry is rewritten",
 	} {
 		if !strings.Contains(doc, want) {

@@ -62,7 +62,7 @@ func secretWord(x string) bool {
 			return true
 		}
 	}
-	return strings.HasSuffix(x, "pwd")
+	return strings.HasSuffix(x, "pwd") || strings.HasSuffix(x, "authorization")
 }
 
 // secretName reports whether name looks like it holds a credential.
@@ -104,15 +104,21 @@ func redactArgs(args []string) []string {
 		return nil
 	}
 	out := make([]string, len(args))
-	maskNext := false
+	maskNext, userNext := false, false
 	for i, a := range args {
-		if maskNext {
-			maskNext = false
-			if !strings.HasPrefix(a, "-") {
-				out[i] = redacted
-				continue
-			}
+		switch {
+		case userNext && strings.Contains(a, ":"):
+			// curl -u user:password
+			userNext = false
+			out[i] = a[:strings.IndexByte(a, ':')+1] + redacted
+			continue
+		case maskNext && !strings.HasPrefix(a, "-"):
+			out[i] = redacted
+			// "--auth Bearer VALUE": the scheme word is not the secret.
+			maskNext = authSchemes[strings.ToLower(a)]
+			continue
 		}
+		maskNext, userNext = false, userFlags[a]
 		out[i] = redactArg(a)
 		// "--token VALUE": the value is the next argument.
 		if strings.HasPrefix(a, "-") && !strings.Contains(a, "=") && !strings.Contains(a, ":") &&
@@ -122,6 +128,12 @@ func redactArgs(args []string) []string {
 	}
 	return out
 }
+
+// authSchemes are the words that start an Authorization value.
+var authSchemes = map[string]bool{"bearer": true, "basic": true, "token": true, "digest": true, "oauth": true}
+
+// userFlags take "user:password" as the next argument (curl).
+var userFlags = map[string]bool{"-u": true, "--user": true, "--proxy-user": true}
 
 var flagName = regexp.MustCompile(`^-*[A-Za-z0-9_.-]+$`)
 
@@ -135,28 +147,82 @@ func redactArg(a string) string {
 	}
 	a = urlInText.ReplaceAllStringFunc(a, redactURL)
 	a = userinfoNoScheme.ReplaceAllString(a, "${1}${2}:"+redacted+"@")
-	return redactPairs(a)
+	return redactPairs(a, false)
 }
 
-// valueEnd returns the end of the value that starts at i: it stops at a
-// space, quote or separator, and takes "Bearer x" as one value.
-func valueEnd(s string, i int) int {
-	j := i
-	for _, p := range []string{"Bearer ", "bearer ", "Basic ", "basic "} {
-		if strings.HasPrefix(s[i:], p) {
-			j = i + len(p)
-			break
+// headerName reports whether name is an HTTP header whose whole value is a
+// credential (Authorization, Proxy-Authorization, Cookie, Set-Cookie).
+func headerName(name string) bool {
+	n := strings.ToLower(name)
+	return strings.HasSuffix(n, "authorization") || strings.HasSuffix(n, "cookie")
+}
+
+// closeQuote returns the index of the first unescaped q in s at or after i,
+// or len(s) when there is none.
+func closeQuote(s string, i int, q byte) int {
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case q:
+			return i
 		}
 	}
+	return len(s)
+}
+
+// closeBracket returns the index just after the bracket group that opens at
+// i, skipping quoted strings; len(s) when it never closes.
+func closeBracket(s string, i int) int {
+	depth := 0
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\'':
+			i = closeQuote(s, i+1, s[i])
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(s)
+}
+
+// valueEnd returns where the value that starts at i ends, and what replaces
+// it. A quoted value runs to its closing quote, a [...] or {...} value to its
+// closing bracket, the value of a credential header to the end of the text
+// (in prose, to the next quote, bracket or line end), any other value to a
+// space or separator.
+func valueEnd(s string, i int, name, sep string, prose bool) (int, string) {
+	if q := sep[len(sep)-1]; q == '"' || q == '\'' {
+		return closeQuote(s, i, q), redacted
+	}
+	if s[i] == '[' || s[i] == '{' {
+		return closeBracket(s, i), `"` + redacted + `"`
+	}
+	if headerName(name) {
+		if !prose {
+			return len(s), redacted
+		}
+		j := i
+		for j < len(s) && !strings.ContainsRune(")\"'\n", rune(s[j])) {
+			j++
+		}
+		return j, redacted
+	}
+	j := i
 	for j < len(s) && !strings.ContainsRune(" \t\"&;,}]'", rune(s[j])) {
 		j++
 	}
-	return j
+	return j, redacted
 }
 
 // redactPairs masks the value of every secret-looking pair in s. A value
 // that is not masked is scanned too, so --env=TOKEN=x is found.
-func redactPairs(s string) string {
+func redactPairs(s string, prose bool) string {
 	var b strings.Builder
 	pos := 0
 	for pos < len(s) {
@@ -164,12 +230,12 @@ func redactPairs(s string) string {
 		if m == nil {
 			break
 		}
-		name, sepEnd := s[pos+m[2]:pos+m[3]], pos+m[1]
+		name, sep, sepEnd := s[pos+m[2]:pos+m[3]], s[pos+m[3]:pos+m[1]], pos+m[1]
 		b.WriteString(s[pos:sepEnd])
 		pos = sepEnd
 		if secretName(name) && sepEnd < len(s) {
-			if end := valueEnd(s, sepEnd); end > sepEnd {
-				b.WriteString(redacted)
+			if end, rep := valueEnd(s, sepEnd, name, sep, prose); end > sepEnd {
+				b.WriteString(rep)
 				pos = end
 			}
 		}
@@ -245,21 +311,42 @@ func redactQuery(q string) string {
 	return b.String()
 }
 
-// redactError masks URLs and this server's args in an error message: net/http
-// puts the whole URL in its errors, and a start error may echo the command.
+// replaceValue replaces a known secret value in text. A long value is
+// replaced wherever it appears; a short one only as a whole word, so a
+// one-letter secret cannot garble the message; a value under 3 characters is
+// left alone.
+func replaceValue(text, v, with string) string {
+	switch {
+	case v == "" || v == with || len(v) < 3:
+		return text
+	case len(v) >= 8:
+		return strings.ReplaceAll(text, v, with)
+	}
+	return regexp.MustCompile(`(^|[^A-Za-z0-9_])`+regexp.QuoteMeta(v)+`($|[^A-Za-z0-9_])`).ReplaceAllString(text, "${1}"+with+"${2}")
+}
+
+// redactError masks what this server's own config can leak into text: URLs
+// (net/http puts the whole URL in its errors), args, the command, secret-named
+// env and header values, and credential-looking pairs in what a child wrote.
 func (s Server) redactError(text string) string {
 	text = urlInText.ReplaceAllStringFunc(text, redactURL)
-	if s.Transport != "stdio" {
-		return text
-	}
 	red := redactArgs(s.Args)
 	for i, a := range s.Args {
-		if a != "" && a != red[i] {
-			text = strings.ReplaceAll(text, a, red[i])
+		text = replaceValue(text, a, red[i])
+	}
+	text = replaceValue(text, s.Command, redactArg(s.Command))
+	for k, v := range s.Env {
+		if secretName(k) {
+			text = replaceValue(text, v, redacted)
 		}
 	}
-	if c := redactArg(s.Command); c != s.Command {
-		text = strings.ReplaceAll(text, s.Command, c)
+	for k, v := range s.Headers {
+		if secretName(k) {
+			text = replaceValue(text, v, redacted)
+			if _, rest, ok := strings.Cut(v, " "); ok {
+				text = replaceValue(text, strings.TrimSpace(rest), redacted)
+			}
+		}
 	}
-	return text
+	return redactPairs(text, true)
 }
