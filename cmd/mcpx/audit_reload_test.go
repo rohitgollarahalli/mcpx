@@ -21,8 +21,8 @@ func TestReloadKeepsOldConfigWhenAuditLogCannotBeOpened(t *testing.T) {
 	missingDir := filepath.Join(t.TempDir(), "missing", "audit.log")
 	isDir := t.TempDir()
 	for _, tc := range []struct{ name, audit, wantErr string }{
-		{"missing directory", auditFileYAML(missingDir), filepath.Base(missingDir)},
-		{"path is a directory", auditFileYAML(isDir), filepath.Base(isDir)},
+		{"missing directory", auditFileYAML(missingDir), missingDir},
+		{"path is a directory", auditFileYAML(isDir), isDir},
 		{"no path", "audit:\n  enabled: true\n  output: file\n", "requires a path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,7 +92,7 @@ func TestStartupServesWhenAuditLogCannotBeOpened(t *testing.T) {
 }
 
 // When the gateway can't be built at startup, requests refused before the
-// gateway are still audited, in a log that was opened once.
+// gateway are still audited, and a good reload closes that log.
 func TestStartupAuditsWhenGatewayBuildFails(t *testing.T) {
 	dir := t.TempDir()
 	auditPath := filepath.Join(dir, "audit.log")
