@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -99,7 +100,12 @@ func secretName(name string) bool {
 // redactArgs returns a copy of args that is safe to print: values of
 // secret-looking NAME=VALUE pairs and flags, header values and URL
 // credentials and query values are replaced with REDACTED.
-func redactArgs(args []string) []string {
+func redactArgs(args []string) []string { return redactArgsFor("", args) }
+
+// redactArgsFor is redactArgs for the args of command. The user:password form
+// of -u/--user is only masked for curl-like commands: for docker or podman it
+// is uid:gid and stays readable.
+func redactArgsFor(command string, args []string) []string {
 	if args == nil {
 		return nil
 	}
@@ -118,7 +124,11 @@ func redactArgs(args []string) []string {
 			maskNext = authSchemes[strings.ToLower(a)]
 			continue
 		}
-		maskNext, userNext = false, userFlags[a]
+		maskNext, userNext = false, userFlag(command, a)
+		if k := strings.IndexByte(a, '='); k > 0 && userFlag(command, a[:k]) && strings.Contains(a[k+1:], ":") {
+			out[i] = a[:k+1] + a[k+1:k+1+strings.IndexByte(a[k+1:], ':')+1] + redacted
+			continue
+		}
 		out[i] = redactArg(a)
 		// "--token VALUE": the value is the next argument.
 		if strings.HasPrefix(a, "-") && !strings.Contains(a, "=") && !strings.Contains(a, ":") &&
@@ -132,8 +142,21 @@ func redactArgs(args []string) []string {
 // authSchemes are the words that start an Authorization value.
 var authSchemes = map[string]bool{"bearer": true, "basic": true, "token": true, "digest": true, "oauth": true}
 
-// userFlags take "user:password" as the next argument (curl).
-var userFlags = map[string]bool{"-u": true, "--user": true, "--proxy-user": true}
+// httpTools are the commands whose -u and --user take "user:password".
+var httpTools = map[string]bool{"curl": true, "wget": true, "http": true, "https": true, "xh": true}
+
+// userFlag reports whether flag takes a "user:password" value for command.
+// --proxy-user always does; -u and --user only for an HTTP tool.
+func userFlag(command, flag string) bool {
+	if flag == "--proxy-user" {
+		return true
+	}
+	if flag != "-u" && flag != "--user" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(command)))
+	return httpTools[strings.TrimSuffix(base, ".exe")]
+}
 
 var flagName = regexp.MustCompile(`^-*[A-Za-z0-9_.-]+$`)
 
@@ -216,6 +239,10 @@ func valueEnd(s string, i int, name, sep string, prose bool) (int, string) {
 	j := i
 	for j < len(s) && !strings.ContainsRune(" \t\"&;,}]'", rune(s[j])) {
 		j++
+	}
+	if sep[0] == '"' {
+		// A JSON key with a bare value (123, true, null): keep it valid JSON.
+		return j, `"` + redacted + `"`
 	}
 	return j, redacted
 }
@@ -330,7 +357,7 @@ func replaceValue(text, v, with string) string {
 // env and header values, and credential-looking pairs in what a child wrote.
 func (s Server) redactError(text string) string {
 	text = urlInText.ReplaceAllStringFunc(text, redactURL)
-	red := redactArgs(s.Args)
+	red := redactArgsFor(s.Command, s.Args)
 	for i, a := range s.Args {
 		text = replaceValue(text, a, red[i])
 	}

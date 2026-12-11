@@ -160,6 +160,7 @@ func TestDocumentedLimitsHold(t *testing.T) {
 		"a bare positional token",
 		"a value that starts with a dash",
 		"as a best effort on what the server prints",
+		"only when the command is curl, wget, http, https or xh",
 		"an existing baseline entry is rewritten",
 	} {
 		if !strings.Contains(doc, want) {

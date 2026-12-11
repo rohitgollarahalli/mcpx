@@ -35,9 +35,6 @@ func TestRedactArgsRound3(t *testing.T) {
 		{"json escaped quote", []string{`{"token":"a\"S","n":1}`}, []string{`{"token":"REDACTED","n":1}`}},
 		{"whole flag with separator", []string{"--password=ab;S"}, []string{"--password=REDACTED"}},
 		{"whole flag with amp", []string{"--password=ab&S"}, []string{"--password=REDACTED"}},
-		{"curl -u", []string{"-u", "user:S", "https://h/x"}, []string{"-u", "user:REDACTED", "https://h/x"}},
-		{"curl --user", []string{"--user", "user:S"}, []string{"--user", "user:REDACTED"}},
-		{"-u without colon stays", []string{"-u", "root"}, []string{"-u", "root"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -131,5 +128,41 @@ func TestRedactErrorMasksCommandUserinfo(t *testing.T) {
 	s := Server{Transport: "stdio", Command: "run user:SECRETCMD3@host"}
 	if got := s.redactError(`start "run user:SECRETCMD3@host": boom`); strings.Contains(got, "SECRETCMD3") {
 		t.Errorf("command echo leaks: %q", got)
+	}
+}
+
+func TestUserFlagOnlyForHTTPTools(t *testing.T) {
+	cases := []struct {
+		name, cmd string
+		in, want  []string
+	}{
+		{"docker -u uid:gid", "docker", []string{"run", "-u", "1000:1000", "img"}, []string{"run", "-u", "1000:1000", "img"}},
+		{"docker --user root:root", "docker", []string{"run", "--user", "root:root", "img"}, []string{"run", "--user", "root:root", "img"}},
+		{"podman path", "/usr/bin/podman", []string{"run", "-u", "www-data:www-data"}, []string{"run", "-u", "www-data:www-data"}},
+		{"docker --user=", "docker", []string{"--user=1000:1000"}, []string{"--user=1000:1000"}},
+		{"no command", "", []string{"-u", "1000:1000"}, []string{"-u", "1000:1000"}},
+		{"curl -u", "curl", []string{"-u", "user:S", "https://h/x"}, []string{"-u", "user:REDACTED", "https://h/x"}},
+		{"curl path --user", "/usr/bin/curl", []string{"--user", "user:S"}, []string{"--user", "user:REDACTED"}},
+		{"wget --user=", "wget", []string{"--user=user:S"}, []string{"--user=user:REDACTED"}},
+		{"http -u", "http", []string{"-u", "user:S"}, []string{"-u", "user:REDACTED"}},
+		{"curl -u without colon", "curl", []string{"-u", "root"}, []string{"-u", "root"}},
+		{"proxy-user any command", "docker", []string{"--proxy-user", "u:S"}, []string{"--proxy-user", "u:REDACTED"}},
+		{"proxy-user=", "node", []string{"--proxy-user=u:S"}, []string{"--proxy-user=u:REDACTED"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := redactArgsFor(c.cmd, c.in)
+			if strings.Join(got, "\x00") != strings.Join(c.want, "\x00") {
+				t.Errorf("redactArgsFor(%q, %q) = %q, want %q", c.cmd, c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestBareJSONValueStaysValidJSON(t *testing.T) {
+	got := redactArgs([]string{`{"token":123,"a":true,"password":null}`})[0]
+	var v map[string]any
+	if err := json.Unmarshal([]byte(got), &v); err != nil || v["token"] != "REDACTED" || v["password"] != "REDACTED" {
+		t.Errorf("got %q (%v)", got, err)
 	}
 }

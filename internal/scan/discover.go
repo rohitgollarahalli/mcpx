@@ -38,7 +38,7 @@ type Server struct {
 // connects to.
 func (s Server) Target() string {
 	if s.Transport == "stdio" {
-		return strings.TrimSpace(redactArg(s.Command) + " " + strings.Join(redactArgs(s.Args), " "))
+		return strings.TrimSpace(redactArg(s.Command) + " " + strings.Join(redactArgsFor(s.Command, s.Args), " "))
 	}
 	return redactURL(s.URL)
 }
