@@ -268,3 +268,33 @@ func TestAuditPathIsBounded(t *testing.T) {
 		t.Fatalf("path length = %d, want 1..600", len(p))
 	}
 }
+
+// The backend sees its own host name, never the one the client sent: the
+// request carries the gateway's injected credentials, so the client must not
+// pick which virtual host receives them.
+func TestOutboundHostIsTheBackendHost(t *testing.T) {
+	srv, rb := newRecordingBackend(t)
+	cfg := &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: srv.URL, Transport: "http", Headers: map[string]string{"Authorization": "Bearer backend-token"}}}}
+	gw := newGatewayFromConfig(t, cfg, integrity.ModeOff)
+	wantHost := strings.TrimPrefix(srv.URL, "http://")
+	for _, host := range []string{"other-vhost.internal", "gw.example.com:8080", "", "127.0.0.1", "[::1]:9"} {
+		req := httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		req.Host = host
+		req.Header.Set("X-Forwarded-Host", "evil.example")
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Host %q: status %d", host, rec.Code)
+		}
+	}
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	if len(rb.host) != 5 {
+		t.Fatalf("backend saw %d requests", len(rb.host))
+	}
+	for i, h := range rb.host {
+		if h != wantHost {
+			t.Errorf("request %d: backend Host = %q, want %q", i, h, wantHost)
+		}
+	}
+}

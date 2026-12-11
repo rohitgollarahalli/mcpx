@@ -247,6 +247,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			orig := p.Director                     //nolint:staticcheck // SA1019: migration to Rewrite tracked in #30
 			p.Director = func(req *http.Request) { //nolint:staticcheck // SA1019: see above
 				orig(req)
+				// The backend is addressed by its own host name, from the
+				// URL, not by the one the client used for the gateway.
+				req.Host = ""
 				dropClientHopHeaders(req.Header)
 				for k, v := range inject {
 					req.Header.Set(k, v)
