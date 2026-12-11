@@ -484,9 +484,7 @@ func TestStore_LeadIsPerGeneration(t *testing.T) {
 		_, shared := s.Lead(ctx, gen, "k")
 		done <- shared
 	}()
-	for s.Waiters("k") != 1 {
-		time.Sleep(time.Millisecond)
-	}
+	waitForWaiters(t, s, "k", 1)
 	s.Release(gen, "k", &Entry{Body: []byte("new")})
 	if e := <-done; e == nil || string(e.Body) != "new" {
 		t.Errorf("follower of the new generation got %v, want the new fetch's entry", e)

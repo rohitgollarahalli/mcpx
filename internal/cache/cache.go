@@ -180,7 +180,9 @@ func (s *Store) Get(key string) *Entry {
 	return e.val
 }
 
-// Put stores body under key for ttl, whatever the generation. Bodies over
+// Put stores body under key for ttl, whatever the generation. The gateway
+// does not use it: it stores through PutGen so a reply from before a purge is
+// dropped. Put is kept for tests and for callers that do not purge. Bodies over
 // MaxBodyBytes are dropped rather than stored, so one oversized result cannot
 // evict the whole cache. The caller retains ownership of body; Put copies it.
 func (s *Store) Put(key string, body []byte, contentType string, ttl time.Duration) *Entry {
