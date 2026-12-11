@@ -3,11 +3,15 @@ package proxy
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,6 +31,7 @@ const (
 	vectorDir        = "../../testdata/conformance"
 	minVectorCases   = 60
 	vectorServerName = "s"
+	docsDir          = "../../docs"
 )
 
 // knownCodes is the complete, frozen set of reason codes. A vector may only
@@ -280,4 +285,142 @@ func TestConformanceCodesAreStable(t *testing.T) {
 			t.Errorf("no vector exercises reason code %q", code)
 		}
 	}
+}
+
+// TestReasonCodesDocumentation ensures that docs/reason-codes.md matches every
+// reason code constant defined in internal/policy/codes.go and the HTTP/JSON-RPC
+// error codes from testdata/conformance and gateway handlers.
+func TestReasonCodesDocumentation(t *testing.T) {
+	codesPath := filepath.Join("..", "..", "internal", "policy", "codes.go")
+	policyCodes := loadPolicyCodeConstants(t, codesPath)
+
+	docsPath := filepath.Join(docsDir, "reason-codes.md")
+	docsContent, err := os.ReadFile(docsPath) //nolint:gosec // fixed docs fixture path
+	if err != nil {
+		t.Fatalf("failed to read reason codes documentation: %v", err)
+	}
+
+	// Build expected status/rpc_code per code from testdata/conformance plus
+	// gateway/size-limit codes not carried by conformance vectors.
+	type docExpect struct {
+		httpStatus string
+		rpcCode    string
+	}
+	expected := map[string]docExpect{
+		string(policy.CodeParamsUnparseable): {httpStatus: "403", rpcCode: "-32600"},
+		string(policy.CodeRequestTooLarge):   {httpStatus: "413", rpcCode: "-32600"},
+		string(policy.CodeToolSchemaChanged): {httpStatus: "403", rpcCode: "-32600"},
+		string(policy.CodeToolNotPinned):     {httpStatus: "403", rpcCode: "-32600"},
+		string(policy.CodeDLPArgument):       {httpStatus: "403", rpcCode: "-32600"},
+		string(policy.CodeDLPResult):         {httpStatus: "502", rpcCode: "-32000"},
+		string(policy.CodeDLPUninspectable):  {httpStatus: "403 / 502", rpcCode: "-32600 / -32000"},
+	}
+	for _, cases := range loadVectors(t) {
+		for _, c := range cases {
+			if c.Expect.Code == "" {
+				continue
+			}
+			var want docExpect
+			switch c.Expect.Decision {
+			case "deny":
+				want = docExpect{httpStatus: "403", rpcCode: "-32600"}
+			case "reject":
+				want = docExpect{httpStatus: "400", rpcCode: formatInt(c.Expect.RPCCode)}
+			default:
+				t.Fatalf("unexpected vector decision %q for code %q", c.Expect.Decision, c.Expect.Code)
+			}
+			if prev, ok := expected[c.Expect.Code]; ok && prev != want {
+				t.Fatalf("conflicting expectations for %q: %+v vs %+v", c.Expect.Code, prev, want)
+			}
+			expected[c.Expect.Code] = want
+		}
+	}
+
+	documentedCodes := make(map[string]docExpect)
+	for _, line := range strings.Split(string(docsContent), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "|") {
+			continue
+		}
+		parts := strings.Split(trimmed, "|")
+		if len(parts) < 6 {
+			continue
+		}
+		code := strings.Trim(strings.TrimSpace(parts[1]), "`")
+		if code == "" || code == "Code" || strings.HasPrefix(code, "-") {
+			continue
+		}
+		documentedCodes[code] = docExpect{
+			httpStatus: strings.Trim(strings.TrimSpace(parts[2]), "`"),
+			rpcCode:    strings.Trim(strings.TrimSpace(parts[3]), "`"),
+		}
+	}
+
+	defined := make(map[string]bool, len(policyCodes))
+	for _, code := range policyCodes {
+		defined[code] = true
+		want, ok := expected[code]
+		if !ok {
+			t.Errorf("no expected status/rpc_code derived for policy code %q", code)
+			continue
+		}
+		got, docOK := documentedCodes[code]
+		if !docOK {
+			t.Errorf("reason code %q is not documented in %s", code, docsPath)
+			continue
+		}
+		if got != want {
+			t.Errorf("reason code %q in %s has (%s, %s), want (%s, %s)",
+				code, docsPath, got.httpStatus, got.rpcCode, want.httpStatus, want.rpcCode)
+		}
+	}
+	for code := range documentedCodes {
+		if !defined[code] {
+			t.Errorf("unknown reason code %q documented in %s", code, docsPath)
+		}
+	}
+}
+
+func loadPolicyCodeConstants(t *testing.T, codesPath string) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, codesPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", codesPath, err)
+	}
+	var codes []string
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, ident := range vs.Names {
+				if !strings.HasPrefix(ident.Name, "Code") || i >= len(vs.Values) {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				val, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatalf("unquote %s: %v", ident.Name, err)
+				}
+				codes = append(codes, val)
+			}
+		}
+	}
+	if len(codes) == 0 {
+		t.Fatalf("found no Code constants in %s", codesPath)
+	}
+	return codes
+}
+
+func formatInt(n int) string {
+	return strconv.Itoa(n)
 }
