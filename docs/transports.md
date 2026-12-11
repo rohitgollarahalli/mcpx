@@ -30,6 +30,8 @@ The client gets a JSON-RPC error with its request id: `502` for a `2xx` reply. A
 
 Request bodies must be exactly one strictly parsed JSON-RPC message. These are rejected with `400`: batches, a byte order mark, trailing data, invalid UTF-8, duplicate keys, case-variant `jsonrpc`/`id`/`method`/`params` keys, and ids such as `1e999` or longer than 64 characters. A null request id is also rejected with `400` when a policy or inspection is on.
 
+A batch, a byte order mark and trailing data are also rejected with `400` when neither is on.
+
 `tools/call` params with duplicate or case-variant `name` or `arguments` keys, or a duplicate key at any depth inside params, are rejected with `400` always, with or without inspection or a policy.
 
 ### Request headers

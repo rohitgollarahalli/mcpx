@@ -31,7 +31,7 @@ Two more rules:
 - For a tool with argument rules, an argument whose name differs from a rule's only in case (`Path` for `path`), or two arguments that collide when case is ignored, is denied with `403`. Tools without rules are unaffected.
 - The method and tool name are matched exactly and are not normalized. `TOOLS/CALL` or `" rm"` (leading space) will not match `deny_tools: [rm]`, so such names are only safe with a backend that also matches exactly.
 
-With no policy and no inspection the gateway forwards requests unchanged.
+With no policy and no inspection the gateway forwards requests unchanged, with one exception: a batch array, a byte order mark and data after the JSON value are refused with `400` on every server, because the gateway cannot read what they carry (MCP removed batching in the 2025-06-18 revision). A body that is not JSON at all is still forwarded.
 
 The policy rules above are pinned by language-neutral test vectors in [`testdata/conformance`](../testdata/conformance/README.md): each case is a policy, the exact request bytes and the expected decision with a stable reason code. The Go test suite runs all of them, and other implementations of the policy (such as native add-ons) must pass the same set.
 

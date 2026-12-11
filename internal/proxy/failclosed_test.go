@@ -165,7 +165,8 @@ func TestGateway_PolicyAllowsLegitimateTraffic(t *testing.T) {
 }
 
 // With no policy and no inspection the gateway makes no content decision, so
-// requests pass through unchanged.
+// requests pass through unchanged. Only the framing is checked: see
+// TestBodyFramingWithoutPolicy for the bodies refused.
 func TestGateway_NoPolicyNoInspectionUnchanged(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
@@ -173,7 +174,6 @@ func TestGateway_NoPolicyNoInspectionUnchanged(t *testing.T) {
 	t.Cleanup(srv.Close)
 	gw := newGateway(t, srv.URL, nil, nil, integrity.ModeOff)
 	for name, body := range map[string]string{
-		"batch":         `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`,
 		"arguments str": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":"y"}}`,
 		"Method":        `{"jsonrpc":"2.0","id":1,"Method":"ping"}`,
 	} {
@@ -288,8 +288,12 @@ func TestGateway_EmptyPolicyUnchanged(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	gw := newGateway(t, srv.URL, &config.Policy{}, nil, integrity.ModeOff)
-	if rec := post(gw, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`); rec.Code != http.StatusOK {
+	if rec := post(gw, `{"jsonrpc":"2.0","id":1,"Method":"ping"}`); rec.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", rec.Code)
+	}
+	// What no server reads is refused with or without a policy.
+	if rec := post(gw, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`); rec.Code != http.StatusBadRequest {
+		t.Errorf("batch: status = %d, want 400", rec.Code)
 	}
 }
 

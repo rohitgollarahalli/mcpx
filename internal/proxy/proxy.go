@@ -729,6 +729,8 @@ func screen(body []byte, policyOn, inspect bool) (*mcp.Request, *rejection) {
 		if reason, code, rpc := policyAmbiguousRequest(body); reason != "" {
 			return nil, &rejection{reason: reason, code: code, rpcCode: rpc}
 		}
+	} else if reason, code, rpc := framingProblem(body); reason != "" {
+		return nil, &rejection{reason: reason, code: code, rpcCode: rpc}
 	}
 	mreq, _ := mcp.ParseRequest(body)
 	if mreq != nil && mreq.Method == mcp.MethodToolsCall {
@@ -745,6 +747,31 @@ func screen(body []byte, policyOn, inspect bool) (*mcp.Request, *rejection) {
 		}
 	}
 	return mreq, nil
+}
+
+// framingProblem is the check applied to every body, whether or not policy or
+// inspection is on: a batch, a byte order mark and data after the JSON value
+// are things the gateway reads differently from a lenient backend, so
+// per-tool rate limits and the audit entry would miss a call carried in them.
+// A body that is not JSON at all is left alone (it names nothing to run).
+// MCP removed batching in the 2025-06-18 revision.
+func framingProblem(body []byte) (string, policy.Code, int) {
+	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
+		return "request body starts with a byte order mark", policy.CodeByteOrderMark, -32700
+	}
+	t := bytes.Trim(body, jsonSpace)
+	if len(t) == 0 {
+		return "", "", 0
+	}
+	if t[0] == '[' {
+		return "JSON-RPC batch requests are not supported", policy.CodeBatchUnsupported, -32600
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	var v json.RawMessage
+	if dec.Decode(&v) == nil && len(bytes.Trim(t[dec.InputOffset():], jsonSpace)) > 0 {
+		return "request body is not a single valid JSON value", policy.CodeInvalidJSON, -32700
+	}
+	return "", "", 0
 }
 
 // jsonSpace is the whitespace JSON allows around a value (RFC 8259). Trimming
