@@ -380,6 +380,8 @@ Register several backends under `servers`. Clients address each one by its `name
 
 After a configurable number of consecutive backend failures (transport errors or `5xx`), the gateway fails fast with `503` instead of queueing requests against a dead upstream. After a cooldown, limited probe requests test recovery. State survives config hot-reloads.
 
+Only failures of the backend count. A request the gateway cannot send (the transport refuses it before any connection is made), a client that disconnects before the backend has answered, and a request refused with `400` or `405` do not.
+
 ```yaml
 circuit_breaker:
   enabled: true

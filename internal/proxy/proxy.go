@@ -10,11 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -101,6 +103,11 @@ type reqInfo struct {
 	// for openapi (see replyWatch).
 	reply *replyWatch
 
+	// contacted is set when the transport asks for a connection to the
+	// backend. A request that fails before that (a header the transport
+	// refuses to send, an unsupported method) says nothing about the backend.
+	contacted atomic.Bool
+
 	// tool is the tools/call tool name. findings and resultNote are set by
 	// tool result inspection for the audit entry: the rule ids found, and a
 	// reason for a reply that was flagged or could not be inspected but was
@@ -176,6 +183,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		switch sc.Transport {
 		case "http", "sse", "openapi":
 			var p *httputil.ReverseProxy
+			inProcess := sc.Transport == "openapi"
 			inject := sc.Headers
 			if sc.Transport == "openapi" {
 				// The REST API is wrapped by an MCP server living inside the
@@ -215,7 +223,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 				nr := noReply(r.Context(), err)
 				// A body that ran out of time was counted when it happened.
-				if nr == nil || !nr.body {
+				if (nr == nil || !nr.body) && backendFault(r, err, nr, inProcess) {
 					g.recordBackendFailure(serverName)
 				}
 				if nr != nil {
@@ -351,6 +359,23 @@ func (g *Gateway) recordBackendFailure(server string) {
 		}
 	}
 	g.setBreakerMetric(server, br)
+}
+
+// backendFault reports whether a failed backend request counts against the
+// backend's circuit breaker. It does not when the client left (the request's
+// context was cancelled, and the request timeout is not what cancelled it),
+// or when the transport failed before it asked for a connection: those are
+// about the request, and any client could produce them at will. An in-process server (openapi) has no
+// connection to ask for, so only the first two rules apply to it.
+func backendFault(r *http.Request, err error, nr *noReplyError, inProcess bool) bool {
+	if nr == nil && errors.Is(err, context.Canceled) {
+		return false
+	}
+	if inProcess {
+		return true
+	}
+	info, _ := r.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	return info == nil || info.contacted.Load()
 }
 
 // bodyFailed counts a reply whose body ran out of time or grew past a size
@@ -577,7 +602,9 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
 		info.cursor = listCursor(mreq)
 	}
-	r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
+	r = r.WithContext(httptrace.WithClientTrace(
+		context.WithValue(r.Context(), ctxKeyReqInfo, info),
+		&httptrace.ClientTrace{GetConn: func(string) { info.contacted.Store(true) }}))
 	entry.Allowed = true
 	r.URL.Path, r.URL.RawPath = "/", ""
 	if len(parts) > 1 {
