@@ -785,11 +785,15 @@ func newCollector() *metrics.Collector {
 }
 
 // versionString is the --version output: "mcpx v0.2.0 (commit abc1234, built
-// 2026-11-22T00:00:00Z)" for release and go-install builds, "mcpx dev" when no
-// version is known (see resolveVersion).
+// 2026-11-22T00:00:00Z)" for release and go-install builds, and the same
+// commit/build detail for stamped development builds. Unstamped dev builds
+// remain exactly "mcpx dev" (see resolveVersion).
 func versionString() string {
-	if version == "dev" {
+	if version == "dev" && commit == "none" {
 		return "mcpx dev"
+	}
+	if version == "dev" {
+		return fmt.Sprintf("mcpx dev (commit %s, built %s)", commit, date)
 	}
 	return fmt.Sprintf("mcpx v%s (commit %s, built %s)", version, commit, date)
 }
