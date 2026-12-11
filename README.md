@@ -328,6 +328,7 @@ By default only `/mcp/` requires credentials: `/health`, `/servers` and `/metric
 | [Observability](docs/observability.md) | Metrics, Grafana, tracing, health checks, audit log |
 | [Scanning](docs/scanning.md) and [scan rules](docs/scan-rules.md) | `mcpx scan` and every rule and how to fix it |
 | [Security model](docs/security-model.md) | What mcpx defends against and what it does not |
+| [Troubleshooting](docs/troubleshooting.md) | Common startup, reload, auth, and request errors |
 | [Architecture](docs/architecture.md) | Request path and code layout |
 | [Comparison](docs/comparison.md) | mcpx next to other MCP gateways |
 | [Roadmap](ROADMAP.md) | What is done and what is planned |
