@@ -48,6 +48,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/policy"
 	"github.com/rohitgollarahalli/mcpx/internal/proxy"
 	"github.com/rohitgollarahalli/mcpx/internal/ratelimit"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 	"github.com/rohitgollarahalli/mcpx/internal/tracing"
 )
@@ -211,6 +212,9 @@ func main() {
 
 	if w := rebindingWarning(cfg); w != "" {
 		slog.Warn(w, "listen", cfg.Listen)
+	}
+	for _, w := range urlSecretWarnings(cfg) {
+		slog.Warn(w)
 	}
 	if w := authIgnoredWarning(cfg); w != "" {
 		slog.Warn(w)
@@ -572,6 +576,20 @@ func authOn(cfg *config.Config) bool {
 	return cfg.Auth != nil && cfg.Auth.Enabled && cfg.Auth.Type != "none"
 }
 
+// urlSecretWarnings returns one warning for each http, sse or openapi server
+// whose URL carries userinfo or a query string. The warning names the server,
+// never the URL or any part of it.
+func urlSecretWarnings(cfg *config.Config) []string {
+	var out []string
+	for _, srv := range cfg.Servers {
+		if !redact.HasSecret(srv.URL) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("server %q: its url carries userinfo or a query string. Secrets in URLs are visible to the gateway operator only and are left off /servers and /health, but do not put keys in URLs: use headers", srv.Name))
+	}
+	return out
+}
+
 // authIgnoredWarning returns a warning when the auth block carries settings
 // that are not used because auth is off: enabled is not true, or type is
 // "none". The settings are token, clients, header, an oauth section, and a
@@ -767,7 +785,7 @@ func serversHandler(w http.ResponseWriter, _ *http.Request, cfg *config.Config) 
 		if i > 0 {
 			w.Write([]byte(","))
 		}
-		url := srv.URL
+		url := redact.URL(srv.URL)
 		if srv.Transport == "stdio" {
 			url = "stdio:" + srv.Command
 		}
@@ -883,6 +901,9 @@ func (r *reloader) apply(newCfg *config.Config) error {
 	}
 	if w := rebindingWarning(newCfg); w != "" {
 		slog.Warn(w, "listen", newCfg.Listen)
+	}
+	for _, w := range urlSecretWarnings(newCfg) {
+		slog.Warn(w)
 	}
 	if w := authIgnoredWarning(newCfg); w != "" {
 		slog.Warn(w)

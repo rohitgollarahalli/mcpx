@@ -298,3 +298,21 @@ func TestOutboundHostIsTheBackendHost(t *testing.T) {
 		}
 	}
 }
+
+// The gateway's own /servers and the 502 for a backend that is down do not
+// carry a key from the backend URL.
+func TestBackendURLSecretsInGatewayOutput(t *testing.T) {
+	const secret = "SECRET-IN-URL"
+	cfg := &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: "http://svc:" + secret + "@127.0.0.1:1/base?apikey=" + secret, Transport: "http"}}}
+	gw := newGatewayFromConfig(t, cfg, integrity.ModeOff)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/servers", nil))
+	if body := rec.Body.String(); strings.Contains(body, secret) || !strings.Contains(body, "127.0.0.1:1/base") {
+		t.Errorf("/servers = %s", body)
+	}
+	rec = httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)))
+	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), secret) {
+		t.Errorf("down backend: %d %s", rec.Code, rec.Body.String())
+	}
+}

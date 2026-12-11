@@ -3,8 +3,10 @@ package health
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -153,5 +155,37 @@ func TestProbeUsesServerTransport(t *testing.T) {
 	}
 	if !r.Servers[1].Healthy {
 		t.Errorf("probe with the backend's transport failed: %s", r.Servers[1].Error)
+	}
+}
+
+// The probe error of a backend whose URL carries a key does not repeat the key.
+func TestProbeErrorHasNoURLSecrets(t *testing.T) {
+	for name, url := range map[string]string{
+		"unreachable": "http://svc:SECRET-IN-URL@127.0.0.1:1/base?apikey=SECRET-IN-URL",
+		"invalid":     "http://svc:SECRET-IN-URL@127.0.0.1:1/ba se%zz?apikey=SECRET-IN-URL",
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := NewChecker([]ServerInfo{{Name: "s", URL: url}}, "0").Check(context.Background())
+			st := report.Servers[0]
+			if st.Error == "" {
+				t.Fatal("expected an error")
+			}
+			for _, s := range []string{st.Error, st.URL} {
+				if strings.Contains(s, "SECRET-IN-URL") || strings.Contains(s, "apikey") {
+					t.Errorf("leaks the URL secret: %q", s)
+				}
+			}
+		})
+	}
+}
+
+// A probe function (stdio) may return an error that quotes a URL.
+func TestProbeFuncErrorHasNoURLSecrets(t *testing.T) {
+	probe := func(context.Context) error {
+		return errors.New(`Get "http://svc:SECRET-IN-URL@h.example/x?apikey=SECRET-IN-URL": boom`)
+	}
+	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0").Check(context.Background()).Servers[0]
+	if strings.Contains(st.Error, "SECRET-IN-URL") || !strings.Contains(st.Error, "boom") {
+		t.Errorf("error = %q", st.Error)
 	}
 }

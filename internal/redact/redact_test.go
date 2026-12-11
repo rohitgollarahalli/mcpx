@@ -1,0 +1,77 @@
+package redact_test
+
+import (
+	"testing"
+
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
+)
+
+func TestURL(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		// Secrets removed.
+		{"userinfo with password", "http://user:pw-SECRET@127.0.0.1:18481/base", "http://127.0.0.1:18481/base"},
+		{"user only", "https://token-SECRET@example.com/mcp", "https://example.com/mcp"},
+		{"query", "https://example.com/mcp?api_key=SECRET", "https://example.com/mcp"},
+		{"several pairs", "https://example.com/mcp?a=1&api_key=SECRET&b=2", "https://example.com/mcp"},
+		{"repeated key", "https://example.com/mcp?k=1&k=SECRET", "https://example.com/mcp"},
+		{"semicolon pairs", "https://example.com/mcp?a=1;key=SECRET", "https://example.com/mcp"},
+		{"empty query", "https://example.com/mcp?", "https://example.com/mcp"},
+		{"value only query", "https://example.com/mcp?SECRET", "https://example.com/mcp"},
+		{"fragment", "https://example.com/mcp#access_token=SECRET", "https://example.com/mcp"},
+		{"all three", "http://u:p@h:1/a/b?k=SECRET#f", "http://h:1/a/b"},
+		{"at sign in password", "http://u:p@ss@h/x", "http://h/x"},
+		{"at sign in query", "http://h/x?email=a@b.c", "http://h/x"},
+		{"json looking query", `http://h/x?cfg={"key":"SECRET"}`, "http://h/x"},
+		{"no path", "http://u:p@h?k=v", "http://h"},
+		{"ipv6", "http://u:p@[::1]:8080/x?k=v", "http://[::1]:8080/x"},
+		{"non-ASCII", "http://u:p@h/café?k=ü", "http://h/café"},
+		{"encoded at in userinfo", "http://us%40er:p@h/x", "http://h/x"},
+		{"upper-case scheme", "HTTP://u:p@h/x", "HTTP://h/x"},
+		// Left alone.
+		{"plain", "http://localhost:3001", "http://localhost:3001"},
+		{"path with at sign", "http://h/users/@me", "http://h/users/@me"},
+		{"path with colon", "http://h/a:b", "http://h/a:b"},
+		{"https with port and path", "https://example.com:8443/v1/mcp", "https://example.com:8443/v1/mcp"},
+		{"stdio form", "stdio:npx -y server", "stdio:npx -y server"},
+		{"empty", "", ""},
+		{"schemeless", "example.com/x", "example.com/x"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := redact.URL(c.in); got != c.want {
+				t.Errorf("URL(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestHasSecret(t *testing.T) {
+	for in, want := range map[string]bool{
+		"http://u:p@h/x":        true,
+		"http://u@h/x":          true,
+		"http://h/x?k=v":        true,
+		"http://h/x?":           true,
+		"http://h/x#frag":       false,
+		"http://h/a@b":          false,
+		"http://h:80/x":         false,
+		"http://localhost:3001": false,
+		"":                      false,
+	} {
+		if got := redact.HasSecret(in); got != want {
+			t.Errorf("HasSecret(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// Text with a URL in it, such as the error of a failed request: every
+// URL-looking token is cleaned and the rest is left as is.
+func TestInText(t *testing.T) {
+	in := `unreachable: Get "http://u:***@127.0.0.1:1/base?apikey=SECRET": dial tcp 127.0.0.1:1: connect: connection refused`
+	want := `unreachable: Get "http://127.0.0.1:1/base": dial tcp 127.0.0.1:1: connect: connection refused`
+	if got := redact.InText(in); got != want {
+		t.Errorf("InText = %q, want %q", got, want)
+	}
+	if got := redact.InText("no url here: dial tcp 1.2.3.4:5"); got != "no url here: dial tcp 1.2.3.4:5" {
+		t.Errorf("InText changed plain text: %q", got)
+	}
+}

@@ -466,3 +466,53 @@ func TestCORSConfigReachesMiddleware(t *testing.T) {
 		})
 	}
 }
+
+const urlSecret = "SECRET-IN-URL"
+
+func secretURLConfig(backend string) *config.Config {
+	u := strings.Replace(backend, "http://", "http://svc:"+urlSecret+"@", 1) + "/base?apikey=" + urlSecret
+	return &config.Config{Listen: "127.0.0.1:8080", Servers: []config.ServerConfig{{Name: "real", URL: u, Transport: "http"}}}
+}
+
+// A key the operator put in a backend URL is read by the gateway only: it is
+// on none of the status endpoints, whether the backend is up or down.
+func TestBackendURLSecretsAreNotServedOnStatusEndpoints(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	t.Cleanup(up.Close)
+	for name, backend := range map[string]string{"up": up.URL, "down": "http://127.0.0.1:1"} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := testHandler(t, secretURLConfig(backend))
+			for _, path := range []string{"/servers", "/health"} {
+				w := get(h, path, "localhost:8080", nil)
+				body := w.Body.String()
+				if strings.Contains(body, urlSecret) || strings.Contains(body, "apikey") || strings.Contains(body, "svc") {
+					t.Errorf("%s leaks the URL secret: %s", path, body)
+				}
+				if !strings.Contains(body, "127.0.0.1") || !strings.Contains(body, "/base") {
+					t.Errorf("%s lost the host or path: %s", path, body)
+				}
+			}
+		})
+	}
+}
+
+func TestURLSecretWarning(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{
+		{Name: "clean", URL: "http://localhost:3001/mcp", Transport: "http"},
+		{Name: "keyed", URL: "https://host.example/mcp?api_key=" + urlSecret, Transport: "http"},
+		{Name: "user", URL: "https://u:" + urlSecret + "@host.example/mcp", Transport: "http"},
+		{Name: "local", Transport: "stdio", Command: "npx"},
+	}}
+	got := urlSecretWarnings(cfg)
+	if len(got) != 2 {
+		t.Fatalf("warnings = %v, want one for keyed and one for user", got)
+	}
+	for i, name := range []string{"keyed", "user"} {
+		if !strings.Contains(got[i], `"`+name+`"`) || strings.Contains(got[i], urlSecret) || !strings.Contains(got[i], "headers") {
+			t.Errorf("warning %d = %q", i, got[i])
+		}
+	}
+	if w := urlSecretWarnings(&config.Config{}); len(w) != 0 {
+		t.Errorf("warnings for no servers: %v", w)
+	}
+}

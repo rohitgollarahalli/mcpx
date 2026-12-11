@@ -28,6 +28,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/egress"
 	"github.com/rohitgollarahalli/mcpx/internal/hostcheck"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 	"golang.org/x/net/idna"
 	"gopkg.in/yaml.v3"
 )
@@ -1028,7 +1029,7 @@ func (c *Config) Validate() error {
 			}
 			if srv.TLS != nil {
 				if !strings.HasPrefix(strings.ToLower(srv.URL), "https://") {
-					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, srv.URL)
+					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
 				}
 				// Building loads the CA and key pair, so a missing file or
 				// mismatched cert/key fails the load (or reload), not the
@@ -1342,7 +1343,7 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	}
 	if srv.TLS != nil {
 		if u.Scheme != "https" {
-			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, srv.URL)
+			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
 		}
 		if _, err := srv.TLS.ClientConfig(); err != nil {
 			return fmt.Errorf("server %q: tls: %w", srv.Name, err)

@@ -34,6 +34,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/metrics"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
 	"github.com/rohitgollarahalli/mcpx/internal/policy"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 	"github.com/rohitgollarahalli/mcpx/internal/tracing"
 
@@ -306,7 +307,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		var s []info
 		for _, b := range g.servers {
 			readOnly := b.Config.Policy != nil && b.Config.Policy.ReadOnly
-			s = append(s, info{b.Name, b.URL, b.Config.Transport, readOnly})
+			s = append(s, info{b.Name, redact.URL(b.URL), b.Config.Transport, readOnly})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(s)

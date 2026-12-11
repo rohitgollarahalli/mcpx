@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 )
 
 // Status represents the health of a single backend server.
@@ -117,14 +119,14 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 	start := time.Now()
 	status := Status{
 		Name:      srv.Name,
-		URL:       srv.URL,
+		URL:       redact.URL(srv.URL),
 		CheckedAt: time.Now().UTC(),
 		Policy:    srv.Policy,
 	}
 
 	if srv.Probe != nil {
 		if err := srv.Probe(ctx); err != nil {
-			status.Error = err.Error()
+			status.Error = redact.InText(err.Error())
 			return status
 		}
 		status.Healthy = true
@@ -134,7 +136,8 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 
 	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL, nil)
 	if err != nil {
-		status.Error = fmt.Sprintf("invalid url: %v", err)
+		// The parse error quotes the URL, which may carry a key.
+		status.Error = "invalid url"
 		return status
 	}
 
@@ -147,7 +150,8 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 	status.LatencyMs = float64(latency.Microseconds()) / 1000.0
 
 	if err != nil {
-		status.Error = fmt.Sprintf("unreachable: %v", err)
+		// The error of the client quotes the URL, which may carry a key.
+		status.Error = redact.InText(fmt.Sprintf("unreachable: %v", err))
 		return status
 	}
 	defer resp.Body.Close()
