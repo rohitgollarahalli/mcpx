@@ -18,17 +18,23 @@ type Logger struct {
 }
 
 type Entry struct {
-	Timestamp  time.Time `json:"timestamp"`
-	Server     string    `json:"server"`
-	Method     string    `json:"method"`
-	Tool       string    `json:"tool,omitempty"`
-	Client     string    `json:"client,omitempty"` // authenticated client identity
-	ClientIP   string    `json:"client_ip,omitempty"`
-	Allowed    bool      `json:"allowed"`
-	Reason     string    `json:"reason,omitempty"`
-	Cache      string    `json:"cache,omitempty"` // response cache outcome: "hit" or "miss"
-	DurationMs int64     `json:"duration_ms,omitempty"`
-	StatusCode int       `json:"status_code,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+	Server    string    `json:"server"`
+	Method    string    `json:"method"`
+	Tool      string    `json:"tool,omitempty"`
+	// Path is the sub-path under the server's configured URL that the request
+	// was forwarded to (no query), set only when there is one.
+	Path string `json:"path,omitempty"`
+	// HTTPMethod is the HTTP method of a request that is not a JSON-RPC
+	// message (an empty body, a body without a method key, a GET or DELETE).
+	HTTPMethod string `json:"http_method,omitempty"`
+	Client     string `json:"client,omitempty"` // authenticated client identity
+	ClientIP   string `json:"client_ip,omitempty"`
+	Allowed    bool   `json:"allowed"`
+	Reason     string `json:"reason,omitempty"`
+	Cache      string `json:"cache,omitempty"` // response cache outcome: "hit" or "miss"
+	DurationMs int64  `json:"duration_ms,omitempty"`
+	StatusCode int    `json:"status_code,omitempty"`
 	// DLP counts inspection.dlp findings per rule id. It never holds the
 	// matched text.
 	DLP map[string]int `json:"dlp,omitempty"`
@@ -81,6 +87,12 @@ func (l *Logger) Log(entry Entry) {
 	a := []any{"server", entry.Server, "method", entry.Method, "allowed", entry.Allowed}
 	if entry.Tool != "" {
 		a = append(a, "tool", entry.Tool)
+	}
+	if entry.Path != "" {
+		a = append(a, "path", entry.Path)
+	}
+	if entry.HTTPMethod != "" {
+		a = append(a, "http_method", entry.HTTPMethod)
 	}
 	if entry.Client != "" {
 		a = append(a, "client", entry.Client)

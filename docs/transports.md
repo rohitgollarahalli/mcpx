@@ -123,6 +123,15 @@ The default is 4 MiB. MCP tool calls carry small JSON arguments. Raise the limit
 
 The OpenAPI transport keeps its own `max_response_bytes` (per server, under `openapi:`).
 
+## Request paths and methods
+
+A client reaches a backend through `/mcp/<server>`. Only the configured `url` and the paths below it are reachable: `/mcp/<server>/messages/` is forwarded to `<url>/messages/`, so SSE and other multi-endpoint backends keep working.
+
+- Only `GET`, `POST` and `DELETE` are forwarded. Any other method (`CONNECT`, `TRACE`, `PUT`, `PATCH`, `HEAD`, `OPTIONS`) gets `405` with `Allow: GET, POST, DELETE`. CORS preflights are answered by the CORS handling before this check.
+- A path with a `.` or `..` segment (also written `%2e`, or with a `;` parameter after it), an empty segment (`//`), a slash or backslash inside a segment (also written `%2f` or `%5c` in any case, or double-encoded), a control character or an invalid UTF-8 sequence gets `400`. The gateway refuses such a path instead of rewriting it. A segment is decoded repeatedly, so a path that needs two rounds of decoding to show its meaning (`%2541`, a literal percent sign followed by `41`) is refused.
+- Both refusals write an audit entry with `allowed: false` and the reason, and nothing is sent to the backend.
+- The audit entry of a request that went to a sub-path carries `path` (the sub-path, without the query, cut at 512 bytes). A request that is not a JSON-RPC message (an empty body, a body without a `method`, a `GET` or `DELETE`) carries `http_method`.
+
 ## Stdio Transport (Local MCP Servers)
 
 Most real-world MCP servers are local processes spoken to over stdin/stdout (`npx ...`, `uvx ...`). With `transport: stdio` the gateway spawns the server itself and bridges HTTP JSON-RPC onto it - so auth, policies, rate limiting, audit logging, tool integrity pinning, and list filtering all apply to local servers exactly as they do to HTTP backends.

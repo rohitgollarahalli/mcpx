@@ -389,6 +389,24 @@ func (g *Gateway) setBreakerMetric(server string, br *breaker.Breaker) {
 	}
 }
 
+// refuseRequest answers a request the gateway will not forward, before its
+// body is read, and writes the audit entry.
+func (g *Gateway) refuseRequest(w http.ResponseWriter, entry audit.Entry, reason string, status int, code string, start time.Time) {
+	entry.Allowed = false
+	entry.Reason = reason
+	entry.StatusCode = status
+	entry.DurationMs = time.Since(start).Milliseconds()
+	g.audit.Log(entry)
+	httperr.Write(w, status, code, reason)
+}
+
+func subPathOf(parts []string) string {
+	if len(parts) > 1 {
+		return parts[1]
+	}
+	return ""
+}
+
 func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	path := strings.TrimPrefix(r.URL.Path, "/mcp/")
@@ -402,6 +420,19 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// LimitRequestBody has normally read and bounded the body already (so the
 	// rate limiter in front never sees an unbounded one); this keeps the
 	// gateway safe when it is used without that middleware.
+	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: auth.ClientFrom(r.Context()), ClientIP: g.clients.IP(r)}
+	// Only the MCP transport methods are forwarded, and only to a plain path
+	// under the configured URL (see subPathProblem).
+	if !methodAllowed(r.Method) {
+		w.Header().Set("Allow", allowedMethods)
+		g.refuseRequest(w, entry, "method not allowed", http.StatusMethodNotAllowed, httperr.CodeMethodNotAllowed, start)
+		return
+	}
+	if reason := subPathProblem(strings.TrimPrefix(r.URL.EscapedPath(), "/mcp/")); reason != "" {
+		g.refuseRequest(w, entry, reason, http.StatusBadRequest, httperr.CodeBadRequest, start)
+		return
+	}
+	entry.Path = auditPath("/" + subPathOf(parts))
 	body, tooBig, err := readRequestBody(w, r, g.limits.MaxRequestBytes)
 	if tooBig {
 		g.refuseTooLarge(w, r, sn, start)
@@ -412,8 +443,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	client := auth.ClientFrom(r.Context())
-	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: g.clients.IP(r)}
+	client := entry.Client
 	// reject answers 400 with a JSON-RPC error and an audit entry.
 	reject := func(method, reason string, code int) {
 		entry.Method = method
@@ -425,6 +455,9 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
 	}
 	mreq, rej := screen(body, g.policy.Configured(sn, client) || g.dlp != nil || checksMCPHeaders(r.Header), g.inspect)
+	if mreq == nil {
+		entry.HTTPMethod = r.Method
+	}
 	if rej == nil {
 		rej = screenHeaders(r.Header, body, mreq)
 		if rej != nil && mreq != nil {
@@ -546,7 +579,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
 	entry.Allowed = true
-	r.URL.Path = "/"
+	r.URL.Path, r.URL.RawPath = "/", ""
 	if len(parts) > 1 {
 		r.URL.Path = "/" + parts[1]
 	}
