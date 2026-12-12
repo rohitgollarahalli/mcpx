@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -101,5 +102,22 @@ func TestEnforce_RemovalWithinOneViewStillUnlists(t *testing.T) {
 	wantDenied(t, callNamed(t, gw, "up", "b"), "tool_not_pinned")
 	if rec := callNamed(t, gw, "up", "a"); rec.Code != 200 {
 		t.Fatalf("a = %d", rec.Code)
+	}
+}
+
+// A huge tool name must not make audit entries as large as the request.
+func TestAudit_HugeToolNameIsCapped(t *testing.T) {
+	b := newCallBackend(t, false, "echo")
+	gw, logPath := httpGateway(t, b, "http", integrity.ModeEnforce)
+	huge := strings.Repeat("n", 3_500_000)
+	for i := 0; i < 3; i++ {
+		wantDenied(t, callNamed(t, gw, "up", huge), "tool_not_pinned")
+	}
+	st, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > 8*1024 {
+		t.Errorf("audit log grew to %d bytes for 3 calls with a 3.5 MB tool name", st.Size())
 	}
 }

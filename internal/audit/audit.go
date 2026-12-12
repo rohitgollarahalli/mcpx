@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -80,10 +81,30 @@ func (l *Logger) Enabled() bool {
 	return l.enabled
 }
 
+// Longest tool name and reason written to an entry. Both can carry text the
+// client chose (a request may be megabytes), and a denial writes the name
+// twice, so an entry would otherwise be as large as the request. A cut value
+// ends in "...".
+const (
+	MaxToolBytes   = 128
+	MaxReasonBytes = 512
+)
+
+// capField returns s cut to at most max bytes of valid UTF-8, plus "..." when
+// it was cut.
+func capField(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return strings.ToValidUTF8(s[:max], "") + "..."
+}
+
 func (l *Logger) Log(entry Entry) {
 	if !l.enabled {
 		return
 	}
+	entry.Tool = capField(entry.Tool, MaxToolBytes)
+	entry.Reason = capField(entry.Reason, MaxReasonBytes)
 	a := []any{"server", entry.Server, "method", entry.Method, "allowed", entry.Allowed}
 	if entry.Tool != "" {
 		a = append(a, "tool", entry.Tool)

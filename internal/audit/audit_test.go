@@ -2,8 +2,11 @@ package audit
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 )
@@ -181,4 +184,62 @@ func TestEntryRoundTrip(t *testing.T) {
 		decoded.StatusCode != original.StatusCode {
 		t.Errorf("round-trip mismatch:\n  got:  %+v\n  want: %+v", decoded, original)
 	}
+}
+
+func logOne(t *testing.T, e Entry) (line string, got map[string]any) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "a.log")
+	l, err := New(config.AuditConfig{Enabled: true, Output: "file", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Log(e)
+	l.Close()
+	b, _ := os.ReadFile(path)
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	return string(b), got
+}
+
+func TestLog_CapsToolAndReason(t *testing.T) {
+	cases := []struct {
+		name         string
+		tool, reason string
+		wantTool     string
+		wantReason   string
+	}{
+		{"short unchanged", "echo", "denied", "echo", "denied"},
+		{"exactly at limit", strings.Repeat("a", MaxToolBytes), strings.Repeat("r", MaxReasonBytes), strings.Repeat("a", MaxToolBytes), strings.Repeat("r", MaxReasonBytes)},
+		{"one over", strings.Repeat("a", MaxToolBytes+1), strings.Repeat("r", MaxReasonBytes+1), strings.Repeat("a", MaxToolBytes) + "...", strings.Repeat("r", MaxReasonBytes) + "..."},
+		{"3.5 MB name", strings.Repeat("x", 3_500_000), strings.Repeat("y", 3_500_000), strings.Repeat("x", MaxToolBytes) + "...", strings.Repeat("y", MaxReasonBytes) + "..."},
+		// 127 ASCII bytes then a 3-byte rune straddling the limit: the rune is dropped whole.
+		{"rune on the boundary", strings.Repeat("a", MaxToolBytes-1) + "€€", "ok", strings.Repeat("a", MaxToolBytes-1) + "...", "ok"},
+		{"multibyte all the way", strings.Repeat("é", 500), "ok", strings.Repeat("é", MaxToolBytes/2) + "...", "ok"},
+		{"invalid UTF-8", strings.Repeat("\xff", 300), "ok", "...", "ok"},
+		{"empty", "", "", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			line, got := logOne(t, Entry{Server: "s", Method: "tools/call", Tool: c.tool, Reason: c.reason})
+			if len(line) > MaxToolBytes*6+MaxReasonBytes*6+400 {
+				t.Errorf("entry is %d bytes", len(line))
+			}
+			gt, _ := got["tool"].(string)
+			gr, _ := got["reason"].(string)
+			if gt != c.wantTool || gr != c.wantReason {
+				t.Errorf("tool=%q reason=%q, want %q / %q", trim(gt), trim(gr), trim(c.wantTool), trim(c.wantReason))
+			}
+			if !utf8.ValidString(gt) || !utf8.ValidString(gr) {
+				t.Error("cut value is not valid UTF-8")
+			}
+		})
+	}
+}
+
+func trim(s string) string {
+	if len(s) > 40 {
+		return s[:40] + "…"
+	}
+	return s
 }
