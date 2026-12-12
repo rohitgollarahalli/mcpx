@@ -23,18 +23,21 @@ func URL(s string) string {
 		return s
 	}
 	head, rest := s[:sep+3], s[sep+3:]
-	if i := strings.IndexByte(rest, '#'); i >= 0 {
-		rest = rest[:i]
-	}
-	if i := strings.IndexByte(rest, '?'); i >= 0 {
-		rest = rest[:i]
-	}
+	// The authority runs to the first "/". A "?" or "#" before an "@" in it
+	// is part of the password, not the start of the query, so userinfo is
+	// cut first and only then the query and fragment.
 	authority, path := rest, ""
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
 		authority, path = rest[:i], rest[i:]
 	}
 	if i := strings.LastIndexByte(authority, '@'); i >= 0 {
 		authority = authority[i+1:]
+	}
+	if i := strings.IndexAny(authority, "?#"); i >= 0 {
+		authority, path = authority[:i], ""
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
 	}
 	return head + authority + path
 }
@@ -47,23 +50,52 @@ func HasSecret(s string) bool {
 		return false
 	}
 	rest := s[sep+3:]
-	if i := strings.IndexByte(rest, '#'); i >= 0 {
-		rest = rest[:i]
-	}
-	if strings.IndexByte(rest, '?') >= 0 {
-		return true
-	}
 	authority := rest
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
 		authority = rest[:i]
 	}
-	return strings.IndexByte(authority, '@') >= 0
+	if strings.IndexByte(authority, '@') >= 0 {
+		return true
+	}
+	if i := strings.IndexByte(rest, '#'); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.IndexByte(rest, '?') >= 0
 }
 
-var urlInText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+`)
+var urlStart = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // InText cleans every URL in a line of text, such as the error of a failed
-// request, with URL.
+// request, with URL. A URL right after a double quote (how Go prints the URL
+// of a failed request) runs to the closing quote, so a space or an escaped
+// quote in its query does not end it early; any other URL ends at white space
+// or a quote.
 func InText(s string) string {
-	return urlInText.ReplaceAllStringFunc(s, URL)
+	var b strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := urlStart.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		start := pos + loc[0]
+		end := start + loc[1]
+		if start > 0 && s[start-1] == '"' {
+			for end < len(s) && s[end] != '"' {
+				if s[end] == '\\' && end+1 < len(s) {
+					end++
+				}
+				end++
+			}
+		} else {
+			for end < len(s) && !strings.ContainsRune(" \t\r\n\"'<>", rune(s[end])) {
+				end++
+			}
+		}
+		b.WriteString(s[pos:start])
+		b.WriteString(URL(s[start:end]))
+		pos = end
+	}
+	b.WriteString(s[pos:])
+	return b.String()
 }

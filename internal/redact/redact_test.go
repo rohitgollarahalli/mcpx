@@ -27,6 +27,9 @@ func TestURL(t *testing.T) {
 		{"non-ASCII", "http://u:p@h/café?k=ü", "http://h/café"},
 		{"encoded at in userinfo", "http://us%40er:p@h/x", "http://h/x"},
 		{"upper-case scheme", "HTTP://u:p@h/x", "HTTP://h/x"},
+		{"question mark in password", "http://u:pa?ss@h/x", "http://h/x"},
+		{"hash in password", "http://u:pa#ss@h/x", "http://h/x"},
+		{"question mark in user only", "http://tok?en@h:1/x?k=v", "http://h:1/x"},
 		// Left alone.
 		{"plain", "http://localhost:3001", "http://localhost:3001"},
 		{"path with at sign", "http://h/users/@me", "http://h/users/@me"},
@@ -52,6 +55,9 @@ func TestHasSecret(t *testing.T) {
 		"http://h/x?k=v":        true,
 		"http://h/x?":           true,
 		"http://h/x#frag":       false,
+		"http://u:pa#ss@h/x":    true,
+		"http://u:pa?ss@h/x":    true,
+		"http://h/x#a?b":        false,
 		"http://h/a@b":          false,
 		"http://h:80/x":         false,
 		"http://localhost:3001": false,
@@ -73,5 +79,19 @@ func TestInText(t *testing.T) {
 	}
 	if got := redact.InText("no url here: dial tcp 1.2.3.4:5"); got != "no url here: dial tcp 1.2.3.4:5" {
 		t.Errorf("InText changed plain text: %q", got)
+	}
+}
+
+func TestInTextQuotedURLWithSpaceOrQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		`Get "http://h/x?k=SECRET one two": dial tcp: refused`:  `Get "http://h/x": dial tcp: refused`,
+		`Get "http://h/x?k=SEC\"RET tail": dial tcp: refused`:   `Get "http://h/x": dial tcp: refused`,
+		`bad url http://u:pw@h/x?k=SECRET and more text`:        `bad url http://h/x and more text`,
+		`two "http://a/x?k=S1 s" and "http://b:p@c/y?z=S2" end`: `two "http://a/x" and "http://c/y" end`,
+		`unterminated "http://h/x?k=SECRET tail`:                `unterminated "http://h/x`,
+	} {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q)\n got %q\nwant %q", in, got, want)
+		}
 	}
 }
