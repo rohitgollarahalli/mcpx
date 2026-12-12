@@ -168,7 +168,7 @@ func TestMiddleware_FailedLoginLimit(t *testing.T) {
 // What counts: a wrong credential, for every auth type that compares one; a
 // request with no credential at all does not.
 func TestMiddleware_OnlyPresentedWrongCredentialsCount(t *testing.T) {
-	api := config.AuthConfig{Enabled: true, Type: "api_key", MaxFailedAttemptsPerMinute: testLimit, Token: "0123456789abcdef"}
+	api := config.AuthConfig{Enabled: true, Type: "api_key", MaxFailedAttemptsPerMinute: testLimit, Token: "not-a-real-key-for-tests"}
 	for name, tc := range map[string]struct {
 		cfg   config.AuthConfig
 		wrong *http.Request
