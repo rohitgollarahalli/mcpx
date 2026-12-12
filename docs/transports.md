@@ -198,7 +198,8 @@ How operations map to tools:
 
 The integration is hardened in a few ways:
 
-- Path parameters are escaped into a single segment (`../` can't reach another endpoint).
+- Path parameters are escaped into a single segment, and a value with a `.` or `..` part (split on `/` and `\`, as written or once percent-decoded) is refused as an argument error, so `../` can't reach another endpoint. A value such as `a/b` or `v1.2` is sent (as `a%2Fb`, `v1.2`).
+- A header argument with a control character other than tab (or DEL) is refused as an argument error; so is anything the gateway cannot send, which is a tool error and does not count toward the circuit breaker.
 - Injected headers always override tool arguments.
 - Redirects to another host are not followed, so credentials can't leak.
 - Unknown arguments are rejected instead of silently dropped.

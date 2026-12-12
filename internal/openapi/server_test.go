@@ -3,6 +3,7 @@ package openapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -214,12 +215,12 @@ func TestPathParameterCannotEscapeItsSegment(t *testing.T) {
 	up := newUpstream(t)
 	s := newServer(t, up, nil)
 
-	_, _, res := callTool(t, s, "getPet", map[string]any{"petId": "a/../../admin?x=1"})
+	_, _, res := callTool(t, s, "getPet", map[string]any{"petId": "a/b?x=1"})
 	if res.IsError {
 		t.Fatalf("unexpected tool error: %v", res.Content)
 	}
 	req, _ := up.last(t)
-	if req.URL.EscapedPath() != "/v1/pets/a%2F..%2F..%2Fadmin%3Fx=1" || req.URL.RawQuery != "" {
+	if req.URL.EscapedPath() != "/v1/pets/a%2Fb%3Fx=1" || req.URL.RawQuery != "" {
 		t.Errorf("path escaped wrongly: %s ? %s", req.URL.EscapedPath(), req.URL.RawQuery)
 	}
 
@@ -229,6 +230,90 @@ func TestPathParameterCannotEscapeItsSegment(t *testing.T) {
 		if !res.IsError || up.count() != before {
 			t.Errorf("petId %q should be rejected without calling upstream", bad)
 		}
+	}
+}
+
+// Shape table: a path value with a "." or ".." part (split on / and \, as
+// written or after one percent-decoding) is refused without a request; every
+// other value is sent escaped inside its one segment.
+func TestPathParameterDotPartShapes(t *testing.T) {
+	refuse := []string{"..", ".", "../x", "x/..", "a/../b", "a/./b", "./x", "x/.", "..\\x", "a\\..\\b", "a/..\\b",
+		"%2e%2e", "%2E%2E/x", "a/%2e%2e/b", "..%2f", "%2e%2e%5cx", "../../admin/secrets", "a/../../admin?x=1", "/..", "\\.."}
+	pass := []string{"1", "abc", "a/b", "v1.2", "a.b", "...", "a..b", "..a", "a..", ".hidden", "%41", "a b", "é", "a/b/c",
+		"1.0", "a\\b", "x//y", "-..", "..-", "%2e%2ea", "a%2fb"}
+	if len(refuse) < 15 || len(pass) < 15 {
+		t.Fatal("shape table too small")
+	}
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	for _, v := range refuse {
+		before := up.count()
+		_, _, res := callTool(t, s, "getPet", map[string]any{"petId": v})
+		if !res.IsError || up.count() != before {
+			t.Errorf("petId %q: want a tool error and no request (error=%v, requests %d -> %d)", v, res.IsError, before, up.count())
+		}
+	}
+	for _, v := range pass {
+		before := up.count()
+		_, _, res := callTool(t, s, "getPet", map[string]any{"petId": v})
+		if res.IsError || up.count() != before+1 {
+			t.Errorf("petId %q: want it sent (error=%v: %v)", v, res.IsError, res.Content)
+			continue
+		}
+		req, _ := up.last(t)
+		// whatever was sent, the upstream sees one path with no dot segment once decoded
+		for _, part := range strings.FieldsFunc(req.URL.Path, func(r rune) bool { return r == '/' }) {
+			if part == "." || part == ".." {
+				t.Errorf("petId %q reached the upstream as %s", v, req.URL.Path)
+			}
+		}
+	}
+}
+
+// Header values: control bytes other than tab are refused as an argument
+// error before anything is sent; tab and printable text pass.
+func TestHeaderArgumentControlBytes(t *testing.T) {
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	bad := []string{"a\x01b", "\x7f", "a\x1fb", "a\rb", "a\nb", "a\x00b", "\x0b", "\x0c", "tail\x08"}
+	good := []string{"claude", "a\tb", "with space", "é", "", "x;y=z", "\x80"}
+	for _, v := range bad {
+		before := up.count()
+		code, r, res := callTool(t, s, "listPets", map[string]any{"X-Request-Source": v})
+		if code != 200 || r.Error != nil || !res.IsError || up.count() != before || !strings.Contains(res.Content[0].Text, "control characters") {
+			t.Errorf("value %q: code=%d err=%v res=%+v requests %d->%d, want the gateway's own argument error and no request", v, code, r.Error, res, before, up.count())
+		}
+	}
+	for _, v := range good {
+		before := up.count()
+		code, r, res := callTool(t, s, "listPets", map[string]any{"X-Request-Source": v})
+		if code != 200 || r.Error != nil || res.IsError || up.count() != before+1 {
+			t.Errorf("value %q: code=%d err=%v isError=%v requests %d->%d, want it sent", v, code, r.Error, res.IsError, before, up.count())
+		}
+	}
+}
+
+type failingTransport struct{ calls int }
+
+func (f *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls++
+	return nil, errors.New("refused before any connection")
+}
+
+// An error from the HTTP client before any connection was tried is a tool
+// error (HTTP 200), not an upstream failure; one after a connection attempt
+// still is (the circuit breaker counts only that).
+func TestPreflightErrorIsNotAnUpstreamFailure(t *testing.T) {
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	s.client = &http.Client{Transport: &failingTransport{}}
+	code, r, res := callTool(t, s, "listPets", nil)
+	if code != 200 || r.Error != nil || !res.IsError || !strings.Contains(res.Content[0].Text, "request not sent") {
+		t.Errorf("pre-flight error: code=%d err=%+v res=%+v", code, r.Error, res)
+	}
+	dead := newServer(t, up, func(o *Options) { o.BaseURL = "http://127.0.0.1:1/v1" })
+	if code, r, _ := callTool(t, dead, "listPets", nil); code != http.StatusBadGateway || r.Error == nil {
+		t.Errorf("connection refused must still be an upstream failure: %d %+v", code, r.Error)
 	}
 }
 
