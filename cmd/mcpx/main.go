@@ -144,7 +144,8 @@ func main() {
 	// Build the initial handler and wrap it in a reloadable shell.
 	// On reload, we atomically swap the inner handler — new requests see
 	// the new config, in-flight requests finish against the old one.
-	initialHandler, initialAudit := buildHandler(cfg, mc, ts, bm, sm, cs)
+	limiters := ratelimit.NewKeeper()
+	initialHandler, initialAudit := buildHandlerWith(cfg, mc, ts, bm, sm, cs, limiters)
 	reloadable := newReloadableHandler(initialHandler)
 
 	// rl owns the reload state: the swappable handler, the live audit logger
@@ -159,6 +160,7 @@ func main() {
 		bm:             bm,
 		sm:             sm,
 		cs:             cs,
+		limiters:       limiters,
 		currentAudit:   initialAudit,
 		initialListen:  cfg.Listen,
 		initialTracing: initialTracing,
@@ -322,6 +324,12 @@ func openAudit(cfg *config.Config) (*audit.Logger, error) {
 // The returned audit logger is owned by the caller, which must Close it
 // when the handler is retired (reload swap or shutdown).
 func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (http.Handler, *audit.Logger) {
+	return buildHandlerWith(cfg, mc, ts, bm, sm, cs, nil)
+}
+
+// buildHandlerWith is buildHandler with the Keeper that carries rate-limit
+// bucket state across reloads (nil: every handler starts with full buckets).
+func buildHandlerWith(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store, limiters *ratelimit.Keeper) (http.Handler, *audit.Logger) {
 	al, err := openAudit(cfg)
 	if err != nil {
 		slog.Error("failed to initialize audit logger, continuing without audit", "error", err)
@@ -331,7 +339,7 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	if err != nil {
 		slog.Error("failed to build gateway, serving 503 on /mcp/", "error", err)
 	}
-	return assembleHandler(cfg, gw, al, mc), al
+	return assembleHandlerWith(cfg, gw, al, mc, limiters), al
 }
 
 // assembleHandler constructs the full mux (MCP routes + health + metrics +
@@ -340,6 +348,12 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 //
 // The metrics collector is passed in so that counters survive reloads.
 func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector) http.Handler {
+	return assembleHandlerWith(cfg, gw, al, mc, nil)
+}
+
+// assembleHandlerWith is assembleHandler with the Keeper that carries
+// rate-limit bucket state across reloads (nil: full buckets).
+func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector, limiters *ratelimit.Keeper) http.Handler {
 	mc.SetServersRegistered(int64(len(cfg.Servers)))
 
 	// Build the health checker after the gateway: a stdio server is probed
@@ -402,7 +416,7 @@ func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc
 	// to build, and then no body is read at all.
 	var rl *ratelimit.Limiter
 	if cfg.RateLimit != nil && cfg.RateLimit.Enabled {
-		rl = ratelimit.New(*cfg.RateLimit)
+		rl = limiters.For(*cfg.RateLimit)
 		handler = rl.PerTool()(handler)
 	}
 	if gw != nil {
@@ -823,6 +837,9 @@ type reloader struct {
 	bm      *breaker.Manager
 	sm      *stdio.Manager
 	cs      *cache.Store
+	// limiters carries rate-limit bucket state across reloads; nil gives
+	// every reload full buckets.
+	limiters *ratelimit.Keeper
 
 	initialListen  string
 	initialTracing bool
@@ -917,7 +934,7 @@ func (r *reloader) apply(newCfg *config.Config) error {
 		// after the reload (#245).
 		gw.UseCacheGeneration(r.cs.Purge())
 	}
-	r.handler.swap(assembleHandler(newCfg, gw, newAudit, r.mc))
+	r.handler.swap(assembleHandlerWith(newCfg, gw, newAudit, r.mc, r.limiters))
 	// Stop child processes for stdio servers dropped from the config.
 	active := make(map[string]bool)
 	for _, s := range newCfg.Servers {

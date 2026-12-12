@@ -14,6 +14,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
 	"github.com/rohitgollarahalli/mcpx/internal/metrics"
+	"github.com/rohitgollarahalli/mcpx/internal/ratelimit"
 	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 )
 
@@ -141,8 +142,10 @@ func newTestReloader(t *testing.T, initial *config.Config) *reloader {
 	ts := integrity.NewStore(integrity.ModeOff)
 	sm := stdio.NewManager()
 	t.Cleanup(sm.CloseAll)
-	h, al := buildHandler(initial, mc, ts, nil, sm, nil)
+	limiters := ratelimit.NewKeeper()
+	h, al := buildHandlerWith(initial, mc, ts, nil, sm, nil, limiters)
 	rl := &reloader{
+		limiters:      limiters,
 		handler:       newReloadableHandler(h),
 		mc:            mc,
 		ts:            ts,
