@@ -10,7 +10,7 @@
 | `GET /metrics` | Prometheus metrics |
 | `GET /.well-known/oauth-protected-resource` | RFC 9728 metadata (only when `auth.type: oauth`) |
 
-Only `/mcp/` goes through the auth, rate-limit and policy chain below. `/health`, `/servers` and `/metrics` do not require credentials, and `/servers` lists backend URLs. Keep them off the public network, or restrict them in front of mcpx.
+Only `/mcp/` goes through the auth, rate-limit and policy chain below. `/health`, `/servers` and `/metrics` do not require credentials, and `/servers` lists backend URLs (without userinfo or query). Keep them off the public network, or restrict them in front of mcpx.
 
 ## Request path
 

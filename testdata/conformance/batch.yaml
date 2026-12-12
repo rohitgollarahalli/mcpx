@@ -46,14 +46,14 @@ cases:
     request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
     expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
   - id: batch-empty-policy
-    description: "An empty policy restricts nothing, so a batch is passed through."
+    description: "An empty policy restricts nothing, but a batch is still refused: the gateway cannot read what it carries."
     policy: {}
     request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
-    expect: {decision: allow}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
   - id: batch-no-policy
-    description: "With no policy a batch is passed through."
+    description: "With no policy a batch is still refused: the gateway cannot read what it carries."
     request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
-    expect: {decision: allow}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
   - id: batch-empty-policy-inspection
     description: "With inspection on, a batch is refused even under an empty policy."
     policy: {}

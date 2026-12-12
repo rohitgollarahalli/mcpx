@@ -58,10 +58,10 @@ func TestGateway_RejectsUnparseableRequests(t *testing.T) {
 			}
 		})
 	}
-	t.Run("inspection off unchanged", func(t *testing.T) {
+	t.Run("inspection off still refuses a byte order mark", func(t *testing.T) {
 		gw := newGateway(t, srv.URL, nil, nil, integrity.ModeOff)
-		if rec := post(gw, bodies["bom"]); rec.Code != http.StatusOK {
-			t.Errorf("status = %d, want 200", rec.Code)
+		if rec := post(gw, bodies["bom"]); rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400", rec.Code)
 		}
 	})
 }

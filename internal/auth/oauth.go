@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -25,10 +27,25 @@ type OAuthValidator struct {
 	client *http.Client
 	algs   []string // accepted JWS algorithms (config.SupportedJWTAlgorithms by default)
 
-	mu      sync.RWMutex
-	keys    map[string]verificationKey
-	fetched time.Time
+	mu   sync.RWMutex
+	keys map[string]verificationKey
+
+	// fetchSem (capacity 1) serializes JWKS fetches (single flight); a waiter
+	// gives up when its context ends. lastFetch and lastErr, guarded by
+	// holding it, are the time and result of the latest attempt,
+	// successful or not, so a failing endpoint is asked at most once per
+	// jwksMinInterval however many requests arrive.
+	fetchSem  chan struct{}
+	lastFetch time.Time
+	lastErr   error
 }
+
+const (
+	// jwksMinInterval is the least time between two fetches of the JWKS.
+	jwksMinInterval = 10 * time.Second
+	// maxJWKSBytes bounds the JWKS body that is read.
+	maxJWKSBytes = 1 << 20
+)
 
 // NewOAuthValidator builds a validator. JWKS keys are fetched lazily on first
 // use and refreshed when an unknown key id is seen (key rotation).
@@ -38,10 +55,11 @@ func NewOAuthValidator(cfg config.OAuthConfig) *OAuthValidator {
 		algs = config.SupportedJWTAlgorithms
 	}
 	return &OAuthValidator{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 5 * time.Second},
-		algs:   algs,
-		keys:   make(map[string]verificationKey),
+		cfg:      cfg,
+		client:   &http.Client{Timeout: 5 * time.Second},
+		algs:     algs,
+		keys:     make(map[string]verificationKey),
+		fetchSem: make(chan struct{}, 1),
 	}
 }
 
@@ -49,6 +67,12 @@ func NewOAuthValidator(cfg config.OAuthConfig) *OAuthValidator {
 // and audience. On success it returns the client identity read from the
 // identityClaim ("" when the claim is absent or not a string).
 func (v *OAuthValidator) Validate(tokenStr, identityClaim string) (string, error) {
+	return v.ValidateContext(context.Background(), tokenStr, identityClaim)
+}
+
+// ValidateContext is Validate whose wait for a JWKS fetch that another request
+// is running ends with ctx.
+func (v *OAuthValidator) ValidateContext(ctx context.Context, tokenStr, identityClaim string) (string, error) {
 	opts := []jwt.ParserOption{
 		jwt.WithValidMethods(v.algs),     // never HMAC or "none"
 		jwt.WithAudience(v.cfg.Resource), // RFC 8707 audience binding
@@ -57,7 +81,7 @@ func (v *OAuthValidator) Validate(tokenStr, identityClaim string) (string, error
 	if v.cfg.Issuer != "" {
 		opts = append(opts, jwt.WithIssuer(v.cfg.Issuer))
 	}
-	tok, err := jwt.Parse(tokenStr, v.keyfunc, opts...)
+	tok, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) { return v.keyfunc(ctx, t) }, opts...)
 	if err != nil {
 		return "", err
 	}
@@ -74,11 +98,11 @@ func (v *OAuthValidator) Validate(tokenStr, identityClaim string) (string, error
 
 // keyfunc resolves the verification key by kid and refuses it unless the
 // token's algorithm is one that key is bound to.
-func (v *OAuthValidator) keyfunc(token *jwt.Token) (any, error) {
+func (v *OAuthValidator) keyfunc(ctx context.Context, token *jwt.Token) (any, error) {
 	kid, _ := token.Header["kid"].(string)
 	vk, ok := v.lookup(kid)
 	if !ok {
-		if err := v.refresh(); err != nil {
+		if err := v.refresh(ctx); err != nil {
 			return nil, fmt.Errorf("fetching JWKS: %w", err)
 		}
 		if vk, ok = v.lookup(kid); !ok {
@@ -98,16 +122,27 @@ func (v *OAuthValidator) lookup(kid string) (verificationKey, bool) {
 	return vk, ok
 }
 
-// refresh fetches and parses the JWKS, throttled to avoid hammering the
-// endpoint when clients present tokens with unrecognized key ids.
-func (v *OAuthValidator) refresh() error {
-	v.mu.RLock()
-	throttled := len(v.keys) > 0 && time.Since(v.fetched) < 10*time.Second
-	v.mu.RUnlock()
-	if throttled {
-		return nil
+// refresh fetches and parses the JWKS. Fetches are serialized and at least
+// jwksMinInterval apart, whether the last one worked or not: a request that
+// arrives sooner waits for the fetch in progress and then shares its result
+// (the error, if it failed). That keeps tokens with unknown key ids, or a
+// JWKS endpoint that is down, from making the gateway fetch once per request.
+func (v *OAuthValidator) refresh(ctx context.Context) error {
+	select {
+	case v.fetchSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err() // not a fetch result: not remembered
 	}
+	defer func() { <-v.fetchSem }()
+	if !v.lastFetch.IsZero() && time.Since(v.lastFetch) < jwksMinInterval {
+		return v.lastErr
+	}
+	err := v.fetch()
+	v.lastFetch, v.lastErr = time.Now(), err
+	return err
+}
 
+func (v *OAuthValidator) fetch() error {
 	resp, err := v.client.Get(v.cfg.JWKSURI)
 	if err != nil {
 		return err
@@ -119,7 +154,7 @@ func (v *OAuthValidator) refresh() error {
 	var set struct {
 		Keys []jwk `json:"keys"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&set); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJWKSBytes)).Decode(&set); err != nil {
 		return err
 	}
 	// Unusable keys (unsupported type or curve, encryption keys, malformed
@@ -138,7 +173,6 @@ func (v *OAuthValidator) refresh() error {
 	}
 	v.mu.Lock()
 	v.keys = keys
-	v.fetched = time.Now()
 	v.mu.Unlock()
 	return nil
 }

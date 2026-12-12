@@ -55,6 +55,8 @@ A `tools/call` result is text the model reads, which makes it the usual path for
 | `warn` | A flagged reply is forwarded unchanged. The audit entry gets `findings` (the rule ids) and a `reason` that names each rule and where in the reply it fired, never the matched text. |
 | `enforce` | A flagged reply, or one the gateway cannot read, is replaced by a JSON-RPC error with the request's id (`502` for a `2xx` reply, the backend's status otherwise) and an audit entry with `allowed: false`. |
 
+With `tool_results` on, requests are also parsed as strictly as with the rest of inspection. The gateway refuses with `400` a request with duplicate or case-variant keys in its envelope, a batch, a byte order mark, a `null` id, an empty or `null` body, and a `tools/call` without a name or with arguments that are not an object.
+
 **What it scans.** Every string in the `result` (or `error`) object: `content[].text`, `structuredContent` (any JSON value), embedded `resource` text, `resource_link` names and descriptions, and the `message` of an `input_required` result. Long object keys are scanned too. Base64 media (image and audio `data`, binary resource `blob`) is skipped, but only when the value really is base64, so the key name cannot hide text.
 
 **Which rules.** The [scan rules](scan-rules.md) that apply to text a tool returns: `MCPX001` hidden Unicode (tag characters, bidirectional overrides, zero-width characters; up to 8 joiners U+200C and U+200D are tolerated, because emoji sequences and some scripts use them), `MCPX002` prompt injection, `MCPX004` exfiltration instructions, `MCPX007` directive language and `MCPX008` long encoded blobs. Rules about tool definitions (`MCPX003`, `005`, `006`, `009` to `012`) do not apply: a file listing may name `~/.ssh`, and a result cannot shadow a tool.
@@ -90,6 +92,7 @@ It also runs only on `tools/call` arguments and their replies, and on stream rep
 ## Hardening checklist
 
 - Set `auth.enabled: true` together with an `auth.type` of `bearer`, `api_key` or `oauth` (prefer `oauth` with audience validation in production). Both keys are needed: `enabled: true` without a `type` is rejected at startup, and a block that sets a `type` or credentials but leaves auth off (no `enabled: true`, or `type: none`) is ignored with a warning ([details](configuration.md#authentication)).
+- Use gateway tokens of at least 16 random characters (mcpx warns about shorter `bearer` and `api_key` tokens). Failed logins are audited; to also slow guessing, set `auth.max_failed_attempts_per_minute`. It is off by default because it locks out every client behind the same address (a NAT, or a proxy that is not in `trusted_proxies`) for up to a minute after that many wrong credentials, so choose a limit well above what a misconfigured client does in a minute ([details](configuration.md#authentication)).
 - Use `policy.allow_tools` (allow-list) rather than only deny-lists.
 - Enable `inspection.tool_integrity: enforce` and `inspection.filter_tools_list: true`.
 - Consider `inspection.dlp` (`arguments: block`, `results: redact`) when tools can reach credentials.

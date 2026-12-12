@@ -62,7 +62,7 @@ cases:
     request: {body_hex: "efbbbf7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a22726d227d7d"}
     expect: {decision: reject, code: byte_order_mark, rpc_code: -32700}
   - id: bom-prefix-empty-policy
-    description: "An empty policy does not examine a body that starts with a byte order mark."
+    description: "An empty policy restricts nothing, but a body that starts with a byte order mark is still refused."
     policy: {}
     request: {body_hex: "efbbbf7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a22726d227d7d"}
-    expect: {decision: allow}
+    expect: {decision: reject, code: byte_order_mark, rpc_code: -32700}

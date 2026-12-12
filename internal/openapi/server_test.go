@@ -3,6 +3,7 @@ package openapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -214,12 +215,12 @@ func TestPathParameterCannotEscapeItsSegment(t *testing.T) {
 	up := newUpstream(t)
 	s := newServer(t, up, nil)
 
-	_, _, res := callTool(t, s, "getPet", map[string]any{"petId": "a/../../admin?x=1"})
+	_, _, res := callTool(t, s, "getPet", map[string]any{"petId": "a/b?x=1"})
 	if res.IsError {
 		t.Fatalf("unexpected tool error: %v", res.Content)
 	}
 	req, _ := up.last(t)
-	if req.URL.EscapedPath() != "/v1/pets/a%2F..%2F..%2Fadmin%3Fx=1" || req.URL.RawQuery != "" {
+	if req.URL.EscapedPath() != "/v1/pets/a%2Fb%3Fx=1" || req.URL.RawQuery != "" {
 		t.Errorf("path escaped wrongly: %s ? %s", req.URL.EscapedPath(), req.URL.RawQuery)
 	}
 
@@ -229,6 +230,91 @@ func TestPathParameterCannotEscapeItsSegment(t *testing.T) {
 		if !res.IsError || up.count() != before {
 			t.Errorf("petId %q should be rejected without calling upstream", bad)
 		}
+	}
+}
+
+// Shape table: a path value with a "." or ".." part (split on / and \, as
+// written or after one percent-decoding) is refused without a request; every
+// other value is sent escaped inside its one segment.
+func TestPathParameterDotPartShapes(t *testing.T) {
+	refuse := []string{"..", ".", "../x", "x/..", "a/../b", "a/./b", "./x", "x/.", "..\\x", "a\\..\\b", "a/..\\b",
+		"%2e%2e", "%2E%2E/x", "a/%2e%2e/b", "..%2f", "%2e%2e%5cx", "../../admin/secrets", "a/../../admin?x=1", "/..", "\\..",
+		"...", ".. ", " ..", "..;", "..;x=1", "a/..;/b", "..\x00", "x\x01y", "\uff0e\uff0e", "a/\uff0e\uff0e/b", "\uff0f", "\uff3c"}
+	pass := []string{"1", "abc", "a/b", "v1.2", "a.b", "a...b", "a..b", "..a", "a..", ".hidden", "%41", "a b", "é", "a/b/c",
+		"1.0", "a\\b", "x//y", "-..", "..-", "%2e%2ea", "a%2fb"}
+	if len(refuse) < 15 || len(pass) < 15 {
+		t.Fatal("shape table too small")
+	}
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	for _, v := range refuse {
+		before := up.count()
+		_, _, res := callTool(t, s, "getPet", map[string]any{"petId": v})
+		if !res.IsError || up.count() != before {
+			t.Errorf("petId %q: want a tool error and no request (error=%v, requests %d -> %d)", v, res.IsError, before, up.count())
+		}
+	}
+	for _, v := range pass {
+		before := up.count()
+		_, _, res := callTool(t, s, "getPet", map[string]any{"petId": v})
+		if res.IsError || up.count() != before+1 {
+			t.Errorf("petId %q: want it sent (error=%v: %v)", v, res.IsError, res.Content)
+			continue
+		}
+		req, _ := up.last(t)
+		// whatever was sent, the upstream sees one path with no dot segment once decoded
+		for _, part := range strings.FieldsFunc(req.URL.Path, func(r rune) bool { return r == '/' }) {
+			if part == "." || part == ".." {
+				t.Errorf("petId %q reached the upstream as %s", v, req.URL.Path)
+			}
+		}
+	}
+}
+
+// Header values: control bytes other than tab are refused as an argument
+// error before anything is sent; tab and printable text pass.
+func TestHeaderArgumentControlBytes(t *testing.T) {
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	bad := []string{"a\x01b", "\x7f", "a\x1fb", "a\rb", "a\nb", "a\x00b", "\x0b", "\x0c", "tail\x08"}
+	good := []string{"claude", "a\tb", "with space", "é", "", "x;y=z", "\x80"}
+	for _, v := range bad {
+		before := up.count()
+		code, r, res := callTool(t, s, "listPets", map[string]any{"X-Request-Source": v})
+		if code != 200 || r.Error != nil || !res.IsError || up.count() != before || !strings.Contains(res.Content[0].Text, "control characters") {
+			t.Errorf("value %q: code=%d err=%v res=%+v requests %d->%d, want the gateway's own argument error and no request", v, code, r.Error, res, before, up.count())
+		}
+	}
+	for _, v := range good {
+		before := up.count()
+		code, r, res := callTool(t, s, "listPets", map[string]any{"X-Request-Source": v})
+		if code != 200 || r.Error != nil || res.IsError || up.count() != before+1 {
+			t.Errorf("value %q: code=%d err=%v isError=%v requests %d->%d, want it sent", v, code, r.Error, res.IsError, before, up.count())
+		}
+	}
+}
+
+type failingTransport struct{ calls int }
+
+func (f *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls++
+	return nil, errors.New("refused before any connection")
+}
+
+// An error from the HTTP client before any connection was tried is a tool
+// error (HTTP 200), not an upstream failure; one after a connection attempt
+// still is (the circuit breaker counts only that).
+func TestPreflightErrorIsNotAnUpstreamFailure(t *testing.T) {
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	s.client = &http.Client{Transport: &failingTransport{}}
+	code, r, res := callTool(t, s, "listPets", nil)
+	if code != 200 || r.Error != nil || !res.IsError || !strings.Contains(res.Content[0].Text, "request not sent") {
+		t.Errorf("pre-flight error: code=%d err=%+v res=%+v", code, r.Error, res)
+	}
+	dead := newServer(t, up, func(o *Options) { o.BaseURL = "http://127.0.0.1:1/v1" })
+	if code, r, _ := callTool(t, dead, "listPets", nil); code != http.StatusBadGateway || r.Error == nil {
+		t.Errorf("connection refused must still be an upstream failure: %d %+v", code, r.Error)
 	}
 }
 
@@ -448,5 +534,79 @@ func TestHandlerTransportBehindReverseProxy(t *testing.T) {
 	up.respond = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }
 	if code, _, _ := callTool(t, rp, "getPet", map[string]any{"petId": "42"}); code != http.StatusBadGateway {
 		t.Errorf("upstream failure status not propagated through the proxy: %d", code)
+	}
+}
+
+func specWith(t *testing.T, path string) *Spec {
+	t.Helper()
+	sp, err := Parse([]byte(`{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"` + path + `":{"get":{"operationId":"get","parameters":[
+	  {"name":"a","in":"path","required":true,"schema":{"type":"string"}},
+	  {"name":"b","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"ok"}}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sp
+}
+
+// Two layers refuse a dot segment and each must be needed by some input:
+// a value that is a dot segment by itself (per-value check), and values that
+// are harmless alone but join into one through the template (final path check).
+func TestPathLayersEachNeeded(t *testing.T) {
+	up := newUpstream(t)
+	joined := func(path string, a, b string) bool { // true = refused without a request
+		s, err := New(specWith(t, path), Options{Name: "x", BaseURL: up.srv.URL + "/v1", Version: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := up.count()
+		_, _, res := callTool(t, s, "get", map[string]any{"a": a, "b": b})
+		return res.IsError && up.count() == before
+	}
+	for _, c := range []struct {
+		path, a, b string
+		refused    bool
+	}{
+		{"/d/{a}.{b}", "x/", "/", true},   // x/ + . + /  -> x/./  (only the final check sees it)
+		{"/d/{a}{b}", "x/.", "./y", true}, // x/. + ./y   -> x/../y
+		{"/d/{a}{b}", "x/", "..", true},   // ".." alone is refused per value
+		{"/d/{a}/{b}", "x", "ok", false},
+		{"/d/{a}.{b}", "x", "y", false},
+		{"/d/{a}.{b}", "x/", "y", false},
+	} {
+		if got := joined(c.path, c.a, c.b); got != c.refused {
+			t.Errorf("%s with a=%q b=%q: refused=%v, want %v", c.path, c.a, c.b, got, c.refused)
+		}
+	}
+}
+
+// Replies to a call that never reached the API carry NotSentHeader, so the
+// gateway can tell them from the API answering; a call that was sent does not.
+func TestNotSentMarker(t *testing.T) {
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	call := func(body string) http.Header {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		return rec.Header()
+	}
+	mk := func(name, args string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+	}
+	for name, body := range map[string]string{
+		"unknown tool":     mk("nope", `{}`),
+		"bad params":       `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"x"}`,
+		"dot segment":      mk("getPet", `{"petId":".."}`),
+		"missing argument": mk("getPet", `{}`),
+	} {
+		if call(body).Get(NotSentHeader) == "" {
+			t.Errorf("%s: no marker", name)
+		}
+	}
+	if h := call(mk("getPet", `{"petId":"1"}`)); h.Get(NotSentHeader) != "" {
+		t.Error("a call that was sent is marked")
+	}
+	up.respond = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }
+	if h := call(mk("getPet", `{"petId":"1"}`)); h.Get(NotSentHeader) != "" {
+		t.Error("an API 404 is marked as not sent")
 	}
 }

@@ -48,6 +48,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/policy"
 	"github.com/rohitgollarahalli/mcpx/internal/proxy"
 	"github.com/rohitgollarahalli/mcpx/internal/ratelimit"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 	"github.com/rohitgollarahalli/mcpx/internal/tracing"
 )
@@ -140,30 +141,10 @@ func main() {
 	// MCP sessions on it) running.
 	sm := stdio.NewManager()
 
-	// Build the initial handler and wrap it in a reloadable shell.
-	// On reload, we atomically swap the inner handler — new requests see
-	// the new config, in-flight requests finish against the old one.
-	initialHandler, initialAudit := buildHandler(cfg, mc, ts, bm, sm, cs)
-	reloadable := newReloadableHandler(initialHandler)
-
-	// rl owns the reload state: the swappable handler, the live audit logger
-	// (closed when retired, guarded by its own mutex because reload runs on
-	// the SIGHUP and watch goroutines while the final Close runs on main) and
-	// the guards for stale loads. The listen address is captured from the
-	// initial config; changing it requires a restart.
-	rl := &reloader{
-		handler:        reloadable,
-		mc:             mc,
-		ts:             ts,
-		bm:             bm,
-		sm:             sm,
-		cs:             cs,
-		currentAudit:   initialAudit,
-		initialListen:  cfg.Listen,
-		initialTracing: initialTracing,
-		lastApplied:    cfg.LoadStarted(),
-		authWasOn:      authOn(cfg),
-	}
+	// Build the initial handler in a reloadable shell (see newReloader).
+	rl := newReloader(cfg, mc, ts, bm, sm, cs, initialTracing)
+	reloadable := rl.handler
+	initialAudit := rl.currentAudit
 
 	// Build HTTP server against the reloadable wrapper.
 	// Every request's context comes from requestsCtx, so a shutdown can end
@@ -211,6 +192,12 @@ func main() {
 
 	if w := rebindingWarning(cfg); w != "" {
 		slog.Warn(w, "listen", cfg.Listen)
+	}
+	for _, w := range weakTokenWarnings(cfg) {
+		slog.Warn(w)
+	}
+	for _, w := range urlSecretWarnings(cfg) {
+		slog.Warn(w)
 	}
 	if w := authIgnoredWarning(cfg); w != "" {
 		slog.Warn(w)
@@ -318,6 +305,12 @@ func openAudit(cfg *config.Config) (*audit.Logger, error) {
 // The returned audit logger is owned by the caller, which must Close it
 // when the handler is retired (reload swap or shutdown).
 func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (http.Handler, *audit.Logger) {
+	return buildHandlerWith(cfg, mc, ts, bm, sm, cs, nil)
+}
+
+// buildHandlerWith is buildHandler with the Keeper that carries rate-limit
+// bucket state across reloads (nil: every handler starts with full buckets).
+func buildHandlerWith(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store, limiters *ratelimit.Keeper) (http.Handler, *audit.Logger) {
 	al, err := openAudit(cfg)
 	if err != nil {
 		slog.Error("failed to initialize audit logger, continuing without audit", "error", err)
@@ -327,15 +320,16 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	if err != nil {
 		slog.Error("failed to build gateway, serving 503 on /mcp/", "error", err)
 	}
-	return assembleHandler(cfg, gw, al, mc), al
+	return assembleHandlerWith(cfg, gw, al, mc, limiters), al
 }
 
-// assembleHandler constructs the full mux (MCP routes + health + metrics +
+// assembleHandlerWith constructs the full mux (MCP routes + health + metrics +
 // servers listing) around gw, wrapped in the middleware chain derived from
 // cfg. gw is nil when the gateway could not be built.
 //
-// The metrics collector is passed in so that counters survive reloads.
-func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector) http.Handler {
+// The metrics collector is passed in so that counters survive reloads, and
+// limiters carries rate-limit bucket state across reloads (nil: full buckets).
+func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector, limiters *ratelimit.Keeper) http.Handler {
 	mc.SetServersRegistered(int64(len(cfg.Servers)))
 
 	// Build the health checker after the gateway: a stdio server is probed
@@ -398,7 +392,7 @@ func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc
 	// to build, and then no body is read at all.
 	var rl *ratelimit.Limiter
 	if cfg.RateLimit != nil && cfg.RateLimit.Enabled {
-		rl = ratelimit.New(*cfg.RateLimit)
+		rl = limiters.For(*cfg.RateLimit)
 		handler = rl.PerTool()(handler)
 	}
 	if gw != nil {
@@ -408,11 +402,41 @@ func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc
 		handler = rl.Global()(handler)
 	}
 
+	configured := make(map[string]bool, len(cfg.Servers))
+	for _, srv := range cfg.Servers {
+		configured[srv.Name] = true
+	}
+	// Validate already accepted trusted_proxies (proxy.New also checks them);
+	// nil means direct peer only.
+	clients, err := clientip.New(cfg.TrustedProxies)
+	if err != nil {
+		slog.Error("invalid trusted_proxies", "error", err)
+	}
+
 	// Built once so the OAuth validator (and its JWKS cache) is shared by
 	// /mcp/ and, when ops.require_auth is on, the operational endpoints.
 	authMW := func(h http.Handler) http.Handler { return h }
 	if cfg.Auth != nil && cfg.Auth.Enabled {
-		authMW = auth.Middleware(*cfg.Auth)
+		authMW = auth.Middleware(authConfig(cfg), auth.WithClientIP(clients.IP), auth.WithFailureHook(func(e auth.FailureEvent) {
+			// Every refused credential is audited; the credential itself is
+			// never written. The metric is counted by the metrics middleware.
+			reason, status := "authentication failed", http.StatusUnauthorized
+			if e.Reason != "" {
+				reason = e.Reason
+			}
+			if e.Blocked {
+				reason, status = "too many failed logins from this address", http.StatusTooManyRequests
+			}
+			al.Log(audit.Entry{
+				Timestamp:  time.Now().UTC(),
+				Server:     metricServer(configured, e.Request.URL.Path),
+				Method:     e.Request.Method,
+				ClientIP:   e.IP,
+				Allowed:    false,
+				Reason:     reason,
+				StatusCode: status,
+			})
+		}))
 		handler = authMW(handler)
 	}
 
@@ -422,10 +446,6 @@ func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc
 		handler = tracing.Middleware(handler)
 	}
 
-	configured := make(map[string]bool, len(cfg.Servers))
-	for _, srv := range cfg.Servers {
-		configured[srv.Name] = true
-	}
 	handler = metricsMiddleware(mc, configured, handler)
 
 	// A refused request never reaches the metrics middleware above, so it is
@@ -435,12 +455,6 @@ func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc
 	// client-chosen: the server label is a configured name (else "unknown")
 	// and the method a standard one (else "OTHER"), or an unauthenticated
 	// client could create unbounded series.
-	// Validate already accepted trusted_proxies (proxy.New also checks them);
-	// nil means direct peer only.
-	clients, err := clientip.New(cfg.TrustedProxies)
-	if err != nil {
-		slog.Error("invalid trusted_proxies", "error", err)
-	}
 	refused := func(r *http.Request, reason string) {
 		server := metricServer(configured, r.URL.Path)
 		method := metricMethod(r, false)
@@ -492,7 +506,9 @@ func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc
 			counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 				authMW(h).ServeHTTP(rw, r)
-				if rw.statusCode == http.StatusUnauthorized {
+				// 429 here can only be the failed-login lockout: no other
+				// rate limit is on this route.
+				if rw.statusCode == http.StatusUnauthorized || rw.statusCode == http.StatusTooManyRequests {
 					mc.RecordAuthFailure()
 				}
 			})
@@ -571,6 +587,45 @@ func hostRejectReason(host string) string {
 func authOn(cfg *config.Config) bool {
 	return cfg.Auth != nil && cfg.Auth.Enabled && cfg.Auth.Type != "none"
 }
+
+// urlSecretWarnings returns one warning for each http, sse or openapi server
+// whose URL carries userinfo or a query string. The warning names the server,
+// never the URL or any part of it.
+func urlSecretWarnings(cfg *config.Config) []string {
+	var out []string
+	for _, srv := range cfg.Servers {
+		if !redact.HasSecret(srv.URL) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("server %q: its url carries userinfo or a query string. Secrets in URLs are visible to the gateway operator only and are left off /servers and /health, but do not put keys in URLs: use headers", srv.Name))
+	}
+	return out
+}
+
+// weakTokenWarnings returns one warning for each bearer or api_key credential
+// shorter than 16 characters, naming the client and never the value. A short
+// token can be guessed; the failed-login limit slows that down but does not
+// make a short token safe.
+func weakTokenWarnings(cfg *config.Config) []string {
+	a := cfg.Auth
+	if a == nil || !a.Enabled || (a.Type != "bearer" && a.Type != "api_key") {
+		return nil
+	}
+	var out []string
+	check := func(name, token string) {
+		if token != "" && len(token) < minTokenLen {
+			out = append(out, fmt.Sprintf("auth: the token of client %q is shorter than %d characters; use a random token of at least %d characters (for example `openssl rand -hex 24`)", name, minTokenLen, minTokenLen))
+		}
+	}
+	check("default", a.Token)
+	for _, c := range a.Clients {
+		check(c.Name, c.Token)
+	}
+	return out
+}
+
+// minTokenLen is the shortest gateway token that does not get a warning.
+const minTokenLen = 16 // docs: "shorter than 16 characters"
 
 // authIgnoredWarning returns a warning when the auth block carries settings
 // that are not used because auth is off: enabled is not true, or type is
@@ -767,7 +822,7 @@ func serversHandler(w http.ResponseWriter, _ *http.Request, cfg *config.Config) 
 		if i > 0 {
 			w.Write([]byte(","))
 		}
-		url := srv.URL
+		url := redact.URL(srv.URL)
 		if srv.Transport == "stdio" {
 			url = "stdio:" + srv.Command
 		}
@@ -794,6 +849,34 @@ func versionString() string {
 	return fmt.Sprintf("mcpx v%s (commit %s, built %s)", version, commit, date)
 }
 
+// newReloader builds the initial handler for cfg in a reloadable shell and
+// the reloader that owns it. On reload the inner handler is swapped
+// atomically: new requests see the new config, in-flight requests finish
+// against the old one. Rate-limit bucket state is kept across reloads by the
+// reloader's Keeper. The reloader owns the reload state: the swappable handler,
+// the live audit logger (closed when retired, guarded by its own mutex because
+// reload runs on the SIGHUP and watch goroutines while the final Close runs on
+// main) and the guards for stale loads. The listen address is captured from
+// cfg; changing it requires a restart.
+func newReloader(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store, initialTracing bool) *reloader {
+	limiters := ratelimit.NewKeeper()
+	initialHandler, initialAudit := buildHandlerWith(cfg, mc, ts, bm, sm, cs, limiters)
+	return &reloader{
+		handler:        newReloadableHandler(initialHandler),
+		mc:             mc,
+		ts:             ts,
+		bm:             bm,
+		sm:             sm,
+		cs:             cs,
+		limiters:       limiters,
+		currentAudit:   initialAudit,
+		initialListen:  cfg.Listen,
+		initialTracing: initialTracing,
+		lastApplied:    cfg.LoadStarted(),
+		authWasOn:      authOn(cfg),
+	}
+}
+
 // reloader applies freshly loaded configs to the running gateway: it
 // rebuilds the handler chain, atomically swaps it into handler and retires
 // what the old config owned. The persistent pieces (metrics, integrity
@@ -805,6 +888,9 @@ type reloader struct {
 	bm      *breaker.Manager
 	sm      *stdio.Manager
 	cs      *cache.Store
+	// limiters carries rate-limit bucket state across reloads; nil gives
+	// every reload full buckets.
+	limiters *ratelimit.Keeper
 
 	initialListen  string
 	initialTracing bool
@@ -884,6 +970,12 @@ func (r *reloader) apply(newCfg *config.Config) error {
 	if w := rebindingWarning(newCfg); w != "" {
 		slog.Warn(w, "listen", newCfg.Listen)
 	}
+	for _, w := range weakTokenWarnings(newCfg) {
+		slog.Warn(w)
+	}
+	for _, w := range urlSecretWarnings(newCfg) {
+		slog.Warn(w)
+	}
 	if w := authIgnoredWarning(newCfg); w != "" {
 		slog.Warn(w)
 	}
@@ -896,7 +988,7 @@ func (r *reloader) apply(newCfg *config.Config) error {
 		// after the reload (#245).
 		gw.UseCacheGeneration(r.cs.Purge())
 	}
-	r.handler.swap(assembleHandler(newCfg, gw, newAudit, r.mc))
+	r.handler.swap(assembleHandlerWith(newCfg, gw, newAudit, r.mc, r.limiters))
 	// Stop child processes for stdio servers dropped from the config.
 	active := make(map[string]bool)
 	for _, s := range newCfg.Servers {
@@ -934,4 +1026,13 @@ func (r *reloader) closeAudit() {
 			slog.Warn("failed to close audit logger", "error", err)
 		}
 	}
+}
+
+// authConfig is cfg.Auth with RequireIdentity set: with per-client overrides
+// (`clients:`) or an explicit identity_claim, an oauth token that names no
+// client is refused rather than served as the unnamed client.
+func authConfig(cfg *config.Config) config.AuthConfig {
+	ac := *cfg.Auth
+	ac.RequireIdentity = ac.IdentityClaim != "" || len(cfg.Clients) > 0
+	return ac
 }

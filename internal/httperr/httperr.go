@@ -17,6 +17,7 @@ const (
 	CodeUnauthorized        = "unauthorized"
 	CodeRateLimited         = "rate_limited"
 	CodeBadRequest          = "bad_request"
+	CodeMethodNotAllowed    = "method_not_allowed"
 	CodeUnknownServer       = "unknown_server"
 	CodeUpstreamError       = "upstream_error"
 	CodeUpstreamUnavailable = "upstream_unavailable"

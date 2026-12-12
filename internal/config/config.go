@@ -28,6 +28,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/egress"
 	"github.com/rohitgollarahalli/mcpx/internal/hostcheck"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 	"golang.org/x/net/idna"
 	"gopkg.in/yaml.v3"
 )
@@ -764,7 +765,21 @@ type AuthConfig struct {
 	// IdentityClaim is the JWT claim used as the client identity for oauth
 	// (default "sub").
 	IdentityClaim string `yaml:"identity_claim"`
+	// RequireIdentity makes oauth answer 401 for a valid token whose identity
+	// claim is missing, empty or not a string, instead of treating the caller
+	// as the unnamed client (which no per-client override applies to). It is
+	// not read from the file: the gateway sets it when `clients:` overrides
+	// exist or identity_claim is set.
+	RequireIdentity bool `yaml:"-"`
+	// MaxFailedAttemptsPerMinute turns on the failed-login lockout: after this
+	// many wrong credentials from one client address within a minute, further
+	// credentials from it get 429 until the minute is over. 0 (the default)
+	// leaves it off; failed logins are then only audited and logged.
+	MaxFailedAttemptsPerMinute int `yaml:"max_failed_attempts_per_minute"`
 }
+
+// MaxFailedAttemptsLimit is the largest value of auth.max_failed_attempts_per_minute.
+const MaxFailedAttemptsLimit = 10000
 
 // OpsConfig configures the operational endpoints /health, /servers and
 // /metrics.
@@ -1028,7 +1043,7 @@ func (c *Config) Validate() error {
 			}
 			if srv.TLS != nil {
 				if !strings.HasPrefix(strings.ToLower(srv.URL), "https://") {
-					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, srv.URL)
+					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
 				}
 				// Building loads the CA and key pair, so a missing file or
 				// mismatched cert/key fails the load (or reload), not the
@@ -1094,6 +1109,9 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Auth != nil && (c.Auth.MaxFailedAttemptsPerMinute < 0 || c.Auth.MaxFailedAttemptsPerMinute > MaxFailedAttemptsLimit) {
+		return fmt.Errorf("auth.max_failed_attempts_per_minute must be between 0 (off) and %d (got %d)", MaxFailedAttemptsLimit, c.Auth.MaxFailedAttemptsPerMinute)
+	}
 	if c.Auth != nil && c.Auth.Enabled {
 		switch c.Auth.Type {
 		case "bearer", "api_key", "none", "oauth":
@@ -1342,7 +1360,7 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	}
 	if srv.TLS != nil {
 		if u.Scheme != "https" {
-			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, srv.URL)
+			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
 		}
 		if _, err := srv.TLS.ClientConfig(); err != nil {
 			return fmt.Errorf("server %q: tls: %w", srv.Name, err)

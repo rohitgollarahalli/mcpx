@@ -60,7 +60,7 @@ Tracing is strictly opt-in: when disabled (the default) it is a no-op with negli
 
 ## Deep Health Checks
 
-`/health` probes each backend server and reports individual status, latency, and policy configuration. Returns `degraded` when some backends are down, `unhealthy` when all are down.
+`/health` probes each backend server and reports individual status, latency, and policy configuration. Returns `degraded` when some backends are down, `unhealthy` when all are down. The probe does not follow redirects (a `3xx` answer counts as alive), runs at most 8 probes at a time, and the report is reused for 3 seconds, and each probe has 5 seconds from when it starts; with many servers a caller can therefore wait up to (servers / 8 rounded down + 1) x 5 s + 5 s for a report (50 s for 80 servers), so give a load balancer probe a timeout to match or probe a separate path, so frequent callers share one round of probes and `checked_at` can be up to 3 seconds old.
 
 A stdio server has no URL to probe, so `/health` reports the state of its child process: healthy while it runs, and unhealthy, with the error, when it could not be started or has exited. It becomes healthy again once a later request has restarted it. A server that has not been called yet has no process (children are started on the first request) and counts as healthy, so a wrong `command` shows up only after the first call.
 
@@ -76,7 +76,7 @@ A stdio server has no URL to probe, so `/health` reports the state of its child 
 
 ## Audit Logging
 
-Every request that reaches the gateway is logged as one JSON object with the server name, method, tool name, authenticated client, client IP, policy decision (`allowed`, with a `reason` when denied), cache outcome, status code and latency. With `inspection.dlp` on, an entry that had findings also carries `dlp`, a count per rule id (`"dlp":{"aws_access_key_id":1}`); the matched text is never logged. Requests rejected earlier in the chain are not audited: an authentication failure (`401`) or a rate-limit rejection (`429`) shows up only in the metrics (`mcpx_auth_failures_total`, `mcpx_rate_limit_hits_total`). Every response carries an `X-Request-ID` for correlation. All gateway-generated errors share one JSON envelope, `{"error":{"code":...,"message":...}}`, or a JSON-RPC error when the request carried a parseable message.
+Every request that reaches the gateway is logged as one JSON object with the server name, method, tool name, authenticated client, client IP, policy decision (`allowed`, with a `reason` when denied), cache outcome, status code and latency. A tool name, JSON-RPC method, reason, path or HTTP method longer than 128, 128, 512, 512 or 32 bytes is cut so that the value is at most that long, ending in `...` (on a character boundary). An entry also carries `path` when the request went to a sub-path of the server's URL, and `http_method` when it was not a JSON-RPC message. With `inspection.dlp` on, an entry that had findings also carries `dlp`, a count per rule id (`"dlp":{"aws_access_key_id":1}`); the matched text is never logged. Requests rejected earlier in the chain are not audited: an authentication failure (`401`) or a rate-limit rejection (`429`) shows up only in the metrics (`mcpx_auth_failures_total`, `mcpx_rate_limit_hits_total`). Every response carries an `X-Request-ID` for correlation. All gateway-generated errors share one JSON envelope, `{"error":{"code":...,"message":...}}`, or a JSON-RPC error when the request carried a parseable message.
 
 ```yaml
 audit:

@@ -2,8 +2,11 @@ package audit
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 )
@@ -180,5 +183,81 @@ func TestEntryRoundTrip(t *testing.T) {
 		decoded.DurationMs != original.DurationMs ||
 		decoded.StatusCode != original.StatusCode {
 		t.Errorf("round-trip mismatch:\n  got:  %+v\n  want: %+v", decoded, original)
+	}
+}
+
+func logOne(t *testing.T, e Entry) (line string, got map[string]any) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "a.log")
+	l, err := New(config.AuditConfig{Enabled: true, Output: "file", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Log(e)
+	l.Close()
+	b, _ := os.ReadFile(path)
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	return string(b), got
+}
+
+func TestLog_CapsToolAndReason(t *testing.T) {
+	cases := []struct {
+		name         string
+		tool, reason string
+		wantTool     string
+		wantReason   string
+	}{
+		{"short unchanged", "echo", "denied", "echo", "denied"},
+		{"exactly at limit", strings.Repeat("a", MaxToolBytes), strings.Repeat("r", MaxReasonBytes), strings.Repeat("a", MaxToolBytes), strings.Repeat("r", MaxReasonBytes)},
+		{"one over", strings.Repeat("a", MaxToolBytes+1), strings.Repeat("r", MaxReasonBytes+1), strings.Repeat("a", MaxToolBytes-3) + "...", strings.Repeat("r", MaxReasonBytes-3) + "..."},
+		{"3.5 MB name", strings.Repeat("x", 3_500_000), strings.Repeat("y", 3_500_000), strings.Repeat("x", MaxToolBytes-3) + "...", strings.Repeat("y", MaxReasonBytes-3) + "..."},
+		// 127 ASCII bytes then a 3-byte rune straddling the limit: the rune is dropped whole.
+		{"rune on the boundary", strings.Repeat("a", MaxToolBytes-4) + "€€", "ok", strings.Repeat("a", MaxToolBytes-4) + "...", "ok"},
+		{"multibyte all the way", strings.Repeat("é", 500), "ok", strings.Repeat("é", (MaxToolBytes-3)/2) + "...", "ok"},
+		{"invalid UTF-8", strings.Repeat("\xff", 300), "ok", "...", "ok"},
+		{"empty", "", "", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			line, got := logOne(t, Entry{Server: "s", Method: "tools/call", Tool: c.tool, Reason: c.reason})
+			if len(line) > MaxToolBytes*6+MaxReasonBytes*6+400 {
+				t.Errorf("entry is %d bytes", len(line))
+			}
+			gt, _ := got["tool"].(string)
+			gr, _ := got["reason"].(string)
+			if gt != c.wantTool || gr != c.wantReason {
+				t.Errorf("tool=%q reason=%q, want %q / %q", trim(gt), trim(gr), trim(c.wantTool), trim(c.wantReason))
+			}
+			if !utf8.ValidString(gt) || !utf8.ValidString(gr) {
+				t.Error("cut value is not valid UTF-8")
+			}
+		})
+	}
+}
+
+func trim(s string) string {
+	if len(s) > 40 {
+		return s[:40] + "…"
+	}
+	return s
+}
+
+// Method, path and HTTP method are cut too, to at most the limit in all.
+func TestLog_CapsMethodPathAndHTTPMethod(t *testing.T) {
+	line, got := logOne(t, Entry{Server: "s", Method: strings.Repeat("m", 2_000_000), Path: "/" + strings.Repeat("p", 100_000), HTTPMethod: strings.Repeat("H", 5000), Tool: strings.Repeat("t", 1000), Reason: strings.Repeat("r", 5000)})
+	if len(line) > 2500 {
+		t.Errorf("entry is %d bytes", len(line))
+	}
+	for k, max := range map[string]int{"method": MaxMethodBytes, "path": MaxPathBytes, "http_method": MaxHTTPMethodBytes, "tool": MaxToolBytes, "reason": MaxReasonBytes} {
+		v, _ := got[k].(string)
+		if len(v) != max || !strings.HasSuffix(v, "...") {
+			t.Errorf("%s: %d bytes, want exactly %d ending in ...", k, len(v), max)
+		}
+	}
+	_, got = logOne(t, Entry{Server: "s", Method: "tools/call", Path: "/a/b", HTTPMethod: "GET"})
+	if got["method"] != "tools/call" || got["path"] != "/a/b" || got["http_method"] != "GET" {
+		t.Errorf("short values changed: %v", got)
 	}
 }

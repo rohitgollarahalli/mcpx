@@ -42,8 +42,10 @@ import (
 // slowClientCall is the call every request in these tests makes.
 const slowClientCall = breakerCall
 
+// slowClientKey is the cache key of the call the raw clients of these tests
+// send (see stalledClient: the Accept header is part of the scope).
 func slowClientKey() string {
-	return cache.Key("h", "search", "", map[string]any{"q": "x"})
+	return cache.KeyScoped("h", "search", "", proxy.ScopeFor(http.Header{"Accept": {"application/json, text/event-stream"}}), map[string]any{"q": "x"})
 }
 
 // bigSize is how much padding a reply needs to block a write to a client
@@ -170,7 +172,7 @@ func followerBehindStalledLeader(t *testing.T, front string, cs *cache.Store, he
 	waitFor(t, "the leader's request to reach the backend", held)
 	done := make(chan answer, 1)
 	go func() {
-		done <- send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall)
+		done <- send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", slowClientCall)
 	}()
 	waitFor(t, "the follower to wait for the leader", func() bool { return cs.Waiters(slowClientKey()) == 1 })
 	release(leader)
@@ -196,7 +198,7 @@ func TestCacheFollowerIsServedWhileLeadersClientStalls(t *testing.T) {
 			if a.err != nil || a.status != http.StatusOK || a.cache != "hit" || a.raw != want {
 				t.Fatalf("the backend answered, but the follower did not get the leader's reply: status %d, cache %q, err %v, %d bytes (want %d)", a.status, a.cache, a.err, len(a.raw), len(want))
 			}
-			if b := send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall); b.cache != "hit" || b.raw != want {
+			if b := send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", slowClientCall); b.cache != "hit" || b.raw != want {
 				t.Errorf("a later request: status %d, cache %q, err %v; want the cached reply", b.status, b.cache, b.err)
 			}
 			if n := be.calls.Load(); n != 1 {
@@ -233,21 +235,12 @@ func TestCacheFollowerOfUncacheableReplyDoesNotWaitForLeadersClient(t *testing.T
 	}{
 		{"over cache.max_body_bytes", 64 << 10, lengthReply(http.StatusOK, big), http.StatusOK, big},
 		{"status 500", 0, lengthReply(http.StatusInternalServerError, big), http.StatusInternalServerError, big},
-		// Without a Content-Length the proxy flushes each part to the client.
-		{"no Content-Length", 0, func(w http.ResponseWriter, _ *http.Request, _ int32) {
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, big)
-		}, http.StatusOK, big},
+		// A JSON stream type without a Content-Length: the proxy flushes each
+		// part to the client. (Plain application/json keeps buffering, #227.)
+		{"ndjson, no Content-Length", 0, partsReply("application/x-ndjson", big, 0, false), http.StatusOK, big},
 		// A body that is still arriving 100ms after its first part is flushed
 		// to the client by the proxy's flush timer, Content-Length or not.
-		{"body in two parts 500ms apart", 0, func(w http.ResponseWriter, _ *http.Request, _ int32) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Length", fmt.Sprint(len(big)))
-			io.WriteString(w, big[:len(big)/2])
-			w.(http.Flusher).Flush()
-			time.Sleep(500 * time.Millisecond)
-			io.WriteString(w, big[len(big)/2:])
-		}, http.StatusOK, big},
+		{"ndjson, body in two parts 500ms apart", 0, partsReply("application/x-ndjson", big, 500*time.Millisecond, true), http.StatusOK, big},
 		// The leader's stream stays open; the follower's own stream ends.
 		{"event stream", 0, func(w http.ResponseWriter, r *http.Request, call int32) {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -272,6 +265,48 @@ func TestCacheFollowerOfUncacheableReplyDoesNotWaitForLeadersClient(t *testing.T
 	}
 }
 
+// partsReply writes body with the given Content-Type, in two parts pause
+// apart when pause > 0, with a Content-Length when withLength is set.
+func partsReply(ct, body string, pause time.Duration, withLength bool) func(http.ResponseWriter, *http.Request, int32) {
+	return func(w http.ResponseWriter, _ *http.Request, _ int32) {
+		w.Header().Set("Content-Type", ct)
+		if withLength {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		}
+		if pause <= 0 {
+			io.WriteString(w, body)
+			return
+		}
+		io.WriteString(w, body[:len(body)/2])
+		w.(http.Flusher).Flush()
+		time.Sleep(pause)
+		io.WriteString(w, body[len(body)/2:])
+	}
+}
+
+// A plain JSON reply that arrives in parts or without a Content-Length is
+// cached even though the proxy flushes it (#227), so a follower behind a
+// stalled leader is handed the stored reply without waiting for that client.
+func TestCacheFollowerOfJSONReplyInPartsGetsTheStoredReply(t *testing.T) {
+	big := bigReply("")
+	for name, reply := range map[string]func(http.ResponseWriter, *http.Request, int32){
+		"no Content-Length":             partsReply("application/json", big, 0, false),
+		"body in two parts 500ms apart": partsReply("application/json", big, 500*time.Millisecond, true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			be := newHeldBackend(t, reply)
+			front, cs, _ := slowClientGateway(t, config.ServerConfig{Transport: "http", URL: be.url}, slowOpts{flushTimer: true})
+			a, _ := followerBehindStalledLeader(t, front, cs, func() bool { return be.calls.Load() == 1 }, func(net.Conn) { be.open() })
+			if a.err != nil || a.status != http.StatusOK || a.cache != "hit" || len(a.raw) < bigSize {
+				t.Fatalf("follower: status %d, cache %q, err %v, %d bytes; want 200 and the stored reply", a.status, a.cache, a.err, len(a.raw))
+			}
+			if be.calls.Load() != 1 || cs.Stats().Entries != 1 {
+				t.Errorf("backend calls %d, cache entries %d; want 1 and 1", be.calls.Load(), cs.Stats().Entries)
+			}
+		})
+	}
+}
+
 // What a follower is handed is what the leader's client is sent: the reply
 // after inspection, never the backend's own bytes.
 func TestCacheFollowerBehindStalledLeaderGetsInspectedReply(t *testing.T) {
@@ -283,7 +318,7 @@ func TestCacheFollowerBehindStalledLeaderGetsInspectedReply(t *testing.T) {
 		if a.err != nil || a.status != http.StatusOK || a.cache != "hit" || len(a.raw) < bigSize {
 			t.Fatalf("follower: status %d, cache %q, err %v, %d bytes", a.status, a.cache, a.err, len(a.raw))
 		}
-		later := send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall)
+		later := send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", slowClientCall)
 		for name, raw := range map[string]string{"follower": a.raw, "later hit": later.raw} {
 			if strings.Contains(raw, secret) || !strings.Contains(raw, "[REDACTED:") {
 				t.Errorf("%s got a reply that was not redacted", name)
@@ -367,18 +402,18 @@ func TestStalledLeadersReplyCountsAsBackendSuccess(t *testing.T) {
 	t.Cleanup(ts.Close)
 	front, cs, _ := slowClientGateway(t, config.ServerConfig{Transport: "http", URL: ts.URL}, slowOpts{bm: breaker.NewManager(breaker.Config{FailureThreshold: 2, Cooldown: time.Minute}, true)})
 
-	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", other); a.status != http.StatusInternalServerError {
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", other); a.status != http.StatusInternalServerError {
 		t.Fatalf("first failure: status %d, err %v", a.status, a.err)
 	}
 	a, _ := followerBehindStalledLeader(t, front, cs, func() bool { return held.Load() == 1 }, func(net.Conn) { close(gate) })
 	if a.err != nil || a.status != http.StatusOK || a.cache != "hit" {
 		t.Fatalf("follower: status %d, cache %q, err %v", a.status, a.cache, a.err)
 	}
-	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", other); a.status != http.StatusInternalServerError {
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", other); a.status != http.StatusInternalServerError {
 		t.Fatalf("second failure: status %d, err %v", a.status, a.err)
 	}
 	healthy.Store(true)
-	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", other); a.status != http.StatusOK {
+	if a := send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", other); a.status != http.StatusOK {
 		t.Fatalf("status %d after one failure on each side of the stalled leader's reply: the circuit opened, so that reply was not counted as a success", a.status)
 	}
 	if n := calls.Load(); n != 4 {
@@ -392,7 +427,9 @@ func leaderAndFollower(t *testing.T, front string, cs *cache.Store, be *heldBack
 	t.Helper()
 	answers := [2]chan answer{make(chan answer, 1), make(chan answer, 1)}
 	ask := func(i int) {
-		go func() { answers[i] <- send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall) }()
+		go func() {
+			answers[i] <- send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", slowClientCall)
+		}()
 	}
 	ask(0)
 	waitFor(t, "the leader's request to reach the backend", func() bool { return be.calls.Load() == 1 })
@@ -440,7 +477,7 @@ func TestEarlyHintsBeforeACachedToolsReply(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		fmt.Fprintf(conn, "POST /mcp/h HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(slowClientCall), slowClientCall)
+		fmt.Fprintf(conn, "POST /mcp/h HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %d\r\n\r\n%s", len(slowClientCall), slowClientCall)
 		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 		br := bufio.NewReader(conn)
 		hint, err := http.ReadResponse(br, nil)
@@ -463,7 +500,7 @@ func TestEarlyHintsBeforeACachedToolsReply(t *testing.T) {
 		if resp.StatusCode != http.StatusOK || string(body) != small {
 			t.Fatalf("reply after the 103: status %d, body %q", resp.StatusCode, body)
 		}
-		if a := send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall); a.status != http.StatusOK || a.cache != "hit" || a.raw != small || be.calls.Load() != 1 {
+		if a := send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", slowClientCall); a.status != http.StatusOK || a.cache != "hit" || a.raw != small || be.calls.Load() != 1 {
 			t.Errorf("second request: status %d, cache %q, body %q, backend calls %d; want the cached reply", a.status, a.cache, a.raw, be.calls.Load())
 		}
 	})
@@ -488,7 +525,7 @@ func TestOpenAPICacheFollowerIsServedWhileLeadersClientStalls(t *testing.T) {
 	stalledClient(t, front, call)
 	waitFor(t, "the leader's request to reach the REST API", func() bool { return rest.calls.Load() == 1 })
 	done := make(chan answer, 1)
-	go func() { done <- send(t, http.MethodPost, front+"/mcp/h", "application/json", call) }()
+	go func() { done <- send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", call) }()
 	waitFor(t, "the follower to wait for the leader", func() bool { return cs.Waiters(key) == 1 })
 	rest.open()
 	a := <-done
@@ -530,7 +567,9 @@ func TestStalledLeaderEndingDoesNotReleaseTheNextFlight(t *testing.T) {
 	// writing to its stalled client.
 	answers := make(chan answer, 2)
 	ask := func() {
-		go func() { answers <- send(t, http.MethodPost, front+"/mcp/h", "application/json", slowClientCall) }()
+		go func() {
+			answers <- send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", slowClientCall)
+		}()
 	}
 	ask()
 	waitFor(t, "the second leader's request to reach the backend", func() bool { return be.calls.Load() == 3 })
@@ -583,7 +622,7 @@ func TestStdioCacheFollowerIsServedWhileLeadersClientStalls(t *testing.T) {
 	})
 	done := make(chan answer, 1)
 	go func() {
-		done <- send(t, http.MethodPost, front+"/mcp/h", "application/json", call)
+		done <- send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", call)
 	}()
 	waitFor(t, "the follower to wait for the leader", func() bool { return cs.Waiters(key) == 1 })
 	if err := os.WriteFile(gate, nil, 0o600); err != nil {
@@ -613,7 +652,9 @@ func TestCacheFollowerIsLetGoWhenLeaderFails(t *testing.T) {
 
 	answers := make(chan answer, 2)
 	ask := func() {
-		go func() { answers <- send(t, http.MethodPost, front+"/mcp/h", "application/json", call) }()
+		go func() {
+			answers <- send(t, http.MethodPost, front+"/mcp/h", "application/json, text/event-stream", call)
+		}()
 	}
 	ask()
 	waitFor(t, "the leader's request to reach the server", func() bool {

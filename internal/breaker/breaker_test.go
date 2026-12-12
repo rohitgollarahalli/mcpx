@@ -171,3 +171,56 @@ func TestTrip(t *testing.T) {
 		t.Fatal("Trip on an open breaker is not a new trip")
 	}
 }
+
+// A probe that ends with no verdict gives its slot back, so the next request
+// can probe. Only the probe's own ticket does: a request admitted while the
+// breaker was closed, or a probe of an earlier half-open round, frees nothing.
+func TestReleaseFreesHalfOpenProbeSlot(t *testing.T) {
+	now := time.Unix(0, 0)
+	b := New(Config{FailureThreshold: 2, Cooldown: time.Second, HalfOpenMax: 1})
+	b.now = func() time.Time { return now }
+	okClosed, closedTicket := b.Admit()
+	if !okClosed || closedTicket.id != 0 {
+		t.Fatal("a closed breaker admits a non-probe")
+	}
+	b.RecordFailure()
+	b.RecordFailure()
+	now = now.Add(2 * time.Second)
+	ok, probe := b.Admit()
+	if !ok || probe.id == 0 {
+		t.Fatal("want the first request after the cooldown to be the probe")
+	}
+	if ok2, _ := b.Admit(); ok2 {
+		t.Fatal("a second probe was admitted")
+	}
+	b.Release(closedTicket) // admitted while closed: must not free the probe's slot
+	if ok3, _ := b.Admit(); ok3 {
+		t.Fatal("a request admitted while closed released the probe slot")
+	}
+	b.Release(probe)
+	ok4, probe2 := b.Admit()
+	if !ok4 || probe2.id == 0 {
+		t.Fatal("slot not released")
+	}
+	b.Release(probe) // stale ticket of the same round: slot already given back once
+	b.Release(probe)
+	if ok5, _ := b.Admit(); ok5 {
+		t.Fatal("a repeated Release freed the next probe's slot")
+	}
+	// The probe fails, the breaker opens and half-opens again: the old probe's
+	// ticket belongs to an earlier round.
+	b.RecordFailure()
+	now = now.Add(2 * time.Second)
+	ok6, probe3 := b.Admit()
+	if !ok6 || probe3.id == 0 {
+		t.Fatal("no probe in the new round")
+	}
+	b.Release(probe2)
+	if ok7, _ := b.Admit(); ok7 {
+		t.Fatal("a ticket of an earlier round freed this round's slot")
+	}
+	b.Release(probe3)
+	if ok8, _ := b.Admit(); !ok8 {
+		t.Fatal("own ticket did not release")
+	}
+}

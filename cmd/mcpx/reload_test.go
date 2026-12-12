@@ -141,17 +141,7 @@ func newTestReloader(t *testing.T, initial *config.Config) *reloader {
 	ts := integrity.NewStore(integrity.ModeOff)
 	sm := stdio.NewManager()
 	t.Cleanup(sm.CloseAll)
-	h, al := buildHandler(initial, mc, ts, nil, sm, nil)
-	rl := &reloader{
-		handler:       newReloadableHandler(h),
-		mc:            mc,
-		ts:            ts,
-		sm:            sm,
-		currentAudit:  al,
-		initialListen: initial.Listen,
-		lastApplied:   initial.LoadStarted(),
-		authWasOn:     authOn(initial),
-	}
+	rl := newReloader(initial, mc, ts, nil, sm, nil, false)
 	t.Cleanup(rl.closeAudit)
 	return rl
 }

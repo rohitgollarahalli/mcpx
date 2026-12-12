@@ -91,6 +91,9 @@ func send(t *testing.T, method, url, accept, body string) answer {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", accept)
+	// No User-Agent: every header outside the cache skip list is part of the
+	// cache key, and the raw clients of these tests send none.
+	req.Header.Set("User-Agent", "")
 	start := time.Now()
 	resp, err := (&http.Client{Timeout: 6 * time.Second}).Do(req)
 	if err != nil {

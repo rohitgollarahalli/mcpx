@@ -52,9 +52,10 @@ type Breaker struct {
 	mu       sync.Mutex
 	cfg      Config
 	state    State
-	failures int       // consecutive failures while closed
-	openedAt time.Time // when the breaker last opened
-	probes   int       // in-flight probes while half-open
+	failures int                 // consecutive failures while closed
+	openedAt time.Time           // when the breaker last opened
+	probes   map[uint64]struct{} // in-flight probes while half-open, by ticket id
+	nextID   uint64
 	now      func() time.Time
 }
 
@@ -62,28 +63,63 @@ func New(cfg Config) *Breaker {
 	return &Breaker{cfg: cfg.withDefaults(), now: time.Now}
 }
 
-// Allow reports whether a request may proceed. While open it returns false
-// until the cooldown elapses, then transitions to half-open and admits up to
-// HalfOpenMax concurrent probes.
+// Ticket says what Admit let a request do. A request admitted as a probe of a
+// half-open breaker holds one of its probe slots until it ends.
+type Ticket struct{ id uint64 }
+
+// Probe reports whether the request holds a probe slot.
+
+// Allow reports whether a request may proceed. See Admit.
 func (b *Breaker) Allow() bool {
+	ok, _ := b.Admit()
+	return ok
+}
+
+// Admit is Allow that also returns the request's Ticket. While open it
+// refuses until the cooldown elapses, then goes half-open and admits up to
+// HalfOpenMax concurrent probes, each with a ticket that Release accepts.
+func (b *Breaker) Admit() (bool, Ticket) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch b.state {
 	case StateClosed:
-		return true
+		return true, Ticket{}
 	case StateOpen:
 		if b.now().Sub(b.openedAt) < b.cfg.Cooldown {
-			return false
+			return false, Ticket{}
 		}
 		b.state = StateHalfOpen
-		b.probes = 1
-		return true
+		b.probes = nil
+		return true, b.newProbe()
 	default: // StateHalfOpen
-		if b.probes >= b.cfg.HalfOpenMax {
-			return false
+		if len(b.probes) >= b.cfg.HalfOpenMax {
+			return false, Ticket{}
 		}
-		b.probes++
-		return true
+		return true, b.newProbe()
+	}
+}
+
+func (b *Breaker) newProbe() Ticket {
+	b.nextID++
+	if b.probes == nil {
+		b.probes = map[uint64]struct{}{}
+	}
+	b.probes[b.nextID] = struct{}{}
+	return Ticket{b.nextID}
+}
+
+// Release gives back the probe slot held by t, for a request that ended with
+// no verdict on the backend (the client left, or the request failed before it
+// reached the backend). Without it a half-open breaker whose only probe ended
+// that way would admit no other probe, ever. A ticket frees its slot once, and
+// only while the round it was issued in is still going: a request admitted
+// while closed, a repeated Release and a probe of an earlier half-open round
+// free nothing.
+func (b *Breaker) Release(t Ticket) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if t.id != 0 && b.state == StateHalfOpen {
+		delete(b.probes, t.id)
 	}
 }
 
@@ -94,7 +130,7 @@ func (b *Breaker) RecordSuccess() {
 	defer b.mu.Unlock()
 	b.state = StateClosed
 	b.failures = 0
-	b.probes = 0
+	b.probes = nil
 }
 
 // RecordFailure counts a failure and reports whether this call tripped the
@@ -107,7 +143,7 @@ func (b *Breaker) RecordFailure() (tripped bool) {
 		// Failed probe: reopen and restart the cooldown.
 		b.state = StateOpen
 		b.openedAt = b.now()
-		b.probes = 0
+		b.probes = nil
 		return true
 	case StateClosed:
 		b.failures++
@@ -143,7 +179,7 @@ func (b *Breaker) Trip() (tripped bool) {
 	tripped = b.state != StateOpen
 	b.state = StateOpen
 	b.openedAt = b.now()
-	b.probes = 0
+	b.probes = nil
 	b.failures = 0
 	return tripped
 }

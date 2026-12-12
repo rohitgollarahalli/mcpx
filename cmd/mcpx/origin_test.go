@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -406,7 +407,7 @@ func TestCORSConfigReachesMiddleware(t *testing.T) {
 	}
 	const (
 		defMethods = "GET, POST, DELETE, OPTIONS"
-		defHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"
+		defHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID"
 	)
 	tests := []struct {
 		name                                             string
@@ -464,5 +465,80 @@ func TestCORSConfigReachesMiddleware(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const urlSecret = "SECRET-IN-URL"
+
+func secretURLConfig(backend string) *config.Config {
+	u := strings.Replace(backend, "http://", "http://svc:"+urlSecret+"@", 1) + "/base?apikey=" + urlSecret
+	return &config.Config{Listen: "127.0.0.1:8080", Servers: []config.ServerConfig{{Name: "real", URL: u, Transport: "http"}}}
+}
+
+// A key the operator put in a backend URL is read by the gateway only: it is
+// on none of the status endpoints, whether the backend is up or down.
+func TestBackendURLSecretsAreNotServedOnStatusEndpoints(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	t.Cleanup(up.Close)
+	for name, backend := range map[string]string{"up": up.URL, "down": "http://127.0.0.1:1"} {
+		t.Run(name, func(t *testing.T) {
+			h, _ := testHandler(t, secretURLConfig(backend))
+			for _, path := range []string{"/servers", "/health"} {
+				w := get(h, path, "localhost:8080", nil)
+				body := w.Body.String()
+				if strings.Contains(body, urlSecret) || strings.Contains(body, "apikey") || strings.Contains(body, "svc") {
+					t.Errorf("%s leaks the URL secret: %s", path, body)
+				}
+				if !strings.Contains(body, "127.0.0.1") || !strings.Contains(body, "/base") {
+					t.Errorf("%s lost the host or path: %s", path, body)
+				}
+			}
+		})
+	}
+}
+
+func TestURLSecretWarning(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{
+		{Name: "clean", URL: "http://localhost:3001/mcp", Transport: "http"},
+		{Name: "keyed", URL: "https://host.example/mcp?api_key=" + urlSecret, Transport: "http"},
+		{Name: "user", URL: "https://u:" + urlSecret + "@host.example/mcp", Transport: "http"},
+		{Name: "local", Transport: "stdio", Command: "npx"},
+	}}
+	got := urlSecretWarnings(cfg)
+	if len(got) != 2 {
+		t.Fatalf("warnings = %v, want one for keyed and one for user", got)
+	}
+	for i, name := range []string{"keyed", "user"} {
+		if !strings.Contains(got[i], `"`+name+`"`) || strings.Contains(got[i], urlSecret) || !strings.Contains(got[i], "headers") {
+			t.Errorf("warning %d = %q", i, got[i])
+		}
+	}
+	if w := urlSecretWarnings(&config.Config{}); len(w) != 0 {
+		t.Errorf("warnings for no servers: %v", w)
+	}
+}
+
+// Every OPTIONS request on /mcp/ is answered by the CORS handling, with or
+// without an Origin header, and never reaches the gateway or a backend
+// (docs/transports.md, "Request paths and methods").
+func TestOptionsOnMCPIsAnsweredByCORS(t *testing.T) {
+	var hits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(backend.Close)
+	h, _ := testHandler(t, &config.Config{Listen: ":8080", Servers: []config.ServerConfig{{Name: "demo", URL: backend.URL, Transport: "http"}}})
+	for name, origin := range map[string]string{"no origin": "", "origin": "https://app.example.com"} {
+		r := httptest.NewRequest(http.MethodOptions, "/mcp/demo", nil)
+		r.Host = "gw"
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusNoContent {
+			t.Errorf("%s: status %d, want 204", name, w.Code)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("backend was contacted %d times", hits.Load())
 	}
 }

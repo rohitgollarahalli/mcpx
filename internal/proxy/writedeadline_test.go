@@ -89,6 +89,7 @@ func postJSON(t *testing.T, url, body string) (int, string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "") // headers are part of the cache key; see followerAfterWait
 	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
 		return 0, "", err
@@ -377,7 +378,7 @@ func followerAfterWait(t *testing.T, f follower) (calls []time.Time, released ti
 	t.Helper()
 	up := newCountingUpstream(t, okResult("hello"))
 	gw, cs := cacheDeadlineGateway(t, up.URL, f.requestTimeout, f.insp)
-	key := cache.Key("up", "search", "", map[string]any{"q": "go"})
+	key := cache.KeyScoped("up", "search", "", proxy.ScopeFor(http.Header{"Accept": {"application/json"}}), map[string]any{"q": "go"})
 	if lead, _ := cs.Lead(context.Background(), 0, key); !lead {
 		t.Fatal("test should own the in-flight fetch")
 	}

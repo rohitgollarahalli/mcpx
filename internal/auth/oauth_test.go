@@ -230,3 +230,74 @@ func TestProtectedResourceMetadata(t *testing.T) {
 		t.Error("expected authorization_servers in metadata")
 	}
 }
+
+// With RequireIdentity a valid token whose identity claim is missing, empty or
+// not a string is refused with 401; a token with the claim passes, and without
+// the setting the old behaviour (served as the unnamed client) stays.
+func TestOAuth_RequireIdentity(t *testing.T) {
+	priv, jwks := jwksServer(t)
+	serve := func(require bool, claims jwt.MapClaims, claim string) (int, string) {
+		cfg := config.AuthConfig{
+			Enabled: true, Type: "oauth", IdentityClaim: claim, RequireIdentity: require,
+			OAuth: &config.OAuthConfig{Resource: testResource, JWKSURI: jwks, Issuer: testIssuer},
+		}
+		var got string
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+signToken(t, priv, claims))
+		rec := httptest.NewRecorder()
+		auth.Middleware(cfg)(clientCapture(&got)).ServeHTTP(rec, req)
+		return rec.Code, got
+	}
+	with := func(k string, v any) jwt.MapClaims { c := validClaims(); c[k] = v; return c }
+	shapes := []struct {
+		name   string
+		claims jwt.MapClaims
+		claim  string
+		want   int
+		client string
+	}{
+		{"sub present", with("sub", "alice"), "", 200, "alice"},
+		{"sub missing", validClaims(), "", 401, ""},
+		{"sub empty", with("sub", ""), "", 401, ""},
+		{"sub number", with("sub", 42), "", 401, ""},
+		{"sub object", with("sub", map[string]any{"a": 1}), "", 401, ""},
+		{"sub null", with("sub", nil), "", 401, ""},
+		{"custom claim present", with("email", "a@x"), "email", 200, "a@x"},
+		{"custom claim missing, sub present", with("sub", "alice"), "email", 401, ""},
+		{"custom claim not a string", with("email", []string{"a"}), "email", 401, ""},
+	}
+	for _, s := range shapes {
+		if code, client := serve(true, s.claims, s.claim); code != s.want || client != s.client {
+			t.Errorf("RequireIdentity %s: %d client %q, want %d %q", s.name, code, client, s.want, s.client)
+		}
+	}
+	for _, s := range shapes { // without it nothing changes: a token without an identity is the unnamed client
+		want, client := 200, s.client
+		if code, got := serve(false, s.claims, s.claim); code != want || got != client {
+			t.Errorf("default %s: %d client %q, want %d %q", s.name, code, got, want, client)
+		}
+	}
+}
+
+// A valid token that names no client is refused, reported to the failure hook
+// with its reason, and does not count toward the lockout.
+func TestOAuth_NoIdentityIsReportedNotCounted(t *testing.T) {
+	priv, jwks := jwksServer(t)
+	var events []auth.FailureEvent
+	cfg := config.AuthConfig{Enabled: true, Type: "oauth", RequireIdentity: true, MaxFailedAttemptsPerMinute: 3,
+		OAuth: &config.OAuthConfig{Resource: testResource, JWKSURI: jwks, Issuer: testIssuer}}
+	h := auth.Middleware(cfg, auth.WithFailureHook(func(e auth.FailureEvent) { events = append(events, e) }))(okHandler())
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.RemoteAddr = "7.7.7.7:1"
+		req.Header.Set("Authorization", "Bearer "+signToken(t, priv, validClaims()))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("identity-less token %d = %d, want 401 (never 429: it is not a wrong credential)", i, rec.Code)
+		}
+	}
+	if len(events) != 10 || events[0].Reason == "" || events[0].Blocked {
+		t.Errorf("%d events, first %+v", len(events), events[0])
+	}
+}

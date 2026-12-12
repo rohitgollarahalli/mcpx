@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Options configures a Server.
@@ -207,8 +211,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.As(err, &up):
 			writeRPC(w, http.StatusBadGateway, req.ID, nil, &rpcError{Code: -32000, Message: up.msg})
 		case err != nil:
+			w.Header().Set(NotSentHeader, "1")
 			writeRPC(w, http.StatusOK, req.ID, nil, &rpcError{Code: -32602, Message: err.Error()})
 		default:
+			if result.notSent {
+				w.Header().Set(NotSentHeader, "1")
+			}
 			writeRPC(w, http.StatusOK, req.ID, result, nil)
 		}
 	case "resources/list", "resources/templates/list", "prompts/list":
@@ -276,7 +284,16 @@ type content struct {
 type callResult struct {
 	Content []content `json:"content"`
 	IsError bool      `json:"isError,omitempty"`
+	// notSent is set when the call was refused before the API was contacted
+	// (a bad argument, a request the client would not send). The reply says so
+	// to the gateway (NotSentHeader) so it neither counts it as the API
+	// answering nor as a failure.
+	notSent bool
 }
+
+// NotSentHeader is set on the in-process reply to a tools/call that never
+// reached the API. The gateway removes it before the reply goes to a client.
+const NotSentHeader = "X-Mcpx-Not-Sent"
 
 func (s *Server) call(ctx context.Context, raw json.RawMessage) (*callResult, error) {
 	var p callParams
@@ -290,10 +307,22 @@ func (s *Server) call(ctx context.Context, raw json.RawMessage) (*callResult, er
 	req, err := s.buildRequest(ctx, t, p.Arguments)
 	if err != nil {
 		// Argument problems are the model's to fix: report as a tool error.
-		return &callResult{Content: []content{{Type: "text", Text: err.Error()}}, IsError: true}, nil
+		return &callResult{Content: []content{{Type: "text", Text: err.Error()}}, IsError: true, notSent: true}, nil
 	}
+	var attempted atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GetConn:      func(string) { attempted.Store(true) },
+		DNSStart:     func(httptrace.DNSStartInfo) { attempted.Store(true) },
+		ConnectStart: func(string, string) { attempted.Store(true) },
+	}))
 	resp, err := s.client.Do(req)
 	if err != nil {
+		if !attempted.Load() {
+			// Refused before any connection was tried (a request the HTTP
+			// client would not send): the model's to fix, not an API outage,
+			// so it must not count toward the circuit breaker.
+			return &callResult{Content: []content{{Type: "text", Text: "request not sent: " + scrubURLError(err)}}, IsError: true, notSent: true}, nil
+		}
 		return nil, &errUpstream{msg: "upstream API request failed: " + scrubURLError(err)}
 	}
 	defer resp.Body.Close()
@@ -364,9 +393,10 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 			if err != nil {
 				return nil, fmt.Errorf("argument %q: %v", p.name, err)
 			}
-			// A path parameter fills exactly one segment: escape slashes and
-			// refuse dot segments so a value cannot walk to another endpoint.
-			if sv == "" || sv == "." || sv == ".." {
+			// A path parameter value is escaped (a slash becomes %2F) and may not
+			// hold a dot part: a hop that decodes %2F and then normalises the
+			// path would let "../x" walk to another endpoint.
+			if sv == "" || badPathValue(sv) || hasDotPart(sv) {
 				return nil, fmt.Errorf("argument %q: invalid path segment %q", p.name, sv)
 			}
 			path = strings.ReplaceAll(path, "{"+p.name+"}", url.PathEscape(sv))
@@ -379,8 +409,8 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 			if err != nil {
 				return nil, fmt.Errorf("argument %q: %v", p.name, err)
 			}
-			if strings.ContainsAny(sv, "\r\n\x00") {
-				return nil, fmt.Errorf("argument %q: header values must not contain CR, LF or NUL", p.name)
+			if !validHeaderValue(sv) {
+				return nil, fmt.Errorf("argument %q: header values must not contain control characters other than tab", p.name)
 			}
 			headers.Set(p.name, sv)
 		}
@@ -433,6 +463,9 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 	decoded, err := url.PathUnescape(escaped)
 	if err != nil {
 		return nil, fmt.Errorf("building request path: %v", err)
+	}
+	if hasDotPart(decoded) {
+		return nil, fmt.Errorf("building request path: the path has a dot segment")
 	}
 	u := *s.base
 	u.Path, u.RawPath = decoded, escaped
@@ -558,4 +591,55 @@ func (s *Server) Probe(ctx context.Context) error {
 		return fmt.Errorf("server error: %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// hasDotPart reports whether v, split on '/' and '\\', has a part that a
+// backend may read as a dot segment, as written or after one round of
+// percent-decoding: "." and ".." and, since some backends trim, any part made
+// only of dots and spaces (with a dot) once a ";parameter" tail is cut.
+func hasDotPart(v string) bool {
+	for _, form := range []string{v, unescapeOrSelf(v)} {
+		for _, part := range strings.FieldsFunc(form, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if i := strings.IndexByte(part, ';'); i >= 0 {
+				part = part[:i]
+			}
+			if strings.Contains(part, ".") && strings.Trim(part, ". ") == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// badPathValue reports a path value with a control character (a NUL, say, that
+// a backend written in C would read as the end), or a character whose
+// compatibility form is a dot or a slash (a fullwidth "．．" is ".." to a
+// backend that normalises the path; the main proxy refuses the same).
+func badPathValue(v string) bool {
+	for _, r := range v {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			return true
+		case r >= 0x80 && strings.ContainsAny(norm.NFKC.String(string(r)), "./\\"):
+			return true
+		}
+	}
+	return false
+}
+
+func unescapeOrSelf(v string) string {
+	if u, err := url.PathUnescape(v); err == nil {
+		return u
+	}
+	return v
+}
+
+// validHeaderValue is false for any byte below 0x20 other than tab, and for DEL.
+func validHeaderValue(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; (c < 0x20 && c != '\t') || c == 0x7f {
+			return false
+		}
+	}
+	return true
 }

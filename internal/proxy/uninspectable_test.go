@@ -439,10 +439,10 @@ func TestGateway_RejectsAmbiguousRequests(t *testing.T) {
 			}
 		})
 	}
-	t.Run("inspection off unchanged", func(t *testing.T) {
+	t.Run("inspection off still refuses a batch", func(t *testing.T) {
 		gw := newGateway(t, srv.URL, nil, nil, integrity.ModeOff)
-		if rec := post(gw, bodies["batch"]); rec.Code != http.StatusOK {
-			t.Errorf("status = %d, want 200", rec.Code)
+		if rec := post(gw, bodies["batch"]); rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400", rec.Code)
 		}
 	})
 	t.Run("normal request passes", func(t *testing.T) {

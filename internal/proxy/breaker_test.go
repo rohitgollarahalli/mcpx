@@ -1,10 +1,13 @@
 package proxy_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/audit"
 	"github.com/rohitgollarahalli/mcpx/internal/breaker"
@@ -125,4 +128,116 @@ func TestGateway_BreakerRecoversOnSuccess(t *testing.T) {
 	if rec := callOnce(gw); rec.Code == http.StatusServiceUnavailable {
 		t.Fatal("breaker must not open on non-consecutive failures")
 	}
+}
+
+// Requests that fail before they reach the backend, or because the client
+// left, say nothing about the backend: they must not open the circuit
+// breaker, or one client could keep a healthy backend unavailable to all.
+func TestGateway_BreakerIgnoresRequestShapingErrors(t *testing.T) {
+	var hits atomic.Int32
+	started := make(chan struct{}, 16)
+	release := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("X-Block") != "" {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	t.Cleanup(backend.Close)
+	// Registered after Close so it runs first: Close waits for the handlers.
+	t.Cleanup(func() { close(release) })
+
+	const threshold = 3
+	build := func(t *testing.T, headers map[string]string) *proxy.Gateway {
+		c := &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: backend.URL, Transport: "http", Headers: headers}}}
+		al, _ := audit.New(config.AuditConfig{})
+		gw, err := proxy.New(c, policy.New(c.Servers, nil), al, integrity.NewStore(integrity.ModeOff), breaker.NewManager(breaker.Config{FailureThreshold: threshold}, true), nil, metrics.New(), nil)
+		if err != nil {
+			t.Fatalf("proxy.New: %v", err)
+		}
+		return gw
+	}
+	t.Run("client gone before the call", func(t *testing.T) {
+		gw := build(t, nil)
+		for i := 0; i < 2*threshold; i++ {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			req := httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)).WithContext(ctx)
+			gw.ServeHTTP(httptest.NewRecorder(), req)
+		}
+		if rec := callOnce(gw); rec.Code == http.StatusServiceUnavailable {
+			t.Fatalf("breaker opened by client cancellations: %s", rec.Body.String())
+		}
+	})
+	t.Run("client gone while the backend is working", func(t *testing.T) {
+		gw := build(t, nil)
+		for i := 0; i < 2*threshold; i++ {
+			ctx, cancel := context.WithCancel(context.Background())
+			req := httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)).WithContext(ctx)
+			req.Header.Set("X-Block", "1")
+			done := make(chan struct{})
+			go func() { gw.ServeHTTP(httptest.NewRecorder(), req); close(done) }()
+			select {
+			case <-started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("backend never received the request")
+			}
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("gateway did not return after the client left")
+			}
+		}
+		if rec := callOnce(gw); rec.Code == http.StatusServiceUnavailable {
+			t.Fatalf("breaker opened by clients that left: %s", rec.Body.String())
+		}
+	})
+	t.Run("request refused by the transport before any connection", func(t *testing.T) {
+		// A header name the transport refuses to send: the failure is in
+		// the gateway's own request, not in the backend.
+		gw := build(t, map[string]string{"Bad Header": "x"})
+		hits.Store(0)
+		for i := 0; i < 2*threshold; i++ {
+			if rec := callOnce(gw); rec.Code != http.StatusBadGateway {
+				t.Fatalf("request %d: status %d, want 502", i, rec.Code)
+			}
+		}
+		if rec := callOnce(gw); rec.Code == http.StatusServiceUnavailable {
+			t.Fatalf("breaker opened by errors raised before the backend was contacted: %s", rec.Body.String())
+		}
+		if n := hits.Load(); n != 0 {
+			t.Fatalf("backend was contacted %d times", n)
+		}
+	})
+	t.Run("refused paths and bodies", func(t *testing.T) {
+		gw := build(t, nil)
+		for i := 0; i < 2*threshold; i++ {
+			gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp/up/%2e%2e/x", strings.NewReader(`{}`)))
+			rec := httptest.NewRecorder()
+			gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`[{}]`)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("batch: status %d", rec.Code)
+			}
+		}
+		if rec := callOnce(gw); rec.Code == http.StatusServiceUnavailable {
+			t.Fatalf("breaker opened by refused requests: %s", rec.Body.String())
+		}
+	})
+	t.Run("unsupported methods", func(t *testing.T) {
+		gw := build(t, nil)
+		for i := 0; i < 2*threshold; i++ {
+			gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodConnect, "/mcp/up", nil))
+		}
+		if rec := callOnce(gw); rec.Code == http.StatusServiceUnavailable {
+			t.Fatalf("breaker opened by CONNECT requests: %s", rec.Body.String())
+		}
+	})
 }

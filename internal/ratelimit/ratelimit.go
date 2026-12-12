@@ -196,3 +196,56 @@ func (r *bytesReader) Read(p []byte) (int, error) {
 	r.pos += n
 	return n, nil
 }
+
+// Keeper hands out the limiter of the current config and carries bucket state
+// over a config reload: a limiter whose settings did not change keeps its
+// tokens, so a reload does not refill buckets that clients have emptied. It is
+// safe for concurrent use; a nil Keeper builds a fresh limiter every time.
+type Keeper struct {
+	mu  sync.Mutex
+	cur *Limiter
+}
+
+// NewKeeper returns an empty Keeper.
+func NewKeeper() *Keeper { return &Keeper{} }
+
+// For returns the limiter for cfg. The global bucket is reused when rps and
+// burst are unchanged, and the per-tool buckets (and the shared overflow
+// bucket) when tool_rps and tool_burst, or the rps and burst they fall back
+// to, are unchanged. Anything that changed starts full, as a new limiter does.
+func (k *Keeper) For(cfg config.RateLimitConfig) *Limiter {
+	if k == nil {
+		return New(cfg)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	l := New(cfg)
+	if prev := k.cur; prev != nil {
+		if cfg.RPS == prev.cfg.RPS && max(cfg.Burst, 1) == max(prev.cfg.Burst, 1) && prev.global != nil {
+			l.global = prev.global
+		}
+		if toolParams(cfg) == toolParams(prev.cfg) {
+			prev.toolsMu.RLock()
+			for name, lim := range prev.tools {
+				l.tools[name] = lim
+			}
+			prev.toolsMu.RUnlock()
+			l.overflow = prev.overflow
+		}
+	}
+	k.cur = l
+	return l
+}
+
+// toolParams is what a per-tool bucket is built from.
+func toolParams(c config.RateLimitConfig) [2]float64 {
+	rps := c.ToolRPS
+	if rps <= 0 {
+		rps = c.RPS
+	}
+	burst := float64(c.ToolBurst)
+	if c.ToolBurst <= 0 {
+		burst = float64(max(c.Burst, 1))
+	}
+	return [2]float64{float64(rps), burst}
+}

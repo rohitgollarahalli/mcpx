@@ -4,17 +4,22 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/textproto"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +37,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/metrics"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
 	"github.com/rohitgollarahalli/mcpx/internal/policy"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 	"github.com/rohitgollarahalli/mcpx/internal/tracing"
 
@@ -68,6 +74,10 @@ type Backend struct {
 	Proxy  *httputil.ReverseProxy // http/sse transports
 	Stdio  *stdio.Client          // stdio transport
 	Config config.ServerConfig
+
+	// secrets are what a redirect from this backend must not repeat to a
+	// client (query pairs and password of its URL); nil when there are none.
+	secrets *urlSecrets
 }
 
 // replyFlushInterval is the reverse proxies' FlushInterval. It is a variable
@@ -89,6 +99,7 @@ type reqInfo struct {
 	client string
 	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
 	cursor string          // tools/list request cursor, "" for the first page
+	view   string          // the integrity view: the client identity
 
 	// dlp collects inspection.dlp findings in the reply, for the audit entry.
 	dlp dlp.Findings
@@ -100,6 +111,11 @@ type reqInfo struct {
 	// reply applies request_timeout to an http or sse backend's reply, nil
 	// for openapi (see replyWatch).
 	reply *replyWatch
+
+	// contacted is set when the transport asks for a connection to the
+	// backend. A request that fails before that (a header the transport
+	// refuses to send, an unsupported method) says nothing about the backend.
+	contacted atomic.Bool
 
 	// tool is the tools/call tool name. findings and resultNote are set by
 	// tool result inspection for the audit entry: the rule ids found, and a
@@ -176,6 +192,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		switch sc.Transport {
 		case "http", "sse", "openapi":
 			var p *httputil.ReverseProxy
+			inProcess := sc.Transport == "openapi"
 			inject := sc.Headers
 			if sc.Transport == "openapi" {
 				// The REST API is wrapped by an MCP server living inside the
@@ -216,7 +233,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				nr := noReply(r.Context(), err)
 				// A body that ran out of time was counted when it happened.
 				if nr == nil || !nr.body {
-					g.recordBackendFailure(serverName)
+					if backendFault(r, err, nr, inProcess) {
+						g.recordBackendFailure(serverName)
+					}
 				}
 				if nr != nil {
 					writeNoReply(w, r, nr)
@@ -239,6 +258,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			orig := p.Director                     //nolint:staticcheck // SA1019: migration to Rewrite tracked in #30
 			p.Director = func(req *http.Request) { //nolint:staticcheck // SA1019: see above
 				orig(req)
+				// The backend is addressed by its own host name, from the
+				// URL, not by the one the client used for the gateway.
+				req.Host = ""
 				dropClientHopHeaders(req.Header)
 				for k, v := range inject {
 					req.Header.Set(k, v)
@@ -263,7 +285,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// ModifyResponse feeds the circuit breaker (5xx = failure),
 			// inspects tools/list and applies the size limits.
 			p.ModifyResponse = g.modifyResponse
-			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc}
+			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc, secrets: newURLSecrets(sc.URL)}
 		case "stdio":
 			if sm == nil {
 				return nil, fmt.Errorf("server %q: stdio transport requires a stdio manager", sc.Name)
@@ -295,7 +317,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		var s []info
 		for _, b := range g.servers {
 			readOnly := b.Config.Policy != nil && b.Config.Policy.ReadOnly
-			s = append(s, info{b.Name, b.URL, b.Config.Transport, readOnly})
+			s = append(s, info{b.Name, redact.URL(b.URL), b.Config.Transport, readOnly})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(s)
@@ -353,6 +375,23 @@ func (g *Gateway) recordBackendFailure(server string) {
 	g.setBreakerMetric(server, br)
 }
 
+// backendFault reports whether a failed backend request counts against the
+// backend's circuit breaker. It does not when the client left (the request's
+// context was cancelled, and the request timeout is not what cancelled it),
+// or when the transport failed before it asked for a connection: those are
+// about the request, and any client could produce them at will. An in-process server (openapi) has no
+// connection to ask for, so only the first two rules apply to it.
+func backendFault(r *http.Request, err error, nr *noReplyError, inProcess bool) bool {
+	if nr == nil && errors.Is(err, context.Canceled) {
+		return false
+	}
+	if inProcess {
+		return true
+	}
+	info, _ := r.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	return info == nil || info.contacted.Load()
+}
+
 // bodyFailed counts a reply whose body ran out of time or grew past a size
 // limit as a backend failure, once per request: not again when the reply's
 // 5xx status or an earlier body failure was already counted. For the probe
@@ -389,6 +428,24 @@ func (g *Gateway) setBreakerMetric(server string, br *breaker.Breaker) {
 	}
 }
 
+// refuseRequest answers a request the gateway will not forward, before its
+// body is read, and writes the audit entry.
+func (g *Gateway) refuseRequest(w http.ResponseWriter, entry audit.Entry, reason string, status int, code string, start time.Time) {
+	entry.Allowed = false
+	entry.Reason = reason
+	entry.StatusCode = status
+	entry.DurationMs = time.Since(start).Milliseconds()
+	g.audit.Log(entry)
+	httperr.Write(w, status, code, reason)
+}
+
+func subPathOf(parts []string) string {
+	if len(parts) > 1 {
+		return parts[1]
+	}
+	return ""
+}
+
 func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	path := strings.TrimPrefix(r.URL.Path, "/mcp/")
@@ -402,6 +459,23 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// LimitRequestBody has normally read and bounded the body already (so the
 	// rate limiter in front never sees an unbounded one); this keeps the
 	// gateway safe when it is used without that middleware.
+	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: auth.ClientFrom(r.Context()), ClientIP: g.clients.IP(r)}
+	// Only the MCP transport methods are forwarded, and only to a plain path
+	// under the configured URL (see subPathProblem).
+	entry.Path = auditPath("/" + subPathOf(parts))
+	if !methodAllowed(r.Method) {
+		// The only place a client-chosen method is logged: elsewhere it is
+		// GET, POST or DELETE.
+		entry.HTTPMethod = r.Method
+		w.Header().Set("Allow", allowedMethods)
+		g.refuseRequest(w, entry, "method not allowed", http.StatusMethodNotAllowed, httperr.CodeMethodNotAllowed, start)
+		return
+	}
+	if reason := subPathProblem(strings.TrimPrefix(r.URL.EscapedPath(), "/mcp/")); reason != "" {
+		entry.HTTPMethod = r.Method
+		g.refuseRequest(w, entry, reason, http.StatusBadRequest, httperr.CodeBadRequest, start)
+		return
+	}
 	body, tooBig, err := readRequestBody(w, r, g.limits.MaxRequestBytes)
 	if tooBig {
 		g.refuseTooLarge(w, r, sn, start)
@@ -412,8 +486,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	client := auth.ClientFrom(r.Context())
-	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: g.clients.IP(r)}
+	client := entry.Client
 	// reject answers 400 with a JSON-RPC error and an audit entry.
 	reject := func(method, reason string, code int) {
 		entry.Method = method
@@ -424,7 +497,10 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		g.audit.Log(entry)
 		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
 	}
-	mreq, rej := screen(body, g.policy.Configured(sn, client) || g.dlp != nil || checksMCPHeaders(r.Header), g.inspect)
+	mreq, rej := screen(body, g.policy.Configured(sn, client) || g.dlp != nil || checksMCPHeaders(r.Header), g.inspect || g.results != "")
+	if mreq == nil {
+		entry.HTTPMethod = r.Method
+	}
 	if rej == nil {
 		rej = screenHeaders(r.Header, body, mreq)
 		if rej != nil && mreq != nil {
@@ -459,7 +535,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, result.Reason)
 			return
 		}
-		if reason, denied := g.integrityDenial(sn, mreq, toolCall); denied {
+		if reason, denied := g.integrityDenial(sn, entry.Client, mreq, toolCall); denied {
 			tracing.MarkDenied(r.Context(), reason)
 			entry.Allowed = false
 			entry.Reason = reason
@@ -491,7 +567,11 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// answered from a warm entry) but before the circuit breaker: a hit costs
 	// the backend nothing, so it is worth serving even while the circuit is
 	// open. A miss returns an op the backend call below fills in.
-	hit, cop := g.beginCache(r.Context(), sn, client, mreq, toolCall)
+	scope := ""
+	if b.Stdio == nil && b.Config.Transport != "openapi" {
+		scope = requestScope(r)
+	}
+	hit, cop := g.beginCache(r.Context(), sn, client, scope, mreq, toolCall)
 	if hit != nil {
 		g.dlpCacheHit(&entry, sn, hit, toolCall)
 		entry.Allowed = true
@@ -517,7 +597,17 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Fail fast while the backend's circuit is open instead of queueing
 	// requests against a dead upstream.
-	if br := g.breakers.Get(sn); br != nil && !br.Allow() {
+	admitted := true
+	if br := g.breakers.Get(sn); br != nil {
+		var ticket breaker.Ticket
+		admitted, ticket = br.Admit()
+		// Whatever way this request ends, a half-open probe that has had no
+		// verdict by then gives its slot back, or the breaker would stay
+		// half-open and refuse everything. After RecordSuccess, RecordFailure
+		// or Trip the ticket is spent and this does nothing.
+		defer br.Release(ticket)
+	}
+	if !admitted {
 		entry.Allowed = false
 		entry.Reason = "circuit breaker open"
 		entry.StatusCode = http.StatusServiceUnavailable
@@ -539,14 +629,16 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	info := &reqInfo{server: sn, client: client, tool: entry.Tool}
+	info := &reqInfo{server: sn, client: client, tool: entry.Tool, view: client}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
 		info.cursor = listCursor(mreq)
 	}
-	r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
+	r = r.WithContext(httptrace.WithClientTrace(
+		context.WithValue(r.Context(), ctxKeyReqInfo, info),
+		&httptrace.ClientTrace{GetConn: func(string) { info.contacted.Store(true) }}))
 	entry.Allowed = true
-	r.URL.Path = "/"
+	r.URL.Path, r.URL.RawPath = "/", ""
 	if len(parts) > 1 {
 		r.URL.Path = "/" + parts[1]
 	}
@@ -618,7 +710,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 // gateway has not seen the tool in a tools/list reply (so a client cannot
 // reach a tool that was hidden, or one never advertised). Calls that policy
 // could not read as a tool call are refused too: the pin cannot be checked.
-func (g *Gateway) integrityDenial(server string, mreq *mcp.Request, tc *mcp.ToolCallParams) (string, bool) {
+func (g *Gateway) integrityDenial(server, view string, mreq *mcp.Request, tc *mcp.ToolCallParams) (string, bool) {
 	if g.tools == nil || g.tools.Mode() != integrity.ModeEnforce || mreq.Method != mcp.MethodToolsCall {
 		return "", false
 	}
@@ -630,7 +722,7 @@ func (g *Gateway) integrityDenial(server string, mreq *mcp.Request, tc *mcp.Tool
 	if strings.ContainsRune(tc.Name, utf8.RuneError) {
 		return fmt.Sprintf("%s: tool name is not valid Unicode, so it cannot be matched to a pinned tool", policy.CodeToolNotPinned), true
 	}
-	switch g.tools.CheckCall(server, tc.Name) {
+	switch g.tools.CheckCallView(server, view, tc.Name) {
 	case integrity.CallMutated:
 		return fmt.Sprintf("%s: tool %q changed since it was pinned; blocked by inspection.tool_integrity: enforce", policy.CodeToolSchemaChanged, tc.Name), true
 	case integrity.CallUnpinned:
@@ -665,6 +757,8 @@ func screen(body []byte, policyOn, inspect bool) (*mcp.Request, *rejection) {
 		if reason, code, rpc := policyAmbiguousRequest(body); reason != "" {
 			return nil, &rejection{reason: reason, code: code, rpcCode: rpc}
 		}
+	} else if reason, code, rpc := framingProblem(body); reason != "" {
+		return nil, &rejection{reason: reason, code: code, rpcCode: rpc}
 	}
 	mreq, _ := mcp.ParseRequest(body)
 	if mreq != nil && mreq.Method == mcp.MethodToolsCall {
@@ -681,6 +775,31 @@ func screen(body []byte, policyOn, inspect bool) (*mcp.Request, *rejection) {
 		}
 	}
 	return mreq, nil
+}
+
+// framingProblem is the check applied to every body, whether or not policy or
+// inspection is on: a batch, a byte order mark and data after the JSON value
+// are things the gateway reads differently from a lenient backend, so
+// per-tool rate limits and the audit entry would miss a call carried in them.
+// A body that is not JSON at all is left alone (it names nothing to run).
+// MCP removed batching in the 2025-06-18 revision.
+func framingProblem(body []byte) (string, policy.Code, int) {
+	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
+		return "request body starts with a byte order mark", policy.CodeByteOrderMark, -32700
+	}
+	t := bytes.Trim(body, jsonSpace)
+	if len(t) == 0 {
+		return "", "", 0
+	}
+	if t[0] == '[' {
+		return "JSON-RPC batch requests are not supported", policy.CodeBatchUnsupported, -32600
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	var v json.RawMessage
+	if dec.Decode(&v) == nil && len(bytes.Trim(t[dec.InputOffset():], jsonSpace)) > 0 {
+		return "request body is not a single valid JSON value", policy.CodeInvalidJSON, -32700
+	}
+	return "", "", 0
 }
 
 // jsonSpace is the whitespace JSON allows around a value (RFC 8259). Trimming
@@ -951,7 +1070,7 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		respBody = out
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil, listCursor(mreq))
+		newBody, err := g.processToolsList(b.Name, entry.Client, entry.Client, respBody, nil, listCursor(mreq))
 		if err != nil {
 			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
 			entry.Allowed = false
@@ -1022,6 +1141,22 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		cors.MarkUpstreamChallenge(resp.Request.Context())
 	}
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	if info != nil {
+		if b := g.servers[info.server]; b != nil {
+			b.secrets.cleanLocation(resp.Header)
+		}
+	} // The in-process openapi server marks a reply to a call it refused before
+	// contacting the API. Such a reply says nothing about the API: it is neither
+	// a success nor a failure for the circuit breaker (a half-open probe that
+	// got it gives its slot back when the request ends). Only an openapi server
+	// is believed, and the marker never reaches a client.
+	notSent := resp.Header.Get(openapi.NotSentHeader) != ""
+	resp.Header.Del(openapi.NotSentHeader)
+	if info != nil && notSent {
+		if b := g.servers[info.server]; b == nil || b.Config.Transport != "openapi" {
+			notSent = false
+		}
+	}
 	// The headers are here. An event stream is free of request_timeout from
 	// now on; for any other reply the rest of the time applies to its body.
 	if info != nil && info.reply != nil {
@@ -1057,7 +1192,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// body is in (or the body is empty), a failure when the body broke off
 	// before that. If the body of a probe that succeeded then stalls or is
 	// cut for its size, bodyFailed opens the circuit again.
-	if info != nil && info.blockReason == "" {
+	if info != nil && info.blockReason == "" && !notSent {
 		if br := g.breakers.Get(info.server); br != nil {
 			w := info.reply
 			switch {
@@ -1173,4 +1308,53 @@ func listCursor(req *mcp.Request) string {
 		return integrity.InvalidCursor
 	}
 	return c
+}
+
+// scopeSkip lists the request headers left out of the response cache scope:
+// transport and tracing headers that normally do not change a reply and are
+// often unique per request. Baggage is not here: it can carry a tenant or user
+// that a backend acts on. Every other header the client sends is part of the scope.
+var scopeSkip = map[string]bool{
+	"Accept-Encoding": true, "Connection": true, "Content-Length": true, "Content-Type": true,
+	"Host": true, "Keep-Alive": true, "Te": true, "Transfer-Encoding": true, "Upgrade": true,
+	"Traceparent": true, "Tracestate": true, "B3": true,
+	"X-B3-Traceid": true, "X-B3-Spanid": true, "X-B3-Parentspanid": true, "X-B3-Sampled": true, "X-B3-Flags": true,
+	"X-Request-Id": true, "X-Correlation-Id": true, "X-Amzn-Trace-Id": true, "Cf-Ray": true,
+}
+
+// requestScope names what, besides server, tool, client and arguments, can
+// make a backend answer a tools/call differently: the sub-path, the query and
+// every request header except those in scopeSkip. It is "" for a request that
+// carries none of them. A header that differs on every request and is not in
+// scopeSkip therefore gives that request an entry of its own (no cache hit).
+func requestScope(r *http.Request) string {
+	h := sha256.New()
+	n := 0
+	path := strings.TrimPrefix(r.URL.Path, "/mcp/")
+	if _, sub, ok := strings.Cut(path, "/"); ok && sub != "" {
+		n++
+		fmt.Fprintf(h, "path=%q\n", sub)
+	}
+	if r.URL.RawQuery != "" {
+		n++
+		fmt.Fprintf(h, "query=%q\n", r.URL.RawQuery)
+	}
+	names := make([]string, 0, len(r.Header))
+	for k := range r.Header {
+		if c := http.CanonicalHeaderKey(k); !scopeSkip[c] {
+			names = append(names, c)
+		}
+	}
+	sort.Strings(names)
+	for i, k := range names {
+		if i > 0 && k == names[i-1] {
+			continue
+		}
+		n++
+		fmt.Fprintf(h, "%q=%q\n", k, r.Header.Values(k))
+	}
+	if n == 0 {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
