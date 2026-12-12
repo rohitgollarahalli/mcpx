@@ -342,17 +342,12 @@ func buildHandlerWith(cfg *config.Config, mc *metrics.Collector, ts *integrity.S
 	return assembleHandlerWith(cfg, gw, al, mc, limiters), al
 }
 
-// assembleHandler constructs the full mux (MCP routes + health + metrics +
+// assembleHandlerWith constructs the full mux (MCP routes + health + metrics +
 // servers listing) around gw, wrapped in the middleware chain derived from
 // cfg. gw is nil when the gateway could not be built.
 //
-// The metrics collector is passed in so that counters survive reloads.
-func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector) http.Handler {
-	return assembleHandlerWith(cfg, gw, al, mc, nil)
-}
-
-// assembleHandlerWith is assembleHandler with the Keeper that carries
-// rate-limit bucket state across reloads (nil: full buckets).
+// The metrics collector is passed in so that counters survive reloads, and
+// limiters carries rate-limit bucket state across reloads (nil: full buckets).
 func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector, limiters *ratelimit.Keeper) http.Handler {
 	mc.SetServersRegistered(int64(len(cfg.Servers)))
 

@@ -28,7 +28,8 @@ func TestKeeper_KeepsOverflowBucketWhenToolLimitsUnchanged(t *testing.T) {
 func TestKeeper_NilBuildsFreshLimiter(t *testing.T) {
 	var k *Keeper
 	cfg := config.RateLimitConfig{Enabled: true, RPS: 1, Burst: 1}
-	if k.For(cfg) == k.For(cfg) {
+	first, second := k.For(cfg), k.For(cfg)
+	if first == second {
 		t.Error("nil keeper returned a shared limiter")
 	}
 }

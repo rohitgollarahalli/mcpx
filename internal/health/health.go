@@ -218,7 +218,9 @@ func (c *Checker) Cached(ctx context.Context) (Report, error) {
 			done := make(chan struct{})
 			c.flight = done
 			c.mu.Unlock()
-			go func() {
+			// The refresh is shared by every caller, so it must not end with the
+			// context of the one that started it.
+			go func() { //nolint:gosec // G118: deliberately detached from the request
 				rctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 				defer cancel()
 				var r Report
