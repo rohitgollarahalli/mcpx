@@ -500,3 +500,67 @@ func TestStore_GenerationOnDisabledStore(t *testing.T) {
 		t.Error("a disabled store stored a reply")
 	}
 }
+
+// Shape table: every pair below differs in a way the key must see (cases that
+// must differ) or not (cases that must match).
+func TestKey_ArgumentShapes(t *testing.T) {
+	m := func(kv ...any) map[string]any {
+		out := map[string]any{}
+		for i := 0; i < len(kv); i += 2 {
+			out[kv[i].(string)] = kv[i+1]
+		}
+		return out
+	}
+	differ := []struct {
+		name string
+		a, b map[string]any
+	}{
+		{"object vs flat array", m("x", m("a", 1.0)), m("x", []any{"a", 1.0})},
+		{"empty object vs empty array", m("y", m()), m("y", []any{})},
+		{"nested object vs nested array", m("x", m("a", m("b", 2.0))), m("x", []any{"a", []any{"b", 2.0}})},
+		{"object in array vs flat", m("x", []any{m("a", 1.0)}), m("x", []any{[]any{"a", 1.0}})},
+		{"object vs string of its JSON", m("x", m("a", 1.0)), m("x", `{"a":1}`)},
+		{"null vs missing", m("x", nil), m()},
+		{"null vs empty string", m("x", nil), m("x", "")},
+		{"number vs string", m("x", 1.0), m("x", "1")},
+		{"bool vs string", m("x", true), m("x", "true")},
+		{"array order", m("x", []any{1.0, 2.0}), m("x", []any{2.0, 1.0})},
+		{"key vs value swap", m("a", "b"), m("b", "a")},
+		{"keys with quotes", m(`a","b`, 1.0), m("a", m("b", 1.0))},
+		{"unicode vs escaped lookalike", m("x", "é"), m("x", "é")},
+		{"empty key", m("", 1.0), m("x", 1.0)},
+		{"two keys vs object", m("a", 1.0, "b", 2.0), m("a", m("b", 2.0))},
+	}
+	for _, c := range differ {
+		if Key("s", "t", "c", c.a) == Key("s", "t", "c", c.b) {
+			t.Errorf("%s: keys collide", c.name)
+		}
+	}
+	same := []struct {
+		name string
+		a, b map[string]any
+	}{
+		{"key order", m("a", 1.0, "b", 2.0), m("b", 2.0, "a", 1.0)},
+		{"nested key order", m("x", m("a", 1.0, "b", 2.0)), m("x", m("b", 2.0, "a", 1.0))},
+		{"object in array key order", m("x", []any{m("a", 1.0, "b", 2.0)}), m("x", []any{m("b", 2.0, "a", 1.0)})},
+		{"nil vs empty map", nil, m()},
+	}
+	for _, c := range same {
+		if Key("s", "t", "c", c.a) != Key("s", "t", "c", c.b) {
+			t.Errorf("%s: keys differ", c.name)
+		}
+	}
+}
+
+func TestKeyScoped(t *testing.T) {
+	args := map[string]any{"p": "1"}
+	if Key("s", "t", "c", args) != KeyScoped("s", "t", "c", "", args) {
+		t.Error("empty scope must equal Key")
+	}
+	if KeyScoped("s", "t", "c", "a", args) == KeyScoped("s", "t", "c", "b", args) {
+		t.Error("different scopes share a key")
+	}
+	if KeyScoped("s", "t", "c", "a", args) == Key("s", "t", "c", args) {
+		t.Error("scoped key equals unscoped key")
+	}
+}

@@ -98,7 +98,7 @@ func (g *Gateway) releaseFlight(op *cacheOp, e *cache.Entry) {
 // Callers must invoke this only after the policy engine has allowed the
 // request: the cache is consulted downstream of policy so that a tool a client
 // is no longer permitted to call can never be answered from a warm entry.
-func (g *Gateway) beginCache(ctx context.Context, server, client string, mreq *mcp.Request, tc *mcp.ToolCallParams) (*cache.Entry, *cacheOp) {
+func (g *Gateway) beginCache(ctx context.Context, server, client, scope string, mreq *mcp.Request, tc *mcp.ToolCallParams) (*cache.Entry, *cacheOp) {
 	if !g.cache.Enabled() || mreq == nil || tc == nil || tc.Name == "" || mreq.Method != mcp.MethodToolsCall {
 		return nil, nil
 	}
@@ -106,7 +106,7 @@ func (g *Gateway) beginCache(ctx context.Context, server, client string, mreq *m
 	if !ok {
 		return nil, nil
 	}
-	key := cache.Key(server, tc.Name, client, tc.Arguments)
+	key := cache.KeyScoped(server, tc.Name, client, scope, tc.Arguments)
 	if e := g.cache.Get(key); e != nil {
 		g.recordCacheLookup(server, tc.Name, "hit")
 		return e, nil

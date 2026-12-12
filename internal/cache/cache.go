@@ -26,7 +26,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -379,6 +378,14 @@ func (s *Store) Release(gen uint64, key string, val *Entry) {
 // Arguments are canonicalized rather than hashed as raw JSON so that two calls
 // differing only in key order or whitespace share an entry.
 func Key(server, tool, client string, args map[string]any) string {
+	return KeyScoped(server, tool, client, "", args)
+}
+
+// KeyScoped is Key with a scope: whatever else, besides the four key parts,
+// can change the backend's reply (the gateway passes a digest of the
+// sub-path, query and request headers). An empty scope gives the same key as
+// Key.
+func KeyScoped(server, tool, client, scope string, args map[string]any) string {
 	h := sha256.New()
 	writeField := func(s string) {
 		// Length-prefix every field so ("ab","c") and ("a","bc") differ.
@@ -389,43 +396,23 @@ func Key(server, tool, client string, args map[string]any) string {
 	writeField(server)
 	writeField(tool)
 	writeField(client)
+	if args == nil {
+		args = map[string]any{} // absent arguments and {} are the same call
+	}
 	writeField(canonical(args))
+	if scope != "" {
+		writeField(scope)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// canonical renders args as JSON with object keys sorted at every level, so
-// semantically identical argument sets produce identical bytes.
+// canonical renders args as JSON. encoding/json writes object keys in sorted
+// order at every level, so semantically identical argument sets produce
+// identical bytes, and an object never encodes like an array.
 func canonical(v any) string {
-	b, err := json.Marshal(sortValue(v))
+	b, err := json.Marshal(v)
 	if err != nil {
 		return "\x00unencodable"
 	}
 	return string(b)
-}
-
-// sortValue rewrites maps as sorted key/value pair slices, recursively.
-// Encoding pairs (rather than relying on encoding/json's own map-key sorting)
-// keeps the transformation explicit and applies to nested values too.
-func sortValue(v any) any {
-	switch t := v.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(t))
-		for k := range t {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		pairs := make([]any, 0, len(keys)*2)
-		for _, k := range keys {
-			pairs = append(pairs, k, sortValue(t[k]))
-		}
-		return pairs
-	case []any:
-		out := make([]any, len(t))
-		for i, e := range t {
-			out[i] = sortValue(e)
-		}
-		return out
-	default:
-		return v
-	}
 }

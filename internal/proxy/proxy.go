@@ -567,7 +567,11 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// answered from a warm entry) but before the circuit breaker: a hit costs
 	// the backend nothing, so it is worth serving even while the circuit is
 	// open. A miss returns an op the backend call below fills in.
-	hit, cop := g.beginCache(r.Context(), sn, client, mreq, toolCall)
+	scope := ""
+	if b.Stdio == nil && b.Config.Transport != "openapi" {
+		scope = requestScope(r)
+	}
+	hit, cop := g.beginCache(r.Context(), sn, client, scope, mreq, toolCall)
 	if hit != nil {
 		g.dlpCacheHit(&entry, sn, hit, toolCall)
 		entry.Allowed = true
@@ -1314,7 +1318,36 @@ var viewNoise = map[string]bool{
 // which is judged by the server's lists as a whole (integrity.CheckCallView).
 func integrityView(r *http.Request, client string) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q\x00%q\x00%q\n", client, strings.TrimPrefix(r.URL.Path, "/mcp/"), r.URL.RawQuery)
+	fmt.Fprintf(h, "%q\n", client)
+	writeRequestParts(h, r)
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// requestScope names what, besides server, tool, client and arguments, can
+// make a backend answer a tools/call differently: the sub-path, the query and
+// the headers the client sends (see integrityView). It is "" for a request
+// that carries none of them, so such requests share cache entries as before.
+func requestScope(r *http.Request) string {
+	h := sha256.New()
+	if writeRequestParts(h, r) == 0 {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// writeRequestParts writes the sub-path, query and non-transport headers of r
+// to h and returns how many of those parts were present.
+func writeRequestParts(h io.Writer, r *http.Request) int {
+	n := 0
+	path := strings.TrimPrefix(r.URL.Path, "/mcp/")
+	if _, sub, ok := strings.Cut(path, "/"); ok && sub != "" {
+		n++
+		fmt.Fprintf(h, "path=%q\n", sub)
+	}
+	if r.URL.RawQuery != "" {
+		n++
+		fmt.Fprintf(h, "query=%q\n", r.URL.RawQuery)
+	}
 	names := make([]string, 0, len(r.Header))
 	for k := range r.Header {
 		if !viewNoise[http.CanonicalHeaderKey(k)] {
@@ -1322,8 +1355,12 @@ func integrityView(r *http.Request, client string) string {
 		}
 	}
 	sort.Strings(names)
-	for _, k := range names {
+	for i, k := range names {
+		if i > 0 && k == names[i-1] {
+			continue
+		}
+		n++
 		fmt.Fprintf(h, "%q=%q\n", k, r.Header.Values(k))
 	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	return n
 }
