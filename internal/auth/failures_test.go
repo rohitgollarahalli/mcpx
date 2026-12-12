@@ -1,0 +1,262 @@
+package auth
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rohitgollarahalli/mcpx/internal/config"
+)
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func newClock() *clock { return &clock{t: time.Unix(1_800_000_000, 0)} }
+
+func TestFailureLimiter_BlocksAfterLimitUntilWindowEnds(t *testing.T) {
+	c := newClock()
+	l := newFailureLimiter(c.now)
+	for i := 0; i < failLimit; i++ {
+		if _, blocked := l.blocked("1.2.3.4"); blocked {
+			t.Fatalf("blocked after %d failures", i)
+		}
+		l.fail("1.2.3.4")
+	}
+	retry, blocked := l.blocked("1.2.3.4")
+	if !blocked || retry <= 0 || retry > failWindow {
+		t.Fatalf("after %d failures: blocked=%v retry=%v", failLimit, blocked, retry)
+	}
+	if _, blocked := l.blocked("5.6.7.8"); blocked {
+		t.Error("another address is blocked")
+	}
+	c.add(failWindow - time.Second)
+	if _, blocked := l.blocked("1.2.3.4"); !blocked {
+		t.Error("unblocked before the window ended")
+	}
+	c.add(2 * time.Second)
+	if _, blocked := l.blocked("1.2.3.4"); blocked {
+		t.Error("still blocked after the window")
+	}
+	l.fail("1.2.3.4") // a new window starts at one
+	for i := 0; i < failLimit-2; i++ {
+		l.fail("1.2.3.4")
+	}
+	if _, blocked := l.blocked("1.2.3.4"); blocked {
+		t.Error("blocked before the limit of the new window")
+	}
+	l.fail("1.2.3.4")
+	if _, blocked := l.blocked("1.2.3.4"); !blocked {
+		t.Error("the new window never reaches the limit")
+	}
+}
+
+func TestFailureLimiter_BoundedMemoryAndExpiry(t *testing.T) {
+	c := newClock()
+	l := newFailureLimiter(c.now)
+	for i := 0; i < maxTrackedAddrs+500; i++ {
+		l.fail(fmt.Sprintf("10.%d.%d.%d", i>>16, (i>>8)&255, i&255))
+	}
+	if n := l.size(); n > maxTrackedAddrs {
+		t.Fatalf("tracking %d addresses, cap %d", n, maxTrackedAddrs)
+	}
+	c.add(failWindow + time.Second)
+	l.fail("9.9.9.9") // expired entries are swept to make room
+	if n := l.size(); n != 1 {
+		t.Errorf("after expiry %d entries, want 1", n)
+	}
+}
+
+func TestFailureLimiter_Concurrent(t *testing.T) {
+	l := newFailureLimiter(time.Now)
+	var wg sync.WaitGroup
+	for g := 0; g < 20; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				a := fmt.Sprintf("a%d", (g+i)%50)
+				l.blocked(a)
+				l.fail(a)
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func bearerCfg() config.AuthConfig {
+	return config.AuthConfig{Enabled: true, Type: "bearer", Clients: []config.ClientCredential{{Name: "alice", Token: "correct-horse-battery"}}}
+}
+
+func req(token, remote string, hdr map[string]string) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, "/mcp/s/", strings.NewReader("{}"))
+	r.RemoteAddr = remote
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	return r
+}
+
+func serveStatus(h http.Handler, r *http.Request) (int, string) {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	return rec.Code, rec.Header().Get("Retry-After")
+}
+
+// After failLimit wrong credentials from one address, further requests from it
+// get 429 with Retry-After before the credential is compared, even a correct
+// one; other addresses are unaffected; a correct credential before the limit is
+// never counted.
+func TestMiddleware_FailedLoginLimit(t *testing.T) {
+	var events []FailureEvent
+	var mu sync.Mutex
+	h := Middleware(bearerCfg(), WithFailureHook(func(e FailureEvent) { mu.Lock(); events = append(events, e); mu.Unlock() }))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	ok := func() int { c, _ := serveStatus(h, req("correct-horse-battery", "1.1.1.1:5000", nil)); return c }
+	for i := 0; i < 50; i++ { // valid requests never count
+		if ok() != 200 {
+			t.Fatal("valid token refused")
+		}
+	}
+	for i := 0; i < failLimit; i++ {
+		if c, _ := serveStatus(h, req(fmt.Sprintf("wrong-%d", i), "1.1.1.1:5001", nil)); c != 401 {
+			t.Fatalf("failure %d: %d, want 401", i, c)
+		}
+	}
+	c, retry := serveStatus(h, req("wrong-again", "1.1.1.1:5002", nil))
+	if c != 429 || retry == "" {
+		t.Fatalf("after the limit: %d Retry-After=%q, want 429 with Retry-After", c, retry)
+	}
+	if ok() != 429 {
+		t.Error("a correct token from a blocked address is accepted: the guess would not be throttled")
+	}
+	if c, _ := serveStatus(h, req("correct-horse-battery", "2.2.2.2:1", nil)); c != 200 {
+		t.Errorf("another address = %d, want 200", c)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != failLimit+2 { // 10 failures, then the wrong-again and the blocked valid one
+		t.Fatalf("%d hook events, want %d", len(events), failLimit+2)
+	}
+	for _, e := range events {
+		if e.IP != "1.1.1.1" {
+			t.Errorf("event ip = %q", e.IP)
+		}
+	}
+	if !events[len(events)-1].Blocked || events[0].Blocked {
+		t.Errorf("blocked flags wrong: first=%v last=%v", events[0].Blocked, events[len(events)-1].Blocked)
+	}
+}
+
+// What counts: a wrong credential, for every auth type that compares one; a
+// request with no credential at all does not.
+func TestMiddleware_OnlyPresentedWrongCredentialsCount(t *testing.T) {
+	api := config.AuthConfig{Enabled: true, Type: "api_key", Token: "0123456789abcdef"}
+	for name, tc := range map[string]struct {
+		cfg   config.AuthConfig
+		wrong *http.Request
+		none  *http.Request
+	}{
+		"bearer":  {bearerCfg(), req("wrong", "3.3.3.3:1", nil), req("", "3.3.3.3:1", nil)},
+		"api_key": {api, req("", "3.3.3.3:1", map[string]string{"X-API-Key": "wrong"}), req("", "3.3.3.3:1", nil)},
+	} {
+		h := Middleware(tc.cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		for i := 0; i < 3*failLimit; i++ {
+			if c, _ := serveStatus(h, tc.none.Clone(tc.none.Context())); c != 401 {
+				t.Fatalf("%s: request without credentials = %d, want 401 always", name, c)
+			}
+		}
+		if c, _ := serveStatus(h, tc.wrong.Clone(tc.wrong.Context())); c != 401 {
+			t.Fatalf("%s: a wrong credential after %d requests without one = %d, want 401 (those do not count)", name, 3*failLimit, c)
+		}
+		for i := 1; i < failLimit; i++ {
+			serveStatus(h, tc.wrong.Clone(tc.wrong.Context()))
+		}
+		if c, _ := serveStatus(h, tc.wrong.Clone(tc.wrong.Context())); c != 429 {
+			t.Errorf("%s: after %d wrong credentials: %d, want 429", name, failLimit, c)
+		}
+		if c, _ := serveStatus(h, tc.none.Clone(tc.none.Context())); c != 401 {
+			t.Errorf("%s: no credential from a blocked address = %d, want 401 (nothing is compared)", name, c)
+		}
+	}
+}
+
+// The address is the real peer unless the caller supplies a resolver that
+// trusts a header: X-Forwarded-For alone cannot move the count.
+func TestMiddleware_PeerAddressNotForwardedHeader(t *testing.T) {
+	h := Middleware(bearerCfg())(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for i := 0; i < failLimit; i++ {
+		serveStatus(h, req("wrong", "4.4.4.4:1", map[string]string{"X-Forwarded-For": fmt.Sprintf("9.9.9.%d", i)}))
+	}
+	if c, _ := serveStatus(h, req("wrong", "4.4.4.4:2", map[string]string{"X-Forwarded-For": "8.8.8.8"})); c != 429 {
+		t.Errorf("spoofed X-Forwarded-For escaped the limit: %d", c)
+	}
+	// with a resolver (the trusted-proxy setting) the resolved address is used
+	h = Middleware(bearerCfg(), WithClientIP(func(r *http.Request) string { return r.Header.Get("X-Forwarded-For") }))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for i := 0; i < failLimit; i++ {
+		serveStatus(h, req("wrong", "5.5.5.5:1", map[string]string{"X-Forwarded-For": "7.7.7.7"}))
+	}
+	if c, _ := serveStatus(h, req("wrong", "5.5.5.5:1", map[string]string{"X-Forwarded-For": "7.7.7.7"})); c != 429 {
+		t.Errorf("resolved address not used: %d", c)
+	}
+	if c, _ := serveStatus(h, req("correct-horse-battery", "5.5.5.5:1", map[string]string{"X-Forwarded-For": "7.7.7.8"})); c != 200 {
+		t.Errorf("another resolved address = %d, want 200", c)
+	}
+}
+
+// The warning is rate limited: a burst of failures logs once.
+func TestWarnLimiter(t *testing.T) {
+	c := newClock()
+	w := newWarnLimiter(c.now)
+	var got []int
+	for i := 0; i < 100; i++ {
+		if ok, suppressed := w.allow(); ok {
+			got = append(got, suppressed)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d warnings in a burst", len(got))
+	}
+	c.add(warnEvery + time.Second)
+	if ok, suppressed := w.allow(); !ok || suppressed != 99 {
+		t.Errorf("after the pause: ok=%v suppressed=%d, want true 99", ok, suppressed)
+	}
+}
+
+// oauth: a token that does not validate counts, and a blocked address is
+// refused before the JWKS is asked about it.
+func TestMiddleware_OAuthFailuresCountAndSkipTheJWKSFetch(t *testing.T) {
+	v, fetches := counting(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+	h := Middleware(config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "r", JWKSURI: v.cfg.JWKSURI}})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	for i := 0; i < failLimit; i++ {
+		if c, _ := serveStatus(h, req(unsignedRS256("k"), "9.9.9.9:1", nil)); c != 401 {
+			t.Fatalf("failure %d = %d", i, c)
+		}
+	}
+	before := fetches.Load()
+	c, retry := serveStatus(h, req(unsignedRS256("other-kid"), "9.9.9.9:1", nil))
+	if c != 429 || retry == "" || fetches.Load() != before {
+		t.Errorf("after the limit: %d Retry-After=%q fetches %d->%d, want 429 without a fetch", c, retry, before, fetches.Load())
+	}
+}
+
+// The numbers the documentation states.
+func TestFailureLimitConstantsMatchTheDocs(t *testing.T) {
+	if failLimit != 10 || failWindow != time.Minute || maxTrackedAddrs != 4096 || warnEvery != 30*time.Second {
+		t.Errorf("limit %d, window %v, table %d, warning every %v: docs say 10, 1 minute, 4,096, 30 s", failLimit, failWindow, maxTrackedAddrs, warnEvery)
+	}
+}

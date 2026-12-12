@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
@@ -14,7 +15,12 @@ import (
 // config, or type "none", passes every request through. An enabled config
 // with any type other than bearer, api_key or oauth rejects every request
 // with 401.
-func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
+func Middleware(cfg config.AuthConfig, opts ...Option) func(http.Handler) http.Handler {
+	o := options{clientIP: peerIP}
+	for _, f := range opts {
+		f(&o)
+	}
+	g := &guard{l: newFailureLimiter(time.Now), warn: newWarnLimiter(time.Now), ip: o.clientIP, onFail: o.onFail}
 	// Build the OAuth validator once (it caches JWKS keys), not per request.
 	var validator *OAuthValidator
 	if cfg.Enabled && cfg.Type == "oauth" && cfg.OAuth != nil {
@@ -40,15 +46,28 @@ func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "missing Authorization header")
 					return
 				}
+				if g.refuse(w, r) {
+					httperr.Write(w, http.StatusTooManyRequests, httperr.CodeRateLimited, "too many failed logins")
+					return
+				}
 				name, ok := matchCredential(creds, strings.TrimPrefix(h, "Bearer "))
 				if !ok {
+					g.failed(r)
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "invalid token")
 					return
 				}
 				client = name
 			case "api_key":
-				name, ok := matchCredential(creds, r.Header.Get(credentialHeader(cfg)))
+				presented := r.Header.Get(credentialHeader(cfg))
+				if presented != "" && g.refuse(w, r) {
+					httperr.Write(w, http.StatusTooManyRequests, httperr.CodeRateLimited, "too many failed logins")
+					return
+				}
+				name, ok := matchCredential(creds, presented)
 				if !ok {
+					if presented != "" {
+						g.failed(r)
+					}
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "invalid API key")
 					return
 				}
@@ -67,9 +86,14 @@ func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "missing bearer token")
 					return
 				}
+				if g.refuse(w, r) {
+					httperr.Write(w, http.StatusTooManyRequests, httperr.CodeRateLimited, "too many failed logins")
+					return
+				}
 				id, err := validator.ValidateContext(r.Context(), strings.TrimPrefix(h, "Bearer "), cfg.IdentityClaim)
 				if err != nil {
 					w.Header().Set("WWW-Authenticate", challenge(validator.cfg.Resource))
+					g.failed(r)
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "invalid token")
 					return
 				}

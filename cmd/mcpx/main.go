@@ -193,6 +193,9 @@ func main() {
 	if w := rebindingWarning(cfg); w != "" {
 		slog.Warn(w, "listen", cfg.Listen)
 	}
+	for _, w := range weakTokenWarnings(cfg) {
+		slog.Warn(w)
+	}
 	for _, w := range urlSecretWarnings(cfg) {
 		slog.Warn(w)
 	}
@@ -399,11 +402,38 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 		handler = rl.Global()(handler)
 	}
 
+	configured := make(map[string]bool, len(cfg.Servers))
+	for _, srv := range cfg.Servers {
+		configured[srv.Name] = true
+	}
+	// Validate already accepted trusted_proxies (proxy.New also checks them);
+	// nil means direct peer only.
+	clients, err := clientip.New(cfg.TrustedProxies)
+	if err != nil {
+		slog.Error("invalid trusted_proxies", "error", err)
+	}
+
 	// Built once so the OAuth validator (and its JWKS cache) is shared by
 	// /mcp/ and, when ops.require_auth is on, the operational endpoints.
 	authMW := func(h http.Handler) http.Handler { return h }
 	if cfg.Auth != nil && cfg.Auth.Enabled {
-		authMW = auth.Middleware(authConfig(cfg))
+		authMW = auth.Middleware(authConfig(cfg), auth.WithClientIP(clients.IP), auth.WithFailureHook(func(e auth.FailureEvent) {
+			// Every refused credential is audited; the credential itself is
+			// never written. The metric is counted by the metrics middleware.
+			reason, status := "authentication failed", http.StatusUnauthorized
+			if e.Blocked {
+				reason, status = "too many failed logins from this address", http.StatusTooManyRequests
+			}
+			al.Log(audit.Entry{
+				Timestamp:  time.Now().UTC(),
+				Server:     metricServer(configured, e.Request.URL.Path),
+				Method:     e.Request.Method,
+				ClientIP:   e.IP,
+				Allowed:    false,
+				Reason:     reason,
+				StatusCode: status,
+			})
+		}))
 		handler = authMW(handler)
 	}
 
@@ -413,10 +443,6 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 		handler = tracing.Middleware(handler)
 	}
 
-	configured := make(map[string]bool, len(cfg.Servers))
-	for _, srv := range cfg.Servers {
-		configured[srv.Name] = true
-	}
 	handler = metricsMiddleware(mc, configured, handler)
 
 	// A refused request never reaches the metrics middleware above, so it is
@@ -426,12 +452,6 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 	// client-chosen: the server label is a configured name (else "unknown")
 	// and the method a standard one (else "OTHER"), or an unauthenticated
 	// client could create unbounded series.
-	// Validate already accepted trusted_proxies (proxy.New also checks them);
-	// nil means direct peer only.
-	clients, err := clientip.New(cfg.TrustedProxies)
-	if err != nil {
-		slog.Error("invalid trusted_proxies", "error", err)
-	}
 	refused := func(r *http.Request, reason string) {
 		server := metricServer(configured, r.URL.Path)
 		method := metricMethod(r, false)
@@ -576,6 +596,31 @@ func urlSecretWarnings(cfg *config.Config) []string {
 	}
 	return out
 }
+
+// weakTokenWarnings returns one warning for each bearer or api_key credential
+// shorter than 16 characters, naming the client and never the value. A short
+// token can be guessed; the failed-login limit slows that down but does not
+// make a short token safe.
+func weakTokenWarnings(cfg *config.Config) []string {
+	a := cfg.Auth
+	if a == nil || !a.Enabled || (a.Type != "bearer" && a.Type != "api_key") {
+		return nil
+	}
+	var out []string
+	check := func(name, token string) {
+		if token != "" && len(token) < minTokenLen {
+			out = append(out, fmt.Sprintf("auth: the token of client %q is shorter than %d characters; use a random token of at least %d characters (for example `openssl rand -hex 24`)", name, minTokenLen, minTokenLen))
+		}
+	}
+	check("default", a.Token)
+	for _, c := range a.Clients {
+		check(c.Name, c.Token)
+	}
+	return out
+}
+
+// minTokenLen is the shortest gateway token that does not get a warning.
+const minTokenLen = 16 // docs: "shorter than 16 characters"
 
 // authIgnoredWarning returns a warning when the auth block carries settings
 // that are not used because auth is off: enabled is not true, or type is
@@ -919,6 +964,9 @@ func (r *reloader) apply(newCfg *config.Config) error {
 	}
 	if w := rebindingWarning(newCfg); w != "" {
 		slog.Warn(w, "listen", newCfg.Listen)
+	}
+	for _, w := range weakTokenWarnings(newCfg) {
+		slog.Warn(w)
 	}
 	for _, w := range urlSecretWarnings(newCfg) {
 		slog.Warn(w)
