@@ -78,9 +78,21 @@ const (
 	DefaultCacheTTL = 3 * time.Second
 	// maxConcurrentProbes bounds the probes one check runs at once.
 	maxConcurrentProbes = 8
-	// refreshTimeout bounds one refresh whatever the probes do.
-	refreshTimeout = 15 * time.Second
+	// refreshSlack is added to the time the probes of one refresh may take
+	// in all (see refreshTimeout).
+	refreshSlack = 5 * time.Second
 )
+
+// probeTimeout is how long one probe may take, counted from when it starts
+// (after it got one of the maxConcurrentProbes slots), not from when the check
+// started. A variable only so that a test can shorten it.
+var probeTimeout = 5 * time.Second
+
+// refreshTimeout bounds one refresh for n servers: probes run in waves of
+// maxConcurrentProbes, each wave at most probeTimeout.
+func refreshTimeout(n int) time.Duration {
+	return time.Duration(n/maxConcurrentProbes+1)*probeTimeout + refreshSlack
+}
 
 // noRedirect makes a client return a 3xx reply as it is instead of following
 // it: the Location of a backend is not somewhere the gateway should go.
@@ -112,7 +124,9 @@ func (c *Checker) Check(ctx context.Context) Report {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			statuses[idx] = c.probe(ctx, s)
+			pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+			defer cancel()
+			statuses[idx] = c.probe(pctx, s)
 		}(i, srv)
 	}
 	wg.Wait()
@@ -221,10 +235,10 @@ func (c *Checker) Cached(ctx context.Context) (Report, error) {
 			// The refresh is shared by every caller, so it must not end with the
 			// context of the one that started it.
 			go func() { //nolint:gosec // G118: deliberately detached from the request
-				rctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+				rctx, cancel := context.WithTimeout(context.Background(), refreshTimeout(len(c.servers)))
 				defer cancel()
 				var r Report
-				defer func() { // also when a probe panics: nobody may wait for ever
+				defer func() { // settle the flight on every way out of this goroutine
 					c.mu.Lock()
 					if r.Status != "" {
 						c.cached, c.cachedAt = &r, time.Now()

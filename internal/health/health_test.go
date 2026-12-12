@@ -214,8 +214,13 @@ func TestProbeRedirectTargetHasNoSecrets(t *testing.T) {
 			if !st.Healthy {
 				t.Fatalf("a redirect is an answer, expected healthy, got %+v", st)
 			}
-			if strings.Contains(st.Error, "SECRET-IN-URL") || strings.Contains(st.Error, "apikey") {
-				t.Errorf("error leaks the redirect target: %q", st.Error)
+			c := NewChecker([]ServerInfo{{Name: "s", URL: loop.URL + "/base?apikey=SECRET-IN-URL"}}, "0")
+			rec := httptest.NewRecorder()
+			c.Handler()(rec, httptest.NewRequest("GET", "/health", nil))
+			for _, out := range []string{st.Error, st.URL, rec.Body.String()} { // every place the target could reach
+				if strings.Contains(out, "SECRET-IN-URL") || strings.Contains(out, "apikey") {
+					t.Errorf("output leaks the URL or the redirect target: %q", out)
+				}
 			}
 		})
 	}
@@ -365,5 +370,62 @@ func TestHandlerServesCachedReport(t *testing.T) {
 	}
 	if n.Load() != 1 {
 		t.Errorf("probes = %d, want 1", n.Load())
+	}
+}
+
+// The time limit of a probe starts when the probe does, not when the check
+// does: backends that each take well under the limit are all healthy however
+// many of them queue behind the concurrency cap.
+func TestProbeTimeoutIsPerProbe(t *testing.T) {
+	old := probeTimeout
+	probeTimeout = 400 * time.Millisecond
+	t.Cleanup(func() { probeTimeout = old })
+	slow := func(ctx context.Context) error {
+		select {
+		case <-time.After(300 * time.Millisecond):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	var infos []ServerInfo
+	for i := 0; i < 30; i++ { // 4 waves of 8: 1.2 s in all, three times the limit of one probe
+		infos = append(infos, ServerInfo{Name: "s", URL: "stdio:x", Probe: slow})
+	}
+	c := NewChecker(infos, "0")
+	r, err := c.Cached(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != "healthy" {
+		n := 0
+		for _, s := range r.Servers {
+			if s.Healthy {
+				n++
+			}
+		}
+		t.Errorf("status %s, %d of 30 healthy", r.Status, n)
+	}
+}
+
+// A probe that really is too slow is cut at its own limit.
+func TestProbeTimeoutStillCutsASlowProbe(t *testing.T) {
+	old := probeTimeout
+	probeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { probeTimeout = old })
+	c := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:x", Probe: func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}}}, "0")
+	start := time.Now()
+	r := c.Check(context.Background())
+	if r.Servers[0].Healthy || time.Since(start) > 3*time.Second {
+		t.Errorf("healthy=%v after %v", r.Servers[0].Healthy, time.Since(start))
+	}
+}
+
+func TestDefaultCacheTTLIsThreeSeconds(t *testing.T) {
+	if DefaultCacheTTL != 3*time.Second || NewChecker(nil, "0").cacheTTL != DefaultCacheTTL {
+		t.Errorf("default report reuse is %v", NewChecker(nil, "0").cacheTTL)
 	}
 }
