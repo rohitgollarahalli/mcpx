@@ -102,6 +102,8 @@ func TestSubPathShapes(t *testing.T) {
 		{"percent then encoded slash", "/mcp/up/100%25%252f", ""},
 		{"stray percent before an encoded dot-dot", "/mcp/up/%25zz%252e%252e", "/base/%25zz%252e%252e"},
 		{"encoded dot-dot after a percent segment", "/mcp/up/%25zz/%252e%252e", ""},
+		{"decoded four times is still checked and passes", "/mcp/up/%" + strings.Repeat("25", 3) + "61", "/base/%25252561"},
+		{"needs a fifth decode", "/mcp/up/%" + strings.Repeat("25", 4) + "61", ""},
 		{"encoded too many times", "/mcp/up/" + "%" + strings.Repeat("25", 6) + "61", ""},
 		{"literal dot", "/mcp/up/./x", ""},
 		{"empty segment", "/mcp/up/a//b", ""},
