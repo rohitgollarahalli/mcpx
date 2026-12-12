@@ -3,6 +3,8 @@ package proxy
 import (
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // maxAuditPath bounds the sub-path written to an audit entry.
@@ -113,7 +115,9 @@ func decodedSegmentProblem(s string) string {
 			return "slash or backslash inside a path segment"
 		case r < 0x20 || r == 0x7f:
 			return "control character in path"
-		case strings.ContainsRune("․﹒．⁄∕∖／＼", r):
+		case r >= 0x80 && strings.ContainsAny(norm.NFKC.String(string(r)), "./\\"):
+			// A backend or front proxy that normalises the path would see a
+			// dot or separator here.
 			return "look-alike of a dot or slash in path"
 		}
 	}
@@ -121,7 +125,9 @@ func decodedSegmentProblem(s string) string {
 	if i := strings.IndexByte(base, ';'); i >= 0 {
 		base = base[:i]
 	}
-	if base != "" && strings.Trim(base, ".") == "" {
+	// Dots and spaces only, with at least one dot: "..", "...", ".. " and
+	// " .." are all ".." to a backend that trims trailing dots and spaces.
+	if strings.Contains(base, ".") && strings.Trim(base, ". ") == "" {
 		return "dot segment in path"
 	}
 	return ""

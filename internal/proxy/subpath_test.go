@@ -1,8 +1,13 @@
 package proxy_test
 
 import (
+	"net/url"
+	"unicode"
+	"unicode/utf8"
+
 	"bufio"
 	"fmt"
+	"golang.org/x/text/unicode/norm"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -75,6 +80,16 @@ func TestSubPathShapes(t *testing.T) {
 		{"encoded dot", "/mcp/up/%2e/x", ""},
 		{"encoded dot-dot at end", "/mcp/up/a/%2e%2e", ""},
 		{"literal dot-dot", "/mcp/up/a/../x", ""},
+		{"two dot leaders", "/mcp/up/%E2%80%A5/x", ""},
+		{"ellipsis", "/mcp/up/%E2%80%A6/x", ""},
+		{"presentation two dots", "/mcp/up/%EF%B8%B0/x", ""},
+		{"small reverse solidus", "/mcp/up/%EF%B9%A8/x", ""},
+		{"account of", "/mcp/up/%E2%84%80", ""},
+		{"dot-dot with trailing space", "/mcp/up/..%20/x", ""},
+		{"dot-dot with leading space", "/mcp/up/%20../x", ""},
+		{"dots and spaces", "/mcp/up/.%20./x", ""},
+		{"lone space", "/mcp/up/%20/x", "/base/%20/x"},
+		{"empty path parameter", "/mcp/up/x/;/y", "/base/x/;/y"},
 		{"three dots", "/mcp/up/.../x", ""},
 		{"stray percent after decoding", "/mcp/up/%25zz", "/base/%25zz"},
 		{"literal percent at end", "/mcp/up/100%25", "/base/100%25"},
@@ -367,5 +382,38 @@ func TestSecretInURLPathIsShownAsWritten(t *testing.T) {
 	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/servers", nil))
 	if !strings.Contains(rec.Body.String(), "/mcp/TOKEN-IN-PATH/sse") {
 		t.Errorf("/servers = %s", rec.Body.String())
+	}
+}
+
+// Every code point whose NFKC form holds a dot, slash or backslash is refused
+// in a path, wherever it sits in the segment: a backend that normalises the
+// path would otherwise see a dot segment or a separator.
+func TestPathRefusesNFKCLookAlikes(t *testing.T) {
+	var runes []rune
+	for r := rune(0x80); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		if strings.ContainsAny(norm.NFKC.String(string(r)), "./\\") {
+			runes = append(runes, r)
+		}
+	}
+	if len(runes) < 30 {
+		t.Fatalf("found only %d look-alikes; the generator is wrong", len(runes))
+	}
+	srv, rb := newRecordingBackend(t)
+	cfg := &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: srv.URL, Transport: "http"}}}
+	gw := newGatewayFromConfig(t, cfg, integrity.ModeOff)
+	for _, r := range runes {
+		for _, target := range []string{"/mcp/up/" + url.PathEscape(string(r)), "/mcp/up/a" + url.PathEscape(string(r)) + "b"} {
+			rec := httptest.NewRecorder()
+			gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("U+%04X %q: status %d, want 400", r, string(r), rec.Code)
+			}
+		}
+	}
+	if got := rb.requests(); len(got) != 0 {
+		t.Fatalf("backend was contacted: %v", got)
 	}
 }
