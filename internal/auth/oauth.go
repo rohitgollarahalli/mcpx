@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -25,10 +26,24 @@ type OAuthValidator struct {
 	client *http.Client
 	algs   []string // accepted JWS algorithms (config.SupportedJWTAlgorithms by default)
 
-	mu      sync.RWMutex
-	keys    map[string]verificationKey
-	fetched time.Time
+	mu   sync.RWMutex
+	keys map[string]verificationKey
+
+	// fetchMu serializes JWKS fetches (single flight). lastFetch and
+	// lastErr, guarded by it, are the time and result of the latest attempt,
+	// successful or not, so a failing endpoint is asked at most once per
+	// jwksMinInterval however many requests arrive.
+	fetchMu   sync.Mutex
+	lastFetch time.Time
+	lastErr   error
 }
+
+const (
+	// jwksMinInterval is the least time between two fetches of the JWKS.
+	jwksMinInterval = 10 * time.Second
+	// maxJWKSBytes bounds the JWKS body that is read.
+	maxJWKSBytes = 1 << 20
+)
 
 // NewOAuthValidator builds a validator. JWKS keys are fetched lazily on first
 // use and refreshed when an unknown key id is seen (key rotation).
@@ -98,16 +113,23 @@ func (v *OAuthValidator) lookup(kid string) (verificationKey, bool) {
 	return vk, ok
 }
 
-// refresh fetches and parses the JWKS, throttled to avoid hammering the
-// endpoint when clients present tokens with unrecognized key ids.
+// refresh fetches and parses the JWKS. Fetches are serialized and at least
+// jwksMinInterval apart, whether the last one worked or not: a request that
+// arrives sooner waits for the fetch in progress and then shares its result
+// (the error, if it failed). That keeps tokens with unknown key ids, or a
+// JWKS endpoint that is down, from making the gateway fetch once per request.
 func (v *OAuthValidator) refresh() error {
-	v.mu.RLock()
-	throttled := len(v.keys) > 0 && time.Since(v.fetched) < 10*time.Second
-	v.mu.RUnlock()
-	if throttled {
-		return nil
+	v.fetchMu.Lock()
+	defer v.fetchMu.Unlock()
+	if !v.lastFetch.IsZero() && time.Since(v.lastFetch) < jwksMinInterval {
+		return v.lastErr
 	}
+	err := v.fetch()
+	v.lastFetch, v.lastErr = time.Now(), err
+	return err
+}
 
+func (v *OAuthValidator) fetch() error {
 	resp, err := v.client.Get(v.cfg.JWKSURI)
 	if err != nil {
 		return err
@@ -119,7 +141,7 @@ func (v *OAuthValidator) refresh() error {
 	var set struct {
 		Keys []jwk `json:"keys"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&set); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJWKSBytes)).Decode(&set); err != nil {
 		return err
 	}
 	// Unusable keys (unsupported type or curve, encryption keys, malformed
@@ -138,7 +160,6 @@ func (v *OAuthValidator) refresh() error {
 	}
 	v.mu.Lock()
 	v.keys = keys
-	v.fetched = time.Now()
 	v.mu.Unlock()
 	return nil
 }
