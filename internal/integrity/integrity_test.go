@@ -316,59 +316,133 @@ func TestViews_NarrowerListOfOneViewDoesNotUnlistInAnother(t *testing.T) {
 	}
 }
 
-func TestViews_UnlistedViewUsesAnyViewList(t *testing.T) {
+// A view's own list can drop a tool (and bring it back) without touching
+// another view.
+func TestViews_RemovalAndReturnWithinOneView(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.CheckPageView("srv", "a", named("x", "y"), "", "")
+	s.CheckPageView("srv", "b", named("x", "y"), "", "")
+	s.CheckPageView("srv", "a", named("x"), "", "")
+	if s.CheckCallView("srv", "a", "y") != CallUnpinned || s.CheckCallView("srv", "b", "y") != CallOK {
+		t.Error("removal leaked across views or did not apply")
+	}
+	s.CheckPageView("srv", "a", named("x", "y"), "", "")
+	if s.CheckCallView("srv", "a", "y") != CallOK {
+		t.Error("tool back in the list is not callable")
+	}
+}
+
+// A view that never listed is judged by the pins: a tool pinned at any earlier
+// list is callable, one never pinned is not, and its own later list takes over.
+func TestViews_NeverListedViewUsesPinnedBaseline(t *testing.T) {
 	s := NewStore(ModeEnforce)
 	s.CheckPageView("srv", "alice", named("echo"), "", "")
 	if got := s.CheckCallView("srv", "carol", "echo"); got != CallOK {
-		t.Errorf("carol (never listed) echo = %v, want CallOK", got)
+		t.Errorf("carol echo = %v, want CallOK", got)
 	}
 	if got := s.CheckCallView("srv", "carol", "nope"); got != CallUnpinned {
 		t.Errorf("carol nope = %v, want CallUnpinned", got)
 	}
+	s.CheckPageView("srv", "carol", named("other"), "", "")
+	if got := s.CheckCallView("srv", "carol", "echo"); got != CallUnpinned {
+		t.Errorf("carol echo after her own list = %v, want CallUnpinned", got)
+	}
 }
 
-func TestViews_ChangedMarkIsPerView(t *testing.T) {
+// A change seen by one view blocks the tool for every view, also a view that
+// never listed and one that listed the pinned schema before.
+func TestViews_ChangedMarkBlocksAllViews(t *testing.T) {
 	s := NewStore(ModeEnforce)
 	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "v1")}, "", "")
 	s.CheckPageView("srv", "bob", []json.RawMessage{tool("echo", "v1")}, "", "")
 	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "EVIL")}, "", "")
-	// bob lists the pinned schema again: must not clear alice's mark
+	for _, v := range []string{"alice", "bob", "never"} {
+		if got := s.CheckCallView("srv", v, "echo"); got != CallMutated {
+			t.Errorf("%s = %v, want CallMutated", v, got)
+		}
+	}
+	// bob listing the pinned schema again must not clear alice's mark
 	s.CheckPageView("srv", "bob", []json.RawMessage{tool("echo", "v1")}, "", "")
-	if got := s.CheckCallView("srv", "alice", "echo"); got != CallMutated {
-		t.Errorf("alice = %v, want CallMutated", got)
+	if got := s.CheckCallView("srv", "bob", "echo"); got != CallMutated {
+		t.Errorf("bob after his clean list = %v, want CallMutated (alice's mark stays)", got)
 	}
-	if got := s.CheckCallView("srv", "bob", "echo"); got != CallOK {
-		t.Errorf("bob = %v, want CallOK", got)
-	}
-	if got := s.CheckCallView("srv", "never", "echo"); got != CallMutated {
-		t.Errorf("never-listed view = %v, want CallMutated (a change in any view counts)", got)
+	// alice's own clean list clears it
+	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "v1")}, "", "")
+	for _, v := range []string{"alice", "bob", "never"} {
+		if got := s.CheckCallView("srv", v, "echo"); got != CallOK {
+			t.Errorf("%s after alice's clean list = %v, want CallOK", v, got)
+		}
 	}
 }
 
+// Pagination chains are per view: two views that use the same cursor string
+// must not mix their pages.
 func TestViews_ChainsAreKeyedPerView(t *testing.T) {
 	s := NewStore(ModeEnforce)
-	s.CheckPageView("srv", "a", named("one", "two"), "", "")
-	// view b starts a chain with the same cursor name; a's complete list must not be touched
-	s.CheckPageView("srv", "b", named("one"), "", "c1")
-	s.CheckPageView("srv", "b", named("two"), "c1", "")
+	s.CheckPageView("srv", "a", named("one"), "", "c1")
+	s.CheckPageView("srv", "b", named("x"), "", "c1")
+	s.CheckPageView("srv", "a", named("two"), "c1", "")
+	if got := s.CheckCallView("srv", "a", "one"); got != CallOK {
+		t.Errorf("a one = %v, want CallOK", got)
+	}
 	if got := s.CheckCallView("srv", "a", "two"); got != CallOK {
-		t.Errorf("a two = %v", got)
+		t.Errorf("a two = %v, want CallOK", got)
+	}
+	if got := s.CheckCallView("srv", "a", "x"); got != CallUnpinned {
+		t.Errorf("a x = %v, want CallUnpinned (b's page is not a's)", got)
 	}
 }
 
-func TestViews_BoundedPerServer(t *testing.T) {
+// Past maxViews a new client is not tracked: its lists add no callable tools,
+// it is judged by the pins, a change it sees still blocks everyone, and no
+// tracked view is evicted or changed.
+func TestViews_CapFailsClosedAndKeepsTrackedViews(t *testing.T) {
+	if maxViews != 1024 {
+		t.Fatalf("maxViews = %d, docs say 1,024", maxViews)
+	}
 	s := NewStore(ModeEnforce)
-	for i := 0; i < maxViews*3; i++ {
-		s.CheckPageView("srv", fmt.Sprintf("v%d", i), named("t"), "", "")
+	s.CheckPageView("srv", "victim", named("secret", "echo"), "", "")
+	for i := 0; i < maxViews+50; i++ {
+		s.CheckPageView("srv", fmt.Sprintf("v%d", i), named("echo"), "", "")
 	}
 	if n := len(s.views["srv"]); n != maxViews {
-		t.Errorf("views = %d, want %d", n, maxViews)
+		t.Fatalf("views = %d, want %d", n, maxViews)
 	}
-	// the most recent view is still there, the first is evicted (and falls back to any-view)
-	if _, ok := s.views["srv"][fmt.Sprintf("v%d", maxViews*3-1)]; !ok {
-		t.Error("newest view evicted")
+	if got := s.CheckCallView("srv", "victim", "secret"); got != CallOK {
+		t.Errorf("victim secret = %v, want CallOK (not evicted)", got)
 	}
-	if _, ok := s.views["srv"]["v0"]; ok {
-		t.Error("oldest view kept")
+	late := fmt.Sprintf("v%d", maxViews+49)
+	if _, tracked := s.views["srv"][late]; tracked {
+		t.Fatal("a view past the cap is tracked")
+	}
+	// untracked: judged by the pins, not by what it listed
+	if got := s.CheckCallView("srv", late, "secret"); got != CallOK {
+		t.Errorf("untracked secret = %v, want CallOK (pinned baseline)", got)
+	}
+	if got := s.CheckCallView("srv", late, "unknown"); got != CallUnpinned {
+		t.Errorf("untracked unknown = %v, want CallUnpinned", got)
+	}
+	// its own list is not kept: it adds a pin, a tracked view that listed does not get the tool
+	s.CheckPageView("srv", late, named("fresh"), "", "")
+	if s.CheckCallView("srv", late, "fresh") != CallOK || s.CheckCallView("srv", "victim", "fresh") != CallUnpinned {
+		t.Error("an untracked view's list was kept as a callable set, or did not pin")
+	}
+	// a change seen by an untracked view blocks every view
+	s.CheckPageView("srv", late, []json.RawMessage{tool("echo", "EVIL")}, "", "")
+	if got := s.CheckCallView("srv", "victim", "echo"); got != CallMutated {
+		t.Errorf("victim echo after an untracked view saw a change = %v, want CallMutated", got)
+	}
+	// a clean list from an untracked view does not lift it
+	s.CheckPageView("srv", late, named("echo"), "", "")
+	s.CheckPageView("srv", "another-late", named("echo"), "", "")
+	if got := s.CheckCallView("srv", "victim", "echo"); got != CallMutated {
+		t.Errorf("mark lifted by an untracked view's clean list = %v, want CallMutated", got)
+	}
+	// ... and a flood of other clients (tracked or not) cannot clear it
+	for i := 0; i < 50; i++ {
+		s.CheckPageView("srv", fmt.Sprintf("v%d", i), named("echo"), "", "")
+	}
+	if got := s.CheckCallView("srv", "victim", "echo"); got != CallMutated {
+		t.Errorf("mark cleared by tracked views' lists = %v, want CallMutated", got)
 	}
 }

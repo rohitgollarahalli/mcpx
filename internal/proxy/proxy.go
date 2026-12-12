@@ -99,7 +99,7 @@ type reqInfo struct {
 	client string
 	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
 	cursor string          // tools/list request cursor, "" for the first page
-	view   string          // the request's integrity view (see integrityView)
+	view   string          // the integrity view: the client identity
 
 	// dlp collects inspection.dlp findings in the reply, for the audit entry.
 	dlp dlp.Findings
@@ -466,7 +466,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if !methodAllowed(r.Method) {
 		// The only place a client-chosen method is logged: elsewhere it is
 		// GET, POST or DELETE.
-		entry.HTTPMethod = auditMethod(r.Method)
+		entry.HTTPMethod = r.Method
 		w.Header().Set("Allow", allowedMethods)
 		g.refuseRequest(w, entry, "method not allowed", http.StatusMethodNotAllowed, httperr.CodeMethodNotAllowed, start)
 		return
@@ -535,7 +535,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, result.Reason)
 			return
 		}
-		if reason, denied := g.integrityDenial(sn, integrityView(r, entry.Client), mreq, toolCall); denied {
+		if reason, denied := g.integrityDenial(sn, entry.Client, mreq, toolCall); denied {
 			tracing.MarkDenied(r.Context(), reason)
 			entry.Allowed = false
 			entry.Reason = reason
@@ -629,7 +629,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	info := &reqInfo{server: sn, client: client, tool: entry.Tool, view: integrityView(r, client)}
+	info := &reqInfo{server: sn, client: client, tool: entry.Tool, view: client}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
 		info.cursor = listCursor(mreq)
@@ -1070,7 +1070,7 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		respBody = out
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		newBody, err := g.processToolsList(b.Name, integrityView(r, entry.Client), entry.Client, respBody, nil, listCursor(mreq))
+		newBody, err := g.processToolsList(b.Name, entry.Client, entry.Client, respBody, nil, listCursor(mreq))
 		if err != nil {
 			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
 			entry.Allowed = false
@@ -1299,45 +1299,24 @@ func listCursor(req *mcp.Request) string {
 	return c
 }
 
-// viewNoise lists request headers that never change what a backend lists, or
-// change with every request; they are left out of the integrity view.
-var viewNoise = map[string]bool{
-	"Accept": true, "Accept-Encoding": true, "Accept-Language": true, "Authorization": true,
-	"Cache-Control": true, "Connection": true, "Content-Length": true, "Content-Type": true,
-	"Cookie": true, "Forwarded": true, "Host": true, "Mcp-Protocol-Version": true, "Origin": true,
-	"Pragma": true, "Referer": true, "Te": true, "Traceparent": true, "Tracestate": true,
-	"Transfer-Encoding": true, "User-Agent": true, "Via": true, "X-Forwarded-For": true,
-	"X-Forwarded-Host": true, "X-Forwarded-Proto": true, "X-Real-Ip": true, "X-Request-Id": true,
-}
-
-// integrityView names what a backend may answer a tools/list differently for:
-// the client, the sub-path, the query and the headers the client sends
-// (toolset selectors, session ids). Tool pinning keeps one list per view, so
-// a narrower list that one view asked for cannot make tools uncallable in
-// another. A request whose headers vary at random only gets a view of its own,
-// which is judged by the server's lists as a whole (integrity.CheckCallView).
-func integrityView(r *http.Request, client string) string {
-	h := sha256.New()
-	fmt.Fprintf(h, "%q\n", client)
-	writeRequestParts(h, r)
-	return hex.EncodeToString(h.Sum(nil)[:16])
+// scopeSkip lists the request headers left out of the response cache scope:
+// transport and tracing headers that never change a reply, or that are unique
+// per request. Every other header the client sends is part of the scope.
+var scopeSkip = map[string]bool{
+	"Accept-Encoding": true, "Connection": true, "Content-Length": true, "Content-Type": true,
+	"Host": true, "Keep-Alive": true, "Te": true, "Transfer-Encoding": true, "Upgrade": true,
+	"Traceparent": true, "Tracestate": true, "B3": true, "Baggage": true,
+	"X-B3-Traceid": true, "X-B3-Spanid": true, "X-B3-Parentspanid": true, "X-B3-Sampled": true, "X-B3-Flags": true,
+	"X-Request-Id": true, "X-Correlation-Id": true, "X-Amzn-Trace-Id": true, "Cf-Ray": true,
 }
 
 // requestScope names what, besides server, tool, client and arguments, can
 // make a backend answer a tools/call differently: the sub-path, the query and
-// the headers the client sends (see integrityView). It is "" for a request
-// that carries none of them, so such requests share cache entries as before.
+// every request header except those in scopeSkip. It is "" for a request that
+// carries none of them. A header that differs on every request and is not in
+// scopeSkip therefore gives that request an entry of its own (no cache hit).
 func requestScope(r *http.Request) string {
 	h := sha256.New()
-	if writeRequestParts(h, r) == 0 {
-		return ""
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
-}
-
-// writeRequestParts writes the sub-path, query and non-transport headers of r
-// to h and returns how many of those parts were present.
-func writeRequestParts(h io.Writer, r *http.Request) int {
 	n := 0
 	path := strings.TrimPrefix(r.URL.Path, "/mcp/")
 	if _, sub, ok := strings.Cut(path, "/"); ok && sub != "" {
@@ -1350,8 +1329,8 @@ func writeRequestParts(h io.Writer, r *http.Request) int {
 	}
 	names := make([]string, 0, len(r.Header))
 	for k := range r.Header {
-		if !viewNoise[http.CanonicalHeaderKey(k)] {
-			names = append(names, http.CanonicalHeaderKey(k))
+		if c := http.CanonicalHeaderKey(k); !scopeSkip[c] {
+			names = append(names, c)
 		}
 	}
 	sort.Strings(names)
@@ -1362,5 +1341,8 @@ func writeRequestParts(h io.Writer, r *http.Request) int {
 		n++
 		fmt.Fprintf(h, "%q=%q\n", k, r.Header.Values(k))
 	}
-	return n
+	if n == 0 {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }

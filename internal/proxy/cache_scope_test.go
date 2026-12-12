@@ -62,13 +62,45 @@ func TestCache_KeyIncludesSubPathQueryAndHeaders(t *testing.T) {
 	}
 }
 
-// Headers that never change what a backend answers must not split entries.
-func TestCache_TransportHeadersDoNotSplitEntries(t *testing.T) {
-	up := newCountingUpstream(t, okResult("x"))
-	gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
-	cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{"User-Agent": "a", "Accept": "application/json", "X-Request-Id": "1"})
-	if got := cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{"User-Agent": "b", "X-Request-Id": "2", "Traceparent": "00-aa-bb-01"}); got != "hit" {
-		t.Errorf("repeat with other transport headers = %q, want hit", got)
+// Every header a backend might answer by is part of the scope: two values of
+// it must not share an entry (the header classes the review named, plus
+// custom ones), and an identical repeat is a hit.
+func TestCache_EveryForwardedHeaderIsInTheScope(t *testing.T) {
+	for _, h := range []string{"Authorization", "Cookie", "Forwarded", "Origin", "User-Agent", "Accept", "Accept-Language",
+		"Mcp-Protocol-Version", "Mcp-Session-Id", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip",
+		"X-Api-Key", "X-Tenant", "Sentry-Trace", "Idempotency-Key", "Sec-Fetch-Mode", "If-None-Match", "Referer"} {
+		t.Run(h, func(t *testing.T) {
+			up := newCountingUpstream(t, okResult("x"))
+			gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
+			if got := cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{h: "userA"}); got != "miss" {
+				t.Fatalf("first = %q", got)
+			}
+			if got := cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{h: "userB"}); got != "miss" {
+				t.Errorf("%s: other value = %q, want miss", h, got)
+			}
+			if got := cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{h: "userA"}); got != "hit" {
+				t.Errorf("%s: identical repeat = %q, want hit", h, got)
+			}
+			if got := cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, nil); got != "miss" {
+				t.Errorf("%s: with the header absent = %q, want miss", h, got)
+			}
+		})
+	}
+}
+
+// Only the documented skip list is left out of the scope: values of these
+// never split entries.
+func TestCache_SkipListHeadersDoNotSplitEntries(t *testing.T) {
+	for _, h := range []string{"Accept-Encoding", "Connection", "Content-Type", "Traceparent", "Tracestate", "B3", "Baggage",
+		"X-B3-Traceid", "X-B3-Spanid", "X-B3-Parentspanid", "X-B3-Sampled", "X-B3-Flags", "Keep-Alive", "Te", "Transfer-Encoding", "Upgrade", "Content-Length", "X-Request-Id", "X-Correlation-Id", "X-Amzn-Trace-Id", "Cf-Ray"} {
+		t.Run(h, func(t *testing.T) {
+			up := newCountingUpstream(t, okResult("x"))
+			gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
+			cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{h: "1"})
+			if got := cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{h: "2"}); got != "hit" {
+				t.Errorf("%s: other value = %q, want hit", h, got)
+			}
+		})
 	}
 }
 
