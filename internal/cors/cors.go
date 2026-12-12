@@ -38,7 +38,7 @@ type Config struct {
 	// AllowedHeaders is sent as Access-Control-Allow-Headers. Entries are
 	// trimmed and blank ones dropped; when nothing is left it defaults to
 	// Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id,
-	// MCP-Protocol-Version, Last-Event-ID.
+	// MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID.
 	AllowedHeaders []string
 
 	// MaxAge is the preflight cache duration in seconds. Defaults to 86400 (24h).
@@ -181,7 +181,8 @@ func (w *exposeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // messages, may GET an SSE stream and should DELETE to end a session. After
 // initialize it must send Mcp-Session-Id (when the server set one) and
 // MCP-Protocol-Version on every request, and it sends Last-Event-ID to
-// resume a stream.
+// resume a stream. The 2026-07-28 revision adds Mcp-Method (every request)
+// and Mcp-Name (only tools/call, resources/read and prompts/get).
 func DefaultConfig() Config {
 	return Config{
 		AllowedOrigins: []string{"*"},
@@ -193,6 +194,8 @@ func DefaultConfig() Config {
 			"X-Request-ID",
 			"Mcp-Session-Id",
 			"MCP-Protocol-Version",
+			"Mcp-Method",
+			"Mcp-Name",
 			"Last-Event-ID",
 		},
 		MaxAge: "86400",

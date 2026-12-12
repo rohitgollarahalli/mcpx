@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -160,7 +161,10 @@ func (g *Gateway) storeCacheable(op *cacheOp, status int, contentType string, bo
 	if op == nil || status != http.StatusOK || len(body) == 0 {
 		return nil
 	}
-	if ct := contentType; ct != "" && !strings.HasPrefix(ct, "application/json") {
+	// The same test captureWriter uses to hold a reply, so JSON stream types
+	// (application/json-seq) are not stored and a type in another case
+	// (Application/JSON) is not held without being stored.
+	if ct := contentType; ct != "" && !isJSONMediaType(ct) {
 		return nil
 	}
 	if !cache.Cacheable(body) {
@@ -178,8 +182,8 @@ func (g *Gateway) UseCacheGeneration(gen uint64) { g.cacheGen = gen }
 // transparent to anything that must not be buffered.
 //
 // It gives up buffering (and caching) the moment the response proves to be a
-// stream — a non-200 status, an event-stream content type, an explicit Flush,
-// or a body past max — and from then on writes straight through. Because the
+// stream — a non-200 status, an event-stream content type, a Flush of a reply
+// that is not application/json, or a body past max — and from then on writes straight through. Because the
 // switch happens before any bytes reach the client, the client sees a normal
 // response either way; it just may not be cached.
 type captureWriter struct {
@@ -238,13 +242,30 @@ func (c *captureWriter) Write(p []byte) (int, error) {
 	return c.buf.Write(p)
 }
 
-// Flush signals that the caller wants bytes on the wire now, which is
-// incompatible with buffering: stop and delegate.
+// Flush signals that the caller wants bytes on the wire now. A reply that can
+// still be cached (a 200 whose Content-Type is application/json, within max)
+// keeps buffering: the reverse proxy flushes on a timer while a body is
+// arriving, and after every write when the body has no Content-Length, and
+// neither makes a single JSON reply a stream (#227). For anything else a
+// flush stops buffering and is passed on. That includes a reply that
+// announces trailers: the proxy flushes it right after the status so the
+// trailers go out as trailers; held, they would be sent as headers.
 func (c *captureWriter) Flush() {
+	if !c.passthrough && c.wroteHeader && c.Header().Get("Trailer") == "" && isJSONMediaType(c.Header().Get("Content-Type")) {
+		return
+	}
 	c.stopBuffering()
 	if f, ok := c.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// isJSONMediaType reports whether ct is exactly application/json, parameters
+// aside. JSON stream types (application/json-seq, application/x-ndjson) are
+// not: they must reach the client as they are produced.
+func isJSONMediaType(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	return err == nil && mt == "application/json"
 }
 
 // Unwrap lets http.ResponseController reach the real writer (the gateway
