@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -514,5 +515,30 @@ func TestURLSecretWarning(t *testing.T) {
 	}
 	if w := urlSecretWarnings(&config.Config{}); len(w) != 0 {
 		t.Errorf("warnings for no servers: %v", w)
+	}
+}
+
+// Every OPTIONS request on /mcp/ is answered by the CORS handling, with or
+// without an Origin header, and never reaches the gateway or a backend
+// (docs/transports.md, "Request paths and methods").
+func TestOptionsOnMCPIsAnsweredByCORS(t *testing.T) {
+	var hits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(backend.Close)
+	h, _ := testHandler(t, &config.Config{Listen: ":8080", Servers: []config.ServerConfig{{Name: "demo", URL: backend.URL, Transport: "http"}}})
+	for name, origin := range map[string]string{"no origin": "", "origin": "https://app.example.com"} {
+		r := httptest.NewRequest(http.MethodOptions, "/mcp/demo", nil)
+		r.Host = "gw"
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusNoContent {
+			t.Errorf("%s: status %d, want 204", name, w.Code)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Errorf("backend was contacted %d times", hits.Load())
 	}
 }
