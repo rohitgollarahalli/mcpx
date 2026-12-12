@@ -470,7 +470,9 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	// under the configured URL (see subPathProblem).
 	entry.Path = auditPath("/" + subPathOf(parts))
 	if !methodAllowed(r.Method) {
-		entry.HTTPMethod = r.Method
+		// The only place a client-chosen method is logged: elsewhere it is
+		// GET, POST or DELETE.
+		entry.HTTPMethod = auditMethod(r.Method)
 		w.Header().Set("Allow", allowedMethods)
 		g.refuseRequest(w, entry, "method not allowed", http.StatusMethodNotAllowed, httperr.CodeMethodNotAllowed, start)
 		return

@@ -437,3 +437,40 @@ func TestRefusalEntriesCarryPathAndMethod(t *testing.T) {
 		t.Errorf("method refusal entry = %v", es[1])
 	}
 }
+
+// The client picks the HTTP method token, so the audit entry keeps only its
+// first 32 bytes and says it was cut.
+func TestAuditHTTPMethodIsBounded(t *testing.T) {
+	srv, _ := newRecordingBackend(t)
+	gw, read := auditGateway(t, srv.URL, inspMode{nil, integrity.ModeOff})
+	long := strings.Repeat("X", 500*1024)
+	req, err := http.NewRequest(long, "http://gw/mcp/up/p", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.ServeHTTP(httptest.NewRecorder(), req)
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/mcp/up/p", nil))
+	es := read()
+	if len(es) != 2 {
+		t.Fatalf("entries: %d", len(es))
+	}
+	if m, _ := es[0]["http_method"].(string); m != strings.Repeat("X", 32)+"..." {
+		t.Errorf("http_method = %.50q (len %d), want 32 bytes and \"...\"", m, len(m))
+	}
+	if es[1]["http_method"] != "DELETE" {
+		t.Errorf("short method changed: %v", es[1]["http_method"])
+	}
+}
+
+func TestAuditMethodBoundary(t *testing.T) {
+	srv, _ := newRecordingBackend(t)
+	gw, read := auditGateway(t, srv.URL, inspMode{nil, integrity.ModeOff})
+	for _, n := range []int{32, 33} {
+		req, _ := http.NewRequest(strings.Repeat("Y", n), "http://gw/mcp/up/p", nil)
+		gw.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	es := read()
+	if es[0]["http_method"] != strings.Repeat("Y", 32) || es[1]["http_method"] != strings.Repeat("Y", 32)+"..." {
+		t.Errorf("entries = %v / %v", es[0]["http_method"], es[1]["http_method"])
+	}
+}

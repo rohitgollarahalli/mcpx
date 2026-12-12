@@ -133,6 +133,17 @@ func decodedSegmentProblem(s string) string {
 	return ""
 }
 
+// maxAuditMethod bounds the HTTP method written to an audit entry: the client
+// chooses the token, and nothing real is longer.
+const maxAuditMethod = 32
+
+func auditMethod(m string) string {
+	if len(m) <= maxAuditMethod {
+		return m
+	}
+	return strings.ToValidUTF8(m[:maxAuditMethod], "") + "..."
+}
+
 // auditPath is the sub-path to log for a forwarded request, "" for the
 // configured URL itself. The query is never included.
 func auditPath(decoded string) string {
