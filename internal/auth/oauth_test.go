@@ -230,3 +230,51 @@ func TestProtectedResourceMetadata(t *testing.T) {
 		t.Error("expected authorization_servers in metadata")
 	}
 }
+
+// With RequireIdentity a valid token whose identity claim is missing, empty or
+// not a string is refused with 401; a token with the claim passes, and without
+// the setting the old behaviour (served as the unnamed client) stays.
+func TestOAuth_RequireIdentity(t *testing.T) {
+	priv, jwks := jwksServer(t)
+	serve := func(require bool, claims jwt.MapClaims, claim string) (int, string) {
+		cfg := config.AuthConfig{
+			Enabled: true, Type: "oauth", IdentityClaim: claim, RequireIdentity: require,
+			OAuth: &config.OAuthConfig{Resource: testResource, JWKSURI: jwks, Issuer: testIssuer},
+		}
+		var got string
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+signToken(t, priv, claims))
+		rec := httptest.NewRecorder()
+		auth.Middleware(cfg)(clientCapture(&got)).ServeHTTP(rec, req)
+		return rec.Code, got
+	}
+	with := func(k string, v any) jwt.MapClaims { c := validClaims(); c[k] = v; return c }
+	shapes := []struct {
+		name   string
+		claims jwt.MapClaims
+		claim  string
+		want   int
+		client string
+	}{
+		{"sub present", with("sub", "alice"), "", 200, "alice"},
+		{"sub missing", validClaims(), "", 401, ""},
+		{"sub empty", with("sub", ""), "", 401, ""},
+		{"sub number", with("sub", 42), "", 401, ""},
+		{"sub object", with("sub", map[string]any{"a": 1}), "", 401, ""},
+		{"sub null", with("sub", nil), "", 401, ""},
+		{"custom claim present", with("email", "a@x"), "email", 200, "a@x"},
+		{"custom claim missing, sub present", with("sub", "alice"), "email", 401, ""},
+		{"custom claim not a string", with("email", []string{"a"}), "email", 401, ""},
+	}
+	for _, s := range shapes {
+		if code, client := serve(true, s.claims, s.claim); code != s.want || client != s.client {
+			t.Errorf("RequireIdentity %s: %d client %q, want %d %q", s.name, code, client, s.want, s.client)
+		}
+	}
+	for _, s := range shapes { // without it nothing changes: a token without an identity is the unnamed client
+		want, client := 200, s.client
+		if code, got := serve(false, s.claims, s.claim); code != want || got != client {
+			t.Errorf("default %s: %d client %q, want %d %q", s.name, code, got, want, client)
+		}
+	}
+}

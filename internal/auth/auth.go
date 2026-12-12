@@ -73,6 +73,13 @@ func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "invalid token")
 					return
 				}
+				if id == "" && cfg.RequireIdentity {
+					// A token with no usable identity would skip every
+					// per-client override: refuse it instead.
+					w.Header().Set("WWW-Authenticate", challenge(validator.cfg.Resource))
+					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "invalid token")
+					return
+				}
 				client = id
 			default:
 				// Fail closed. Config validation rejects an empty or

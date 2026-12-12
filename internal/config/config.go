@@ -765,6 +765,12 @@ type AuthConfig struct {
 	// IdentityClaim is the JWT claim used as the client identity for oauth
 	// (default "sub").
 	IdentityClaim string `yaml:"identity_claim"`
+	// RequireIdentity makes oauth answer 401 for a valid token whose identity
+	// claim is missing, empty or not a string, instead of treating the caller
+	// as the unnamed client (which no per-client override applies to). It is
+	// not read from the file: the gateway sets it when `clients:` overrides
+	// exist or identity_claim is set.
+	RequireIdentity bool `yaml:"-"`
 }
 
 // OpsConfig configures the operational endpoints /health, /servers and

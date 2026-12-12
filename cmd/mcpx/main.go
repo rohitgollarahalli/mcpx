@@ -403,7 +403,7 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 	// /mcp/ and, when ops.require_auth is on, the operational endpoints.
 	authMW := func(h http.Handler) http.Handler { return h }
 	if cfg.Auth != nil && cfg.Auth.Enabled {
-		authMW = auth.Middleware(*cfg.Auth)
+		authMW = auth.Middleware(authConfig(cfg))
 		handler = authMW(handler)
 	}
 
@@ -973,4 +973,13 @@ func (r *reloader) closeAudit() {
 			slog.Warn("failed to close audit logger", "error", err)
 		}
 	}
+}
+
+// authConfig is cfg.Auth with RequireIdentity set: with per-client overrides
+// (`clients:`) or an explicit identity_claim, an oauth token that names no
+// client is refused rather than served as the unnamed client.
+func authConfig(cfg *config.Config) config.AuthConfig {
+	ac := *cfg.Auth
+	ac.RequireIdentity = ac.IdentityClaim != "" || len(cfg.Clients) > 0
+	return ac
 }

@@ -54,7 +54,7 @@ Scalar values compare as strings (bools and numbers normalized); a rule that tar
 
 ## Per-Client Policies
 
-Give each caller an identity and a policy. Bearer and API-key auth accept several named credentials. OAuth takes the identity from a JWT claim (`identity_claim`, default `sub`). The effective decision is the **intersection** of the server policy and the client's override. Both must allow a call, so an override can only restrict the baseline, never widen it.
+Give each caller an identity and a policy. Bearer and API-key auth accept several named credentials. OAuth takes the identity from a JWT claim (`identity_claim`, default `sub`). The effective decision is the **intersection** of the server policy and the client's override. Both must allow a call, so an override can only restrict the baseline, never widen it. When `clients:` overrides exist or `identity_claim` is set, an OAuth token whose identity claim is missing, empty or not a string is refused with `401` (it would otherwise be served as an unnamed client that no override applies to). Without either, such a token is still accepted as the unnamed client.
 
 ```yaml
 auth:
