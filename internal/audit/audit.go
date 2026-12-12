@@ -81,22 +81,25 @@ func (l *Logger) Enabled() bool {
 	return l.enabled
 }
 
-// Longest tool name and reason written to an entry. Both can carry text the
-// client chose (a request may be megabytes), and a denial writes the name
-// twice, so an entry would otherwise be as large as the request. A cut value
-// ends in "...".
+// Longest values written to an entry. They can carry text the client chose
+// (a request may be megabytes), and a denial writes the tool name twice, so an
+// entry would otherwise be as large as the request. A cut value is at most
+// that many bytes in all, including the closing "...".
 const (
-	MaxToolBytes   = 128
-	MaxReasonBytes = 512
+	MaxToolBytes       = 128
+	MaxReasonBytes     = 512
+	MaxMethodBytes     = 128 // the JSON-RPC method
+	MaxPathBytes       = 512
+	MaxHTTPMethodBytes = 32
 )
 
-// capField returns s cut to at most max bytes of valid UTF-8, plus "..." when
-// it was cut.
+// capField returns s unchanged when it is at most max bytes, else a prefix of
+// valid UTF-8 followed by "...", at most max bytes in all.
 func capField(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return strings.ToValidUTF8(s[:max], "") + "..."
+	return strings.ToValidUTF8(s[:max-3], "") + "..."
 }
 
 func (l *Logger) Log(entry Entry) {
@@ -105,6 +108,9 @@ func (l *Logger) Log(entry Entry) {
 	}
 	entry.Tool = capField(entry.Tool, MaxToolBytes)
 	entry.Reason = capField(entry.Reason, MaxReasonBytes)
+	entry.Method = capField(entry.Method, MaxMethodBytes)
+	entry.Path = capField(entry.Path, MaxPathBytes)
+	entry.HTTPMethod = capField(entry.HTTPMethod, MaxHTTPMethodBytes)
 	a := []any{"server", entry.Server, "method", entry.Method, "allowed", entry.Allowed}
 	if entry.Tool != "" {
 		a = append(a, "tool", entry.Tool)

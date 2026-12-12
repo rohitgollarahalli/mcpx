@@ -298,7 +298,7 @@ func TestAuditPathIsBounded(t *testing.T) {
 	if len(es) != 1 {
 		t.Fatalf("entries: %v", es)
 	}
-	if p, _ := es[0]["path"].(string); p != "/"+strings.Repeat("a", 511)+"..." {
+	if p, _ := es[0]["path"].(string); p != "/"+strings.Repeat("a", 508)+"..." {
 		t.Fatalf("path = %.20q (len %d), want the first 512 bytes and \"...\"", p, len(p))
 	}
 	// A path of exactly 512 bytes is logged whole.
@@ -310,7 +310,7 @@ func TestAuditPathIsBounded(t *testing.T) {
 	// One byte more is cut.
 	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/mcp/up/"+strings.Repeat("c", 512), nil))
 	es = read()
-	if p, _ := es[2]["path"].(string); p != "/"+strings.Repeat("c", 511)+"..." {
+	if p, _ := es[2]["path"].(string); p != "/"+strings.Repeat("c", 508)+"..." {
 		t.Fatalf("513-byte path = len %d", len(p))
 	}
 }
@@ -454,7 +454,7 @@ func TestAuditHTTPMethodIsBounded(t *testing.T) {
 	if len(es) != 2 {
 		t.Fatalf("entries: %d", len(es))
 	}
-	if m, _ := es[0]["http_method"].(string); m != strings.Repeat("X", 32)+"..." {
+	if m, _ := es[0]["http_method"].(string); m != strings.Repeat("X", 29)+"..." {
 		t.Errorf("http_method = %.50q (len %d), want 32 bytes and \"...\"", m, len(m))
 	}
 	if es[1]["http_method"] != "DELETE" {
@@ -470,7 +470,7 @@ func TestAuditMethodBoundary(t *testing.T) {
 		gw.ServeHTTP(httptest.NewRecorder(), req)
 	}
 	es := read()
-	if es[0]["http_method"] != strings.Repeat("Y", 32) || es[1]["http_method"] != strings.Repeat("Y", 32)+"..." {
+	if es[0]["http_method"] != strings.Repeat("Y", 32) || es[1]["http_method"] != strings.Repeat("Y", 29)+"..." {
 		t.Errorf("entries = %v / %v", es[0]["http_method"], es[1]["http_method"])
 	}
 }

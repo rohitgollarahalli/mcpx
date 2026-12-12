@@ -7,9 +7,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// maxAuditPath bounds the sub-path written to an audit entry.
-const maxAuditPath = 512
-
 // Only these HTTP methods are part of the MCP transport. Anything else (CONNECT,
 // TRACE, PUT, a made-up verb) is answered with 405 by the gateway and never
 // reaches a backend.
@@ -133,25 +130,12 @@ func decodedSegmentProblem(s string) string {
 	return ""
 }
 
-// maxAuditMethod bounds the HTTP method written to an audit entry: the client
-// chooses the token, and nothing real is longer.
-const maxAuditMethod = 32
-
-func auditMethod(m string) string {
-	if len(m) <= maxAuditMethod {
-		return m
-	}
-	return strings.ToValidUTF8(m[:maxAuditMethod], "") + "..."
-}
-
 // auditPath is the sub-path to log for a forwarded request, "" for the
-// configured URL itself. The query is never included.
+// configured URL itself. The query is never included. audit.Logger cuts a long
+// one.
 func auditPath(decoded string) string {
 	if decoded == "" || decoded == "/" {
 		return ""
-	}
-	if len(decoded) > maxAuditPath {
-		decoded = strings.ToValidUTF8(decoded[:maxAuditPath], "") + "..."
 	}
 	return decoded
 }

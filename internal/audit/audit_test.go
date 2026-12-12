@@ -211,11 +211,11 @@ func TestLog_CapsToolAndReason(t *testing.T) {
 	}{
 		{"short unchanged", "echo", "denied", "echo", "denied"},
 		{"exactly at limit", strings.Repeat("a", MaxToolBytes), strings.Repeat("r", MaxReasonBytes), strings.Repeat("a", MaxToolBytes), strings.Repeat("r", MaxReasonBytes)},
-		{"one over", strings.Repeat("a", MaxToolBytes+1), strings.Repeat("r", MaxReasonBytes+1), strings.Repeat("a", MaxToolBytes) + "...", strings.Repeat("r", MaxReasonBytes) + "..."},
-		{"3.5 MB name", strings.Repeat("x", 3_500_000), strings.Repeat("y", 3_500_000), strings.Repeat("x", MaxToolBytes) + "...", strings.Repeat("y", MaxReasonBytes) + "..."},
+		{"one over", strings.Repeat("a", MaxToolBytes+1), strings.Repeat("r", MaxReasonBytes+1), strings.Repeat("a", MaxToolBytes-3) + "...", strings.Repeat("r", MaxReasonBytes-3) + "..."},
+		{"3.5 MB name", strings.Repeat("x", 3_500_000), strings.Repeat("y", 3_500_000), strings.Repeat("x", MaxToolBytes-3) + "...", strings.Repeat("y", MaxReasonBytes-3) + "..."},
 		// 127 ASCII bytes then a 3-byte rune straddling the limit: the rune is dropped whole.
-		{"rune on the boundary", strings.Repeat("a", MaxToolBytes-1) + "€€", "ok", strings.Repeat("a", MaxToolBytes-1) + "...", "ok"},
-		{"multibyte all the way", strings.Repeat("é", 500), "ok", strings.Repeat("é", MaxToolBytes/2) + "...", "ok"},
+		{"rune on the boundary", strings.Repeat("a", MaxToolBytes-4) + "€€", "ok", strings.Repeat("a", MaxToolBytes-4) + "...", "ok"},
+		{"multibyte all the way", strings.Repeat("é", 500), "ok", strings.Repeat("é", (MaxToolBytes-3)/2) + "...", "ok"},
 		{"invalid UTF-8", strings.Repeat("\xff", 300), "ok", "...", "ok"},
 		{"empty", "", "", "", ""},
 	}
@@ -242,4 +242,22 @@ func trim(s string) string {
 		return s[:40] + "…"
 	}
 	return s
+}
+
+// Method, path and HTTP method are cut too, to at most the limit in all.
+func TestLog_CapsMethodPathAndHTTPMethod(t *testing.T) {
+	line, got := logOne(t, Entry{Server: "s", Method: strings.Repeat("m", 2_000_000), Path: "/" + strings.Repeat("p", 100_000), HTTPMethod: strings.Repeat("H", 5000), Tool: strings.Repeat("t", 1000), Reason: strings.Repeat("r", 5000)})
+	if len(line) > 2500 {
+		t.Errorf("entry is %d bytes", len(line))
+	}
+	for k, max := range map[string]int{"method": MaxMethodBytes, "path": MaxPathBytes, "http_method": MaxHTTPMethodBytes, "tool": MaxToolBytes, "reason": MaxReasonBytes} {
+		v, _ := got[k].(string)
+		if len(v) != max || !strings.HasSuffix(v, "...") {
+			t.Errorf("%s: %d bytes, want exactly %d ending in ...", k, len(v), max)
+		}
+	}
+	_, got = logOne(t, Entry{Server: "s", Method: "tools/call", Path: "/a/b", HTTPMethod: "GET"})
+	if got["method"] != "tools/call" || got["path"] != "/a/b" || got["http_method"] != "GET" {
+		t.Errorf("short values changed: %v", got)
+	}
 }
