@@ -90,6 +90,7 @@ It also runs only on `tools/call` arguments and their replies, and on stream rep
 ## Hardening checklist
 
 - Set `auth.enabled: true` together with an `auth.type` of `bearer`, `api_key` or `oauth` (prefer `oauth` with audience validation in production). Both keys are needed: `enabled: true` without a `type` is rejected at startup, and a block that sets a `type` or credentials but leaves auth off (no `enabled: true`, or `type: none`) is ignored with a warning ([details](configuration.md#authentication)).
+- Use gateway tokens of at least 16 random characters (mcpx warns about shorter `bearer` and `api_key` tokens). Failed logins are audited; to also slow guessing, set `auth.max_failed_attempts_per_minute`. It is off by default because it locks out every client behind the same address (a NAT, or a proxy that is not in `trusted_proxies`) for up to a minute after that many wrong credentials, so choose a limit well above what a misconfigured client does in a minute ([details](configuration.md#authentication)).
 - Use `policy.allow_tools` (allow-list) rather than only deny-lists.
 - Enable `inspection.tool_integrity: enforce` and `inspection.filter_tools_list: true`.
 - Consider `inspection.dlp` (`arguments: block`, `results: redact`) when tools can reach credentials.

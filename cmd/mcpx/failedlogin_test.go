@@ -43,6 +43,10 @@ func TestWeakTokenWarnings(t *testing.T) {
 }
 
 func loginHandler(t *testing.T, trusted []string) (http.Handler, func() string) {
+	return loginHandlerWith(t, trusted, 10)
+}
+
+func loginHandlerWith(t *testing.T, trusted []string, lockout int) (http.Handler, func() string) {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "audit.log")
 	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +58,7 @@ func loginHandler(t *testing.T, trusted []string) (http.Handler, func() string) 
 		Listen:         "127.0.0.1:8080",
 		TrustedProxies: trusted,
 		Servers:        []config.ServerConfig{{Name: "s", URL: be.URL, Transport: "http"}},
-		Auth:           &config.AuthConfig{Enabled: true, Type: "bearer", Token: "a-long-enough-gateway-token"},
+		Auth:           &config.AuthConfig{Enabled: true, Type: "bearer", Token: "a-long-enough-gateway-token", MaxFailedAttemptsPerMinute: lockout},
 		Audit:          &config.AuditConfig{Enabled: true, Output: "file", Path: logPath},
 	}
 	h, al := buildHandler(cfg, metrics.New(), integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), nil)
@@ -125,5 +129,26 @@ func TestFailedLoginAddressFollowsTrustedProxies(t *testing.T) {
 	}
 	if c := login(h, "a-long-enough-gateway-token", "10.0.0.5:3", map[string]string{"X-Forwarded-For": "4.4.4.4"}); c != 200 {
 		t.Errorf("another forwarded client behind the same proxy = %d, want 200", c)
+	}
+}
+
+// Off by default: 1,000 wrong tokens stay 401, a correct one still works, and
+// every refused credential is audited without the credential.
+func TestHandlerWithoutLockoutAuditsFailedLogins(t *testing.T) {
+	h, read := loginHandlerWith(t, nil, 0)
+	for i := 0; i < 1000; i++ {
+		if c := login(h, fmt.Sprintf("guess-%d-TOKENVALUE", i), "6.6.6.6:1", nil); c != 401 {
+			t.Fatalf("guess %d = %d, want 401 (lockout is off)", i, c)
+		}
+	}
+	if c := login(h, "a-long-enough-gateway-token", "6.6.6.6:2", nil); c != 200 {
+		t.Errorf("correct token after 1000 bad ones = %d", c)
+	}
+	log := read()
+	if n := strings.Count(log, `"status_code":401`); n != 1000 {
+		t.Errorf("%d audited 401s, want 1000", n)
+	}
+	if strings.Contains(log, `"status_code":429`) || strings.Contains(log, "TOKENVALUE") {
+		t.Errorf("unexpected 429 or credential in the audit log")
 	}
 }

@@ -11,9 +11,6 @@ import (
 
 // Failed-login limit. Constants for now, not configuration.
 const (
-	// failLimit is how many wrong credentials one client address may present in
-	// a window before further credentials from it are refused unread.
-	failLimit = 10
 	// failWindow is the window; it starts at the address's first failure.
 	failWindow = time.Minute
 	// maxTrackedAddrs bounds the table. Expired entries are dropped to make
@@ -32,25 +29,29 @@ type failEntry struct {
 // failureLimiter counts wrong credentials per client address. Only failures
 // count: a correct credential neither adds to nor clears an address's count.
 type failureLimiter struct {
-	mu  sync.Mutex
-	m   map[string]*failEntry
-	now func() time.Time
+	mu    sync.Mutex
+	m     map[string]*failEntry
+	now   func() time.Time
+	limit int // wrong credentials per window before an address is blocked; 0: never block, track nothing
 }
 
-func newFailureLimiter(now func() time.Time) *failureLimiter {
-	return &failureLimiter{m: make(map[string]*failEntry), now: now}
+func newFailureLimiter(now func() time.Time, limit int) *failureLimiter {
+	return &failureLimiter{m: make(map[string]*failEntry), now: now, limit: limit}
 }
 
 // blocked reports whether addr has used up its failures in the current window
 // and for how much longer.
 func (l *failureLimiter) blocked(addr string) (time.Duration, bool) {
+	if l.limit <= 0 {
+		return 0, false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e := l.m[addr]
 	if e == nil {
 		return 0, false
 	}
-	if left := failWindow - l.now().Sub(e.start); left > 0 && e.count >= failLimit {
+	if left := failWindow - l.now().Sub(e.start); left > 0 && e.count >= l.limit {
 		return left, true
 	}
 	return 0, false
@@ -58,6 +59,9 @@ func (l *failureLimiter) blocked(addr string) (time.Duration, bool) {
 
 // fail records one wrong credential from addr.
 func (l *failureLimiter) fail(addr string) {
+	if l.limit <= 0 {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -182,7 +186,10 @@ func (g *guard) event(r *http.Request, ip string, blocked bool) {
 		g.onFail(FailureEvent{Request: r, IP: ip, Blocked: blocked})
 	}
 	if ok, n := g.warn.allow(); ok {
-		slog.Warn("failed logins", "client_ip", ip, "blocked", blocked, "since_last_warning", n+1,
-			"limit", failLimit, "window", failWindow.String())
+		attrs := []any{"client_ip", ip, "blocked", blocked, "since_last_warning", n + 1}
+		if g.l.limit > 0 {
+			attrs = append(attrs, "lockout_limit", g.l.limit, "window", failWindow.String())
+		}
+		slog.Warn("failed logins", attrs...)
 	}
 }

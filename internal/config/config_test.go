@@ -1058,3 +1058,35 @@ func TestCORSBlankEntriesRejected(t *testing.T) {
 		t.Errorf("disabled block: unexpected error: %v", err)
 	}
 }
+
+// auth.max_failed_attempts_per_minute: 0 or absent is off, 1..10000 is the
+// limit, anything else is rejected, also with auth off.
+func TestMaxFailedAttemptsPerMinute(t *testing.T) {
+	const servers = "servers:\n  - name: s\n    url: http://localhost:1\n"
+	for _, c := range []struct {
+		name, auth string
+		want       int
+		err        bool
+	}{
+		{"absent", "auth:\n  enabled: true\n  type: bearer\n  token: \"0123456789abcdefg\"\n", 0, false},
+		{"zero", "auth:\n  enabled: true\n  type: bearer\n  token: \"0123456789abcdefg\"\n  max_failed_attempts_per_minute: 0\n", 0, false},
+		{"one", "auth:\n  enabled: true\n  type: bearer\n  token: \"0123456789abcdefg\"\n  max_failed_attempts_per_minute: 1\n", 1, false},
+		{"max", "auth:\n  enabled: true\n  type: bearer\n  token: \"0123456789abcdefg\"\n  max_failed_attempts_per_minute: 10000\n", 10000, false},
+		{"over max", "auth:\n  enabled: true\n  type: bearer\n  token: \"0123456789abcdefg\"\n  max_failed_attempts_per_minute: 10001\n", 0, true},
+		{"negative", "auth:\n  enabled: true\n  type: bearer\n  token: \"0123456789abcdefg\"\n  max_failed_attempts_per_minute: -1\n", 0, true},
+		{"negative with auth off", "auth:\n  enabled: false\n  max_failed_attempts_per_minute: -5\n", 0, true},
+	} {
+		path := filepath.Join(t.TempDir(), "c.yaml")
+		os.WriteFile(path, []byte(servers+c.auth), 0o600)
+		cfg, err := Load(path)
+		if c.err {
+			if err == nil || !strings.Contains(err.Error(), "max_failed_attempts_per_minute") {
+				t.Errorf("%s: err = %v, want one naming the key", c.name, err)
+			}
+			continue
+		}
+		if err != nil || cfg.Auth.MaxFailedAttemptsPerMinute != c.want {
+			t.Errorf("%s: err=%v value=%v, want %d", c.name, err, cfg.Auth, c.want)
+		}
+	}
+}

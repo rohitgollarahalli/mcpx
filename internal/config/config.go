@@ -771,7 +771,15 @@ type AuthConfig struct {
 	// not read from the file: the gateway sets it when `clients:` overrides
 	// exist or identity_claim is set.
 	RequireIdentity bool `yaml:"-"`
+	// MaxFailedAttemptsPerMinute turns on the failed-login lockout: after this
+	// many wrong credentials from one client address within a minute, further
+	// credentials from it get 429 until the minute is over. 0 (the default)
+	// leaves it off; failed logins are then only audited and logged.
+	MaxFailedAttemptsPerMinute int `yaml:"max_failed_attempts_per_minute"`
 }
+
+// MaxFailedAttemptsLimit is the largest value of auth.max_failed_attempts_per_minute.
+const MaxFailedAttemptsLimit = 10000
 
 // OpsConfig configures the operational endpoints /health, /servers and
 // /metrics.
@@ -1101,6 +1109,9 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Auth != nil && (c.Auth.MaxFailedAttemptsPerMinute < 0 || c.Auth.MaxFailedAttemptsPerMinute > MaxFailedAttemptsLimit) {
+		return fmt.Errorf("auth.max_failed_attempts_per_minute must be between 0 (off) and %d (got %d)", MaxFailedAttemptsLimit, c.Auth.MaxFailedAttemptsPerMinute)
+	}
 	if c.Auth != nil && c.Auth.Enabled {
 		switch c.Auth.Type {
 		case "bearer", "api_key", "none", "oauth":

@@ -20,7 +20,7 @@ func Middleware(cfg config.AuthConfig, opts ...Option) func(http.Handler) http.H
 	for _, f := range opts {
 		f(&o)
 	}
-	g := &guard{l: newFailureLimiter(time.Now), warn: newWarnLimiter(time.Now), ip: o.clientIP, onFail: o.onFail}
+	g := &guard{l: newFailureLimiter(time.Now, cfg.MaxFailedAttemptsPerMinute), warn: newWarnLimiter(time.Now), ip: o.clientIP, onFail: o.onFail}
 	// Build the OAuth validator once (it caches JWKS keys), not per request.
 	var validator *OAuthValidator
 	if cfg.Enabled && cfg.Type == "oauth" && cfg.OAuth != nil {
