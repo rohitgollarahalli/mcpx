@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -86,9 +87,9 @@ func TestJWKS_RetriesAfterInterval(t *testing.T) {
 	if e1 == nil || e2 == nil || !strings.Contains(e2.Error(), "500") {
 		t.Fatalf("errors: %v / %v, want the cached 500", e1, e2)
 	}
-	v.fetchMu.Lock()
+	v.fetchSem <- struct{}{}
 	v.lastFetch = time.Now().Add(-jwksMinInterval - time.Second)
-	v.fetchMu.Unlock()
+	<-v.fetchSem
 	fail.Store(false)
 	_, e3 := v.Validate(unsignedRS256("k"), "")
 	if n.Load() != 2 || e3 == nil || strings.Contains(e3.Error(), "500") {
@@ -124,5 +125,77 @@ func TestJWKS_BodyIsSizeLimited(t *testing.T) {
 	small, _ := counting(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(goodJWKS)) })
 	if err := small.fetch(); err != nil {
 		t.Fatalf("normal JWKS rejected: %v", err)
+	}
+}
+
+// A request waiting for a fetch that another request is running stops waiting
+// when its context ends, and that is not remembered as the fetch's result.
+func TestJWKS_WaiterStopsWithItsContext(t *testing.T) {
+	release := make(chan struct{})
+	v, n := counting(t, func(w http.ResponseWriter, r *http.Request) { <-release; w.WriteHeader(500) })
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	started := make(chan error, 1)
+	go func() { _, err := v.ValidateContext(context.Background(), unsignedRS256("k"), ""); started <- err }()
+	deadline := time.Now().Add(5 * time.Second)
+	for n.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n.Load() == 0 {
+		t.Fatal("the first fetch never started")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	_, err := v.ValidateContext(ctx, unsignedRS256("k"), "")
+	if err == nil || time.Since(t0) > 2*time.Second {
+		t.Fatalf("waiter: err=%v after %v, want an error soon after its context ended", err, time.Since(t0))
+	}
+	close(release)
+	if err := <-started; err == nil {
+		t.Error("first request accepted a token")
+	}
+	// the waiter's cancel was not cached: the next request sees the fetch's own error (500), once
+	_, err = v.ValidateContext(context.Background(), unsignedRS256("k"), "")
+	if err == nil || !strings.Contains(err.Error(), "500") || n.Load() != 1 {
+		t.Errorf("err=%v fetches=%d, want the shared 500 and 1 fetch", err, n.Load())
+	}
+}
+
+// Through the middleware, a request waiting for another request's JWKS fetch
+// stops when its own request context ends.
+func TestJWKS_MiddlewareWaiterFollowsRequestContext(t *testing.T) {
+	release := make(chan struct{})
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		<-release
+		w.WriteHeader(500)
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	h := Middleware(config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "r", JWKSURI: srv.URL}})(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	serve := func(ctx context.Context) int {
+		req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+unsignedRS256("k"))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	go serve(context.Background()) // holds the fetch until release
+	deadline := time.Now().Add(5 * time.Second)
+	for n.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	if code := serve(ctx); code != http.StatusUnauthorized || time.Since(t0) > 2*time.Second {
+		t.Errorf("code %d after %v, want 401 soon after the context ended", code, time.Since(t0))
 	}
 }

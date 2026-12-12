@@ -67,7 +67,7 @@ func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "missing bearer token")
 					return
 				}
-				id, err := validator.Validate(strings.TrimPrefix(h, "Bearer "), cfg.IdentityClaim)
+				id, err := validator.ValidateContext(r.Context(), strings.TrimPrefix(h, "Bearer "), cfg.IdentityClaim)
 				if err != nil {
 					w.Header().Set("WWW-Authenticate", challenge(validator.cfg.Resource))
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "invalid token")
