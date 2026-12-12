@@ -68,7 +68,6 @@ func New(cfg Config) *Breaker {
 type Ticket struct{ id uint64 }
 
 // Probe reports whether the request holds a probe slot.
-func (t Ticket) Probe() bool { return t.id != 0 }
 
 // Allow reports whether a request may proceed. See Admit.
 func (b *Breaker) Allow() bool {

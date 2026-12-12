@@ -180,14 +180,14 @@ func TestReleaseFreesHalfOpenProbeSlot(t *testing.T) {
 	b := New(Config{FailureThreshold: 2, Cooldown: time.Second, HalfOpenMax: 1})
 	b.now = func() time.Time { return now }
 	okClosed, closedTicket := b.Admit()
-	if !okClosed || closedTicket.Probe() {
+	if !okClosed || closedTicket.id != 0 {
 		t.Fatal("a closed breaker admits a non-probe")
 	}
 	b.RecordFailure()
 	b.RecordFailure()
 	now = now.Add(2 * time.Second)
 	ok, probe := b.Admit()
-	if !ok || !probe.Probe() {
+	if !ok || probe.id == 0 {
 		t.Fatal("want the first request after the cooldown to be the probe")
 	}
 	if ok2, _ := b.Admit(); ok2 {
@@ -199,7 +199,7 @@ func TestReleaseFreesHalfOpenProbeSlot(t *testing.T) {
 	}
 	b.Release(probe)
 	ok4, probe2 := b.Admit()
-	if !ok4 || !probe2.Probe() {
+	if !ok4 || probe2.id == 0 {
 		t.Fatal("slot not released")
 	}
 	b.Release(probe) // stale ticket of the same round: slot already given back once
@@ -212,7 +212,7 @@ func TestReleaseFreesHalfOpenProbeSlot(t *testing.T) {
 	b.RecordFailure()
 	now = now.Add(2 * time.Second)
 	ok6, probe3 := b.Admit()
-	if !ok6 || !probe3.Probe() {
+	if !ok6 || probe3.id == 0 {
 		t.Fatal("no probe in the new round")
 	}
 	b.Release(probe2)

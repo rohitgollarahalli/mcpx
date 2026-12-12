@@ -113,10 +113,6 @@ type reqInfo struct {
 	// refuses to send, an unsupported method) says nothing about the backend.
 	contacted atomic.Bool
 
-	// ticket is what the circuit breaker admitted this request as; a
-	// half-open probe holds a slot until it ends.
-	ticket breaker.Ticket
-
 	// tool is the tools/call tool name. findings and resultNote are set by
 	// tool result inspection for the audit entry: the rule ids found, and a
 	// reason for a reply that was flagged or could not be inspected but was
@@ -235,12 +231,6 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				if nr == nil || !nr.body {
 					if backendFault(r, err, nr, inProcess) {
 						g.recordBackendFailure(serverName)
-					} else if br := g.breakers.Get(serverName); br != nil {
-						// No verdict on the backend: a half-open probe
-						// must not keep its slot.
-						if info, _ := r.Context().Value(ctxKeyReqInfo).(*reqInfo); info != nil {
-							br.Release(info.ticket)
-						}
 					}
 				}
 				if nr != nil {
@@ -599,9 +589,15 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Fail fast while the backend's circuit is open instead of queueing
 	// requests against a dead upstream.
-	admitted, ticket := true, breaker.Ticket{}
+	admitted := true
 	if br := g.breakers.Get(sn); br != nil {
+		var ticket breaker.Ticket
 		admitted, ticket = br.Admit()
+		// Whatever way this request ends, a half-open probe that has had no
+		// verdict by then gives its slot back, or the breaker would stay
+		// half-open and refuse everything. After RecordSuccess, RecordFailure
+		// or Trip the ticket is spent and this does nothing.
+		defer br.Release(ticket)
 	}
 	if !admitted {
 		entry.Allowed = false
@@ -625,7 +621,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	info := &reqInfo{server: sn, client: client, tool: entry.Tool, ticket: ticket}
+	info := &reqInfo{server: sn, client: client, tool: entry.Tool}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
 		info.cursor = listCursor(mreq)
