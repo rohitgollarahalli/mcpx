@@ -3,6 +3,7 @@ package proxy_test
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -86,10 +87,22 @@ func TestGateway_CachesChunkedJSONReply(t *testing.T) {
 	}
 }
 
-// A reply that is not plain JSON keeps streaming across flushes: the client
-// gets the first part while the backend still holds the rest.
-func TestGateway_NonJSONReplyStillStreamsAcrossFlushes(t *testing.T) {
-	for _, ct := range []string{"application/json-seq", "application/x-ndjson", ""} {
+// A reply that is not held (not plain JSON, or past max) streams across
+// flushes: the client gets the first part while the backend still holds the
+// rest.
+func TestGateway_ReplyThatIsNotHeldStreamsAcrossFlushes(t *testing.T) {
+	// A plain JSON reply streams too once it is past cache.max_body_bytes.
+	overMax := `{"part":1,"pad":"` + strings.Repeat("p", 600) + "\"}\n"
+	for _, tc := range []struct {
+		ct, first string
+		max       int
+	}{
+		{"application/json-seq", "{\"part\":1}\n", 0},
+		{"application/x-ndjson", "{\"part\":1}\n", 0},
+		{"", "{\"part\":1}\n", 0},
+		{"application/json", overMax, 512},
+	} {
+		ct := tc.ct
 		t.Run("ct="+ct, func(t *testing.T) {
 			release := make(chan struct{})
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -98,7 +111,7 @@ func TestGateway_NonJSONReplyStillStreamsAcrossFlushes(t *testing.T) {
 				} else {
 					w.Header()["Content-Type"] = nil // no sniffing either
 				}
-				_, _ = w.Write([]byte("{\"part\":1}\n"))
+				_, _ = w.Write([]byte(tc.first))
 				w.(http.Flusher).Flush()
 				select {
 				case <-release:
@@ -108,7 +121,7 @@ func TestGateway_NonJSONReplyStillStreamsAcrossFlushes(t *testing.T) {
 			}))
 			t.Cleanup(up.Close)
 			defer close(release)
-			gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
+			gw, _ := cachingGateway(t, up.URL, cache.Config{MaxBodyBytes: tc.max}, map[string]config.CacheRule{"search": {}})
 			front := httptest.NewServer(gw)
 			t.Cleanup(front.Close)
 
@@ -128,11 +141,65 @@ func TestGateway_NonJSONReplyStillStreamsAcrossFlushes(t *testing.T) {
 			}()
 			select {
 			case got := <-line:
-				if got != "{\"part\":1}\n" {
+				if got != tc.first {
 					t.Fatalf("first part = %q", got)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("first part did not reach the client while the backend held the rest")
+			}
+		})
+	}
+}
+
+// A JSON reply that announces trailers is not held: its trailers must reach
+// the client as trailers, not be sent as headers with the held status line.
+func TestGateway_JSONReplyWithTrailersKeepsThemAsTrailers(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Trailer", "X-Backend-Trailer")
+		_, _ = w.Write([]byte(bigResult(64)))
+		w.Header().Set("X-Backend-Trailer", "late")
+	}))
+	t.Cleanup(up.Close)
+	gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
+	front := httptest.NewServer(gw)
+	t.Cleanup(front.Close)
+
+	req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":{}}}`
+	resp, err := http.Post(front.URL+"/mcp/up/", "application/json", strings.NewReader(req))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if got := resp.Header.Get("X-Backend-Trailer"); got != "" {
+		t.Errorf("trailer was sent as a header: %q", got)
+	}
+	if got := resp.Trailer.Get("X-Backend-Trailer"); got != "late" {
+		t.Errorf("trailer = %q, want late", got)
+	}
+}
+
+// Whether a reply is stored follows the same media-type test as whether it
+// is held: exactly application/json (any case, any parameters), or no type.
+func TestGateway_CacheStoresOnlyPlainJSONTypes(t *testing.T) {
+	for ct, want := range map[string]string{
+		"application/json":                "hit",
+		"Application/JSON; charset=utf-8": "hit",
+		"application/json-seq":            "miss",
+		"application/jsonl":               "miss",
+	} {
+		t.Run(ct, func(t *testing.T) {
+			up := newCountingUpstream(t, func(n int64, _ []byte) (string, string) {
+				_, body := okResult("x")(n, nil)
+				return ct, body
+			})
+			gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
+			callTool(t, gw, "1", "search", `{}`, "")
+			if got := cacheStatus(callTool(t, gw, "2", "search", `{}`, "")); got != want {
+				t.Fatalf("second call cache status = %q, want %q", got, want)
 			}
 		})
 	}

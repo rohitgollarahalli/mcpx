@@ -161,7 +161,10 @@ func (g *Gateway) storeCacheable(op *cacheOp, status int, contentType string, bo
 	if op == nil || status != http.StatusOK || len(body) == 0 {
 		return nil
 	}
-	if ct := contentType; ct != "" && !strings.HasPrefix(ct, "application/json") {
+	// The same test captureWriter uses to hold a reply, so JSON stream types
+	// (application/json-seq) are not stored and a type in another case
+	// (Application/JSON) is not held without being stored.
+	if ct := contentType; ct != "" && !isJSONMediaType(ct) {
 		return nil
 	}
 	if !cache.Cacheable(body) {
@@ -244,9 +247,11 @@ func (c *captureWriter) Write(p []byte) (int, error) {
 // keeps buffering: the reverse proxy flushes on a timer while a body is
 // arriving, and after every write when the body has no Content-Length, and
 // neither makes a single JSON reply a stream (#227). For anything else a
-// flush stops buffering and is passed on.
+// flush stops buffering and is passed on. That includes a reply that
+// announces trailers: the proxy flushes it right after the status so the
+// trailers go out as trailers; held, they would be sent as headers.
 func (c *captureWriter) Flush() {
-	if !c.passthrough && c.wroteHeader && isJSONMediaType(c.Header().Get("Content-Type")) {
+	if !c.passthrough && c.wroteHeader && c.Header().Get("Trailer") == "" && isJSONMediaType(c.Header().Get("Content-Type")) {
 		return
 	}
 	c.stopBuffering()
