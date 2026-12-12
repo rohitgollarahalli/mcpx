@@ -173,32 +173,54 @@ func TestTrip(t *testing.T) {
 }
 
 // A probe that ends with no verdict gives its slot back, so the next request
-// can probe; outside half-open Release does nothing.
+// can probe. Only the probe's own ticket does: a request admitted while the
+// breaker was closed, or a probe of an earlier half-open round, frees nothing.
 func TestReleaseFreesHalfOpenProbeSlot(t *testing.T) {
 	now := time.Unix(0, 0)
-	b := New(Config{FailureThreshold: 1, Cooldown: time.Second, HalfOpenMax: 1})
+	b := New(Config{FailureThreshold: 2, Cooldown: time.Second, HalfOpenMax: 1})
 	b.now = func() time.Time { return now }
+	okClosed, closedTicket := b.Admit()
+	if !okClosed || closedTicket.Probe() {
+		t.Fatal("a closed breaker admits a non-probe")
+	}
+	b.RecordFailure()
 	b.RecordFailure()
 	now = now.Add(2 * time.Second)
-	if !b.Allow() || b.Allow() {
-		t.Fatal("want exactly one probe admitted")
+	ok, probe := b.Admit()
+	if !ok || !probe.Probe() {
+		t.Fatal("want the first request after the cooldown to be the probe")
 	}
-	b.Release()
-	if !b.Allow() {
+	if ok2, _ := b.Admit(); ok2 {
+		t.Fatal("a second probe was admitted")
+	}
+	b.Release(closedTicket) // admitted while closed: must not free the probe's slot
+	if ok3, _ := b.Admit(); ok3 {
+		t.Fatal("a request admitted while closed released the probe slot")
+	}
+	b.Release(probe)
+	ok4, probe2 := b.Admit()
+	if !ok4 || !probe2.Probe() {
 		t.Fatal("slot not released")
 	}
-	if b.State() != StateHalfOpen {
-		t.Fatalf("state = %v, want half-open", b.State())
+	b.Release(probe) // stale ticket of the same round: slot already given back once
+	b.Release(probe)
+	if ok5, _ := b.Admit(); ok5 {
+		t.Fatal("a repeated Release freed the next probe's slot")
 	}
-	b.Release()
-	b.Release() // must not go negative and admit extra probes
-	if !b.Allow() || b.Allow() {
-		t.Fatal("probes counter went wrong after extra Release")
+	// The probe fails, the breaker opens and half-opens again: the old probe's
+	// ticket belongs to an earlier round.
+	b.RecordFailure()
+	now = now.Add(2 * time.Second)
+	ok6, probe3 := b.Admit()
+	if !ok6 || !probe3.Probe() {
+		t.Fatal("no probe in the new round")
 	}
-	c := New(Config{FailureThreshold: 3})
-	c.Release()
-	c.RecordFailure()
-	if c.State() != StateClosed {
-		t.Fatal("Release changed a closed breaker")
+	b.Release(probe2)
+	if ok7, _ := b.Admit(); ok7 {
+		t.Fatal("a ticket of an earlier round freed this round's slot")
+	}
+	b.Release(probe3)
+	if ok8, _ := b.Admit(); !ok8 {
+		t.Fatal("own ticket did not release")
 	}
 }

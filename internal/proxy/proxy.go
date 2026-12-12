@@ -113,6 +113,10 @@ type reqInfo struct {
 	// refuses to send, an unsupported method) says nothing about the backend.
 	contacted atomic.Bool
 
+	// ticket is what the circuit breaker admitted this request as; a
+	// half-open probe holds a slot until it ends.
+	ticket breaker.Ticket
+
 	// tool is the tools/call tool name. findings and resultNote are set by
 	// tool result inspection for the audit entry: the rule ids found, and a
 	// reason for a reply that was flagged or could not be inspected but was
@@ -234,7 +238,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					} else if br := g.breakers.Get(serverName); br != nil {
 						// No verdict on the backend: a half-open probe
 						// must not keep its slot.
-						br.Release()
+						if info, _ := r.Context().Value(ctxKeyReqInfo).(*reqInfo); info != nil {
+							br.Release(info.ticket)
+						}
 					}
 				}
 				if nr != nil {
@@ -591,7 +597,11 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Fail fast while the backend's circuit is open instead of queueing
 	// requests against a dead upstream.
-	if br := g.breakers.Get(sn); br != nil && !br.Allow() {
+	admitted, ticket := true, breaker.Ticket{}
+	if br := g.breakers.Get(sn); br != nil {
+		admitted, ticket = br.Admit()
+	}
+	if !admitted {
 		entry.Allowed = false
 		entry.Reason = "circuit breaker open"
 		entry.StatusCode = http.StatusServiceUnavailable
@@ -613,7 +623,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	info := &reqInfo{server: sn, client: client, tool: entry.Tool}
+	info := &reqInfo{server: sn, client: client, tool: entry.Tool, ticket: ticket}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
 		info.cursor = listCursor(mreq)
