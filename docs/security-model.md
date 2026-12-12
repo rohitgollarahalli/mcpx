@@ -47,13 +47,15 @@ mcpx does **not**:
 
 ## Tool result scan
 
-A `tools/call` result is text the model reads, which makes it the usual path for indirect prompt injection (a web page, ticket or file that carries hidden Unicode or instructions). With `inspection.tool_results` on, the gateway scans every `tools/call` reply on every transport (HTTP, SSE, stdio, OpenAPI): With `tool_results` on, requests are parsed as strictly as with the rest of inspection: a request with duplicate or case-variant keys in its envelope, a batch or a byte order mark is refused with `400`.
+A `tools/call` result is text the model reads, which makes it the usual path for indirect prompt injection (a web page, ticket or file that carries hidden Unicode or instructions). With `inspection.tool_results` on, the gateway scans every `tools/call` reply on every transport (HTTP, SSE, stdio, OpenAPI):
 
 | Mode | Effect |
 |---|---|
 | `off` (default) | Replies pass untouched. |
 | `warn` | A flagged reply is forwarded unchanged. The audit entry gets `findings` (the rule ids) and a `reason` that names each rule and where in the reply it fired, never the matched text. |
 | `enforce` | A flagged reply, or one the gateway cannot read, is replaced by a JSON-RPC error with the request's id (`502` for a `2xx` reply, the backend's status otherwise) and an audit entry with `allowed: false`. |
+
+With `tool_results` on, requests are also parsed as strictly as with the rest of inspection. The gateway refuses with `400` a request with duplicate or case-variant keys in its envelope, a batch, a byte order mark, a `null` id, an empty or `null` body, and a `tools/call` without a name or with arguments that are not an object.
 
 **What it scans.** Every string in the `result` (or `error`) object: `content[].text`, `structuredContent` (any JSON value), embedded `resource` text, `resource_link` names and descriptions, and the `message` of an `input_required` result. Long object keys are scanned too. Base64 media (image and audio `data`, binary resource `blob`) is skipped, but only when the value really is base64, so the key name cannot hide text.
 

@@ -8,6 +8,8 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -69,6 +71,8 @@ func TestHandlerRefusesIdentitylessTokenWithClientOverrides(t *testing.T) {
 		if withClients {
 			cfg.Clients = map[string]config.ClientConfig{"alice": {}}
 		}
+		logPath := filepath.Join(t.TempDir(), "audit.log")
+		cfg.Audit = &config.AuditConfig{Enabled: true, Output: "file", Path: logPath}
 		h, al := buildHandler(cfg, metrics.New(), integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), nil)
 		t.Cleanup(func() { al.Close() })
 		req := httptest.NewRequest(http.MethodPost, "/mcp/s/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
@@ -78,6 +82,11 @@ func TestHandlerRefusesIdentitylessTokenWithClientOverrides(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		if want := map[bool]int{true: 401, false: 200}[withClients]; rec.Code != want {
 			t.Errorf("clients overrides=%v: status %d, want %d: %s", withClients, rec.Code, want, rec.Body.String())
+		}
+		al.Close()
+		log, _ := os.ReadFile(logPath)
+		if has := strings.Contains(string(log), "token has no usable identity claim"); has != withClients {
+			t.Errorf("clients overrides=%v: audit entry for the refusal present=%v:\n%s", withClients, has, log)
 		}
 	}
 }

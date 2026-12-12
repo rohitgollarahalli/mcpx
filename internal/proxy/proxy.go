@@ -1145,7 +1145,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		if b := g.servers[info.server]; b != nil {
 			b.secrets.cleanLocation(resp.Header)
 		}
-	}	// The in-process openapi server marks a reply to a call it refused before
+	} // The in-process openapi server marks a reply to a call it refused before
 	// contacting the API. Such a reply says nothing about the API: it is neither
 	// a success nor a failure for the circuit breaker (a half-open probe that
 	// got it gives its slot back when the request ends). Only an openapi server

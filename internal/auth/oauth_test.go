@@ -278,3 +278,26 @@ func TestOAuth_RequireIdentity(t *testing.T) {
 		}
 	}
 }
+
+// A valid token that names no client is refused, reported to the failure hook
+// with its reason, and does not count toward the lockout.
+func TestOAuth_NoIdentityIsReportedNotCounted(t *testing.T) {
+	priv, jwks := jwksServer(t)
+	var events []auth.FailureEvent
+	cfg := config.AuthConfig{Enabled: true, Type: "oauth", RequireIdentity: true, MaxFailedAttemptsPerMinute: 3,
+		OAuth: &config.OAuthConfig{Resource: testResource, JWKSURI: jwks, Issuer: testIssuer}}
+	h := auth.Middleware(cfg, auth.WithFailureHook(func(e auth.FailureEvent) { events = append(events, e) }))(okHandler())
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.RemoteAddr = "7.7.7.7:1"
+		req.Header.Set("Authorization", "Bearer "+signToken(t, priv, validClaims()))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("identity-less token %d = %d, want 401 (never 429: it is not a wrong credential)", i, rec.Code)
+		}
+	}
+	if len(events) != 10 || events[0].Reason == "" || events[0].Blocked {
+		t.Errorf("%d events, first %+v", len(events), events[0])
+	}
+}

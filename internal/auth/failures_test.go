@@ -295,3 +295,55 @@ func TestMiddleware_LockoutIsOffByDefault(t *testing.T) {
 		t.Error("a limiter that is off tracks addresses")
 	}
 }
+
+func TestLimiterKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"1.2.3.4":              "1.2.3.4",
+		"::ffff:1.2.3.4":       "1.2.3.4",
+		"2001:db8::1":          "2001:db8::/64",
+		"2001:db8::ffff:ffff":  "2001:db8::/64",
+		"2001:db8:0:1::1":      "2001:db8:0:1::/64",
+		"2001:db8:0:0:1::1":    "2001:db8::/64",
+		"fe80::1%eth0":         "fe80::/64",
+		"2001:db8:0:0:ffff::1": "2001:db8::/64",
+		"not-an-address":       "not-an-address",
+		"":                     "",
+	} {
+		if got := limiterKey(in); got != want {
+			t.Errorf("limiterKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if limiterKey("2001:db8:0:0::1") == limiterKey("2001:db8:0:1::1") {
+		t.Error("two /64s share a key")
+	}
+}
+
+// A client holding a /64 cannot rotate addresses to escape the limit.
+func TestMiddleware_IPv6AddressesOfOneSubnetShareTheLimit(t *testing.T) {
+	cfg := bearerCfg()
+	cfg.MaxFailedAttemptsPerMinute = 3
+	h := Middleware(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	var limited int
+	for i := 1; i <= 50; i++ {
+		if c, _ := serveStatus(h, req("wrong", fmt.Sprintf("[2001:db8:0:0:%x::%x]:1000", i, i), nil)); c == 429 {
+			limited++
+		}
+	}
+	if limited != 47 {
+		t.Errorf("%d of 50 addresses in one /64 were limited, want 47 (the first 3 fail)", limited)
+	}
+	if c, _ := serveStatus(h, req("wrong", "[2001:db8:0:1::5]:1000", nil)); c != 401 {
+		t.Errorf("another /64 = %d, want 401", c)
+	}
+	if c, _ := serveStatus(h, req("correct-horse-battery", "[2001:db8:0:1::6]:1000", nil)); c != 200 {
+		t.Errorf("correct token from another /64 = %d", c)
+	}
+	// the table stays bounded however many /64s fail
+	l := newFailureLimiter(time.Now, 3)
+	for i := 0; i < 3*maxTrackedAddrs; i++ {
+		l.fail(limiterKey(fmt.Sprintf("2001:db8:%x:%x::1", i>>16, i&0xffff)))
+	}
+	if l.size() > maxTrackedAddrs {
+		t.Errorf("table holds %d keys", l.size())
+	}
+}

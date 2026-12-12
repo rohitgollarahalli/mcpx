@@ -421,6 +421,9 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 			// Every refused credential is audited; the credential itself is
 			// never written. The metric is counted by the metrics middleware.
 			reason, status := "authentication failed", http.StatusUnauthorized
+			if e.Reason != "" {
+				reason = e.Reason
+			}
 			if e.Blocked {
 				reason, status = "too many failed logins from this address", http.StatusTooManyRequests
 			}
@@ -503,7 +506,9 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 			counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 				authMW(h).ServeHTTP(rw, r)
-				if rw.statusCode == http.StatusUnauthorized {
+				// 429 here can only be the failed-login lockout: no other
+				// rate limit is on this route.
+				if rw.statusCode == http.StatusUnauthorized || rw.statusCode == http.StatusTooManyRequests {
 					mc.RecordAuthFailure()
 				}
 			})

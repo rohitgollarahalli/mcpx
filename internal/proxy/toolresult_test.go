@@ -416,11 +416,16 @@ func TestToolResultsAloneRefusesAmbiguousEnvelope(t *testing.T) {
 	for _, mode := range []string{"warn", "enforce"} {
 		gw, _ := resultGateway(t, be.URL, mode, 0)
 		for name, body := range map[string]string{
-			"duplicate method":    `{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"ping","params":{"name":"x"}}`,
-			"case-variant method": `{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call","params":{"name":"x"}}`,
-			"duplicate params":    `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"},"params":{"name":"y"}}`,
-			"batch":               `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`,
-			"byte order mark":     "\xef\xbb\xbf" + `{"jsonrpc":"2.0","id":1,"method":"ping"}`,
+			"duplicate method":     `{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"ping","params":{"name":"x"}}`,
+			"case-variant method":  `{"jsonrpc":"2.0","id":1,"method":"ping","Method":"tools/call","params":{"name":"x"}}`,
+			"duplicate params":     `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"},"params":{"name":"y"}}`,
+			"batch":                `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`,
+			"byte order mark":      "\xef\xbb\xbf" + `{"jsonrpc":"2.0","id":1,"method":"ping"}`,
+			"null id":              `{"jsonrpc":"2.0","id":null,"method":"ping"}`,
+			"empty object":         `{}`,
+			"null body":            `null`,
+			"tools/call no name":   `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}`,
+			"arguments not object": `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":[1]}}`,
 		} {
 			rec := httptest.NewRecorder()
 			gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(body)))

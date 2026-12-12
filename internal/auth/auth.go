@@ -101,6 +101,7 @@ func Middleware(cfg config.AuthConfig, opts ...Option) func(http.Handler) http.H
 					// A token with no usable identity would skip every
 					// per-client override: refuse it instead.
 					w.Header().Set("WWW-Authenticate", challenge(validator.cfg.Resource))
+					g.noIdentity(r)
 					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "invalid token")
 					return
 				}

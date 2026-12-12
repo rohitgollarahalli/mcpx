@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -122,6 +123,9 @@ type FailureEvent struct {
 	Request *http.Request
 	IP      string
 	Blocked bool
+	// Reason is set for a refusal that is not a wrong credential (a valid
+	// token that names no client); "" means a wrong credential.
+	Reason string
 }
 
 // Option adjusts Middleware.
@@ -161,7 +165,7 @@ type guard struct {
 // is never checked, correct or not.
 func (g *guard) refuse(w http.ResponseWriter, r *http.Request) bool {
 	ip := g.ip(r)
-	left, blocked := g.l.blocked(ip)
+	left, blocked := g.l.blocked(limiterKey(ip))
 	if !blocked {
 		return false
 	}
@@ -170,20 +174,43 @@ func (g *guard) refuse(w http.ResponseWriter, r *http.Request) bool {
 		secs = 1
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
-	g.event(r, ip, true)
+	g.event(r, ip, true, "")
 	return true
 }
 
 // failed records a wrong credential.
 func (g *guard) failed(r *http.Request) {
 	ip := g.ip(r)
-	g.l.fail(ip)
-	g.event(r, ip, false)
+	g.l.fail(limiterKey(ip))
+	g.event(r, ip, false, "")
 }
 
-func (g *guard) event(r *http.Request, ip string, blocked bool) {
+// noIdentity reports a valid token that names no client, which is refused
+// (auth.RequireIdentity). It is audited and logged but is not a wrong
+// credential, so it does not count toward a lockout.
+func (g *guard) noIdentity(r *http.Request) {
+	g.event(r, g.ip(r), false, "token has no usable identity claim")
+}
+
+// limiterKey is what failures are counted under: an IPv4 address as it is
+// (IPv4-mapped IPv6 addresses unmapped), an IPv6 address by its /64, since
+// one subscriber normally holds a whole /64 and could otherwise rotate
+// through 2^64 addresses. Anything that is not an address is used as is.
+func limiterKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	a = a.Unmap()
+	if a.Is4() {
+		return a.String()
+	}
+	return netip.PrefixFrom(a.WithZone(""), 64).Masked().String()
+}
+
+func (g *guard) event(r *http.Request, ip string, blocked bool, reason string) {
 	if g.onFail != nil {
-		g.onFail(FailureEvent{Request: r, IP: ip, Blocked: blocked})
+		g.onFail(FailureEvent{Request: r, IP: ip, Blocked: blocked, Reason: reason})
 	}
 	if ok, n := g.warn.allow(); ok {
 		attrs := []any{"client_ip", ip, "blocked", blocked, "since_last_warning", n + 1}

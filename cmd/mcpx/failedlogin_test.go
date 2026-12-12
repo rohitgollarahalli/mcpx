@@ -152,3 +152,45 @@ func TestHandlerWithoutLockoutAuditsFailedLogins(t *testing.T) {
 		t.Errorf("unexpected 429 or credential in the audit log")
 	}
 }
+
+// On the operational endpoints a lockout 429 counts in mcpx_auth_failures_total
+// like a 401 does.
+func TestOpsLockoutCountsAsAuthFailure(t *testing.T) {
+	mc := metrics.New()
+	cfg := &config.Config{
+		Listen:  "127.0.0.1:8080",
+		Servers: []config.ServerConfig{{Name: "s", URL: "http://127.0.0.1:1", Transport: "http"}},
+		Auth:    &config.AuthConfig{Enabled: true, Type: "bearer", Token: "a-long-enough-gateway-token", MaxFailedAttemptsPerMinute: 2},
+		Ops:     &config.OpsConfig{RequireAuth: true},
+	}
+	h, al := buildHandler(cfg, mc, integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), nil)
+	t.Cleanup(func() { al.Close() })
+	get := func(token string) (int, string) {
+		r := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		r.Host, r.RemoteAddr = "127.0.0.1:8080", "9.9.9.9:1"
+		r.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code, rec.Body.String()
+	}
+	for i, want := range []int{401, 401, 429, 429} {
+		if c, _ := get("wrong"); c != want {
+			t.Fatalf("attempt %d = %d, want %d", i, c, want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	mc.Handler()(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(rec.Body.String(), "mcpx_auth_failures_total 4\n") {
+		t.Errorf("auth failures not 4:\n%s", grepLine(rec.Body.String(), "auth_failures"))
+	}
+}
+
+func grepLine(s, sub string) string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, sub) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
