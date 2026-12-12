@@ -181,9 +181,10 @@ func mutatingBackend(t *testing.T) *httptest.Server {
 	return s
 }
 
-// A changed schema seen by one client blocks the tool for every client, a
-// flood of other clients cannot clear the mark, and it clears when the client
-// that saw it lists the pinned schema again.
+// A changed schema seen by one client blocks the tool for every client until
+// any client lists the pinned schema again; a list that shows a changed schema
+// never lifts it. The client that set the mark need not come back (a revoked
+// identity, or auth switched off so everyone is anonymous).
 func TestEnforce_ChangedSchemaSeenByOneClientBlocksAll(t *testing.T) {
 	srv := mutatingBackend(t)
 	gw, _ := integrityGateway(t, config.ServerConfig{Name: "up", URL: srv.URL, Transport: "http"}, integrity.ModeEnforce, &config.InspectionConfig{})
@@ -193,17 +194,17 @@ func TestEnforce_ChangedSchemaSeenByOneClientBlocksAll(t *testing.T) {
 	if rec := asClient(t, gw, "alice", "/mcp/up/", viewCallBody("echo"), nil); rec.Code != 200 {
 		t.Fatalf("alice echo before = %d", rec.Code)
 	}
-	asClient(t, gw, "victim", "/mcp/up/", viewListBody, victim)
-	for _, c := range []string{"alice", "bob", "victim"} {
+	asClient(t, gw, "gone", "/mcp/up/", viewListBody, victim)
+	for _, c := range []string{"alice", "bob", "gone"} {
 		wantDenied(t, asClient(t, gw, c, "/mcp/up/", viewCallBody("echo"), nil), "tool_schema_changed")
 	}
-	for i := 0; i < 200; i++ { // other clients listing the pinned schema must not clear it
-		asClient(t, gw, fmt.Sprintf("c%d", i), "/mcp/up/", viewListBody, nil)
-	}
+	asClient(t, gw, "other", "/mcp/up/", viewListBody, victim) // a changed list lifts nothing
 	wantDenied(t, asClient(t, gw, "alice", "/mcp/up/", viewCallBody("echo"), nil), "tool_schema_changed")
-	asClient(t, gw, "victim", "/mcp/up/", viewListBody, nil) // back to the pinned schema
-	if rec := asClient(t, gw, "alice", "/mcp/up/", viewCallBody("echo"), nil); rec.Code != 200 {
-		t.Errorf("alice echo after the victim lists the pinned schema = %d", rec.Code)
+	asClient(t, gw, "", "/mcp/up/", viewListBody, nil) // anonymous (auth switched off): the pinned schema
+	for _, c := range []string{"alice", "bob", "gone"} {
+		if rec := asClient(t, gw, c, "/mcp/up/", viewCallBody("echo"), nil); rec.Code != 200 {
+			t.Errorf("%s echo after a clean list = %d: %s", c, rec.Code, rec.Body.String())
+		}
 	}
 }
 

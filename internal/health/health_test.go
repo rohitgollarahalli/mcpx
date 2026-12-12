@@ -429,3 +429,19 @@ func TestDefaultCacheTTLIsThreeSeconds(t *testing.T) {
 		t.Errorf("default report reuse is %v", NewChecker(nil, "0").cacheTTL)
 	}
 }
+
+// The time one refresh may take grows with the number of backends: waves of
+// maxConcurrentProbes probes of probeTimeout each, plus the slack. A fixed
+// limit would cut off the later waves of a large installation.
+func TestRefreshTimeoutScalesWithServers(t *testing.T) {
+	for _, n := range []int{0, 1, 8, 9, 24, 25, 100, 1000} {
+		waves := time.Duration((n + maxConcurrentProbes - 1) / maxConcurrentProbes)
+		got := refreshTimeout(n)
+		if got < waves*probeTimeout+refreshSlack || got > (waves+1)*probeTimeout+refreshSlack {
+			t.Errorf("refreshTimeout(%d) = %v, want %v plus up to one probe time", n, got, waves*probeTimeout+refreshSlack)
+		}
+	}
+	if refreshTimeout(100) <= 15*time.Second {
+		t.Error("refreshTimeout(100) is not above a fixed 15 s")
+	}
+}

@@ -1300,12 +1300,13 @@ func listCursor(req *mcp.Request) string {
 }
 
 // scopeSkip lists the request headers left out of the response cache scope:
-// transport and tracing headers that never change a reply, or that are unique
-// per request. Every other header the client sends is part of the scope.
+// transport and tracing headers that normally do not change a reply and are
+// often unique per request. Baggage is not here: it can carry a tenant or user
+// that a backend acts on. Every other header the client sends is part of the scope.
 var scopeSkip = map[string]bool{
 	"Accept-Encoding": true, "Connection": true, "Content-Length": true, "Content-Type": true,
 	"Host": true, "Keep-Alive": true, "Te": true, "Transfer-Encoding": true, "Upgrade": true,
-	"Traceparent": true, "Tracestate": true, "B3": true, "Baggage": true,
+	"Traceparent": true, "Tracestate": true, "B3": true,
 	"X-B3-Traceid": true, "X-B3-Spanid": true, "X-B3-Parentspanid": true, "X-B3-Sampled": true, "X-B3-Flags": true,
 	"X-Request-Id": true, "X-Correlation-Id": true, "X-Amzn-Trace-Id": true, "Cf-Ray": true,
 }

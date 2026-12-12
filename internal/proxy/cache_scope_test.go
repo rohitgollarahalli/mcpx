@@ -68,7 +68,7 @@ func TestCache_KeyIncludesSubPathQueryAndHeaders(t *testing.T) {
 func TestCache_EveryForwardedHeaderIsInTheScope(t *testing.T) {
 	for _, h := range []string{"Authorization", "Cookie", "Forwarded", "Origin", "User-Agent", "Accept", "Accept-Language",
 		"Mcp-Protocol-Version", "Mcp-Session-Id", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip",
-		"X-Api-Key", "X-Tenant", "Sentry-Trace", "Idempotency-Key", "Sec-Fetch-Mode", "If-None-Match", "Referer"} {
+		"X-Api-Key", "X-Tenant", "Baggage", "Sentry-Trace", "Idempotency-Key", "Sec-Fetch-Mode", "If-None-Match", "Referer"} {
 		t.Run(h, func(t *testing.T) {
 			up := newCountingUpstream(t, okResult("x"))
 			gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
@@ -91,7 +91,7 @@ func TestCache_EveryForwardedHeaderIsInTheScope(t *testing.T) {
 // Only the documented skip list is left out of the scope: values of these
 // never split entries.
 func TestCache_SkipListHeadersDoNotSplitEntries(t *testing.T) {
-	for _, h := range []string{"Accept-Encoding", "Connection", "Content-Type", "Traceparent", "Tracestate", "B3", "Baggage",
+	for _, h := range []string{"Accept-Encoding", "Connection", "Content-Type", "Traceparent", "Tracestate", "B3",
 		"X-B3-Traceid", "X-B3-Spanid", "X-B3-Parentspanid", "X-B3-Sampled", "X-B3-Flags", "Keep-Alive", "Te", "Transfer-Encoding", "Upgrade", "Content-Length", "X-Request-Id", "X-Correlation-Id", "X-Amzn-Trace-Id", "Cf-Ray"} {
 		t.Run(h, func(t *testing.T) {
 			up := newCountingUpstream(t, okResult("x"))

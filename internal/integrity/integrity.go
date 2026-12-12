@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -70,9 +71,12 @@ type Store struct {
 	views map[string]map[string]*viewState
 	// bad holds, per pinned tool, the views whose latest list showed a
 	// schema that differs from the pin. A mark in any view blocks the tool
-	// for every view; only a clean list from the same view clears it, and
-	// nothing evicts it.
+	// for every view. A list from any tracked view that shows the pinned
+	// schema lifts every mark of the tool; a list that shows a changed one
+	// never does, and nothing evicts a mark.
 	bad map[string]map[string]bool
+	// capWarned is the servers whose maxViews limit was reported.
+	capWarned map[string]bool
 	// chains holds the names seen so far in unfinished paginated lists,
 	// keyed by server and the cursor that continues the chain.
 	chains map[string]chain
@@ -84,6 +88,16 @@ type Store struct {
 // defense in depth: a client past it is judged as a client that has not
 // listed (see CheckCallView), and its lists add no callable tools.
 const maxViews = 1024
+
+// hasControl reports whether s holds a control character (C0, DEL or C1).
+func hasControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			return true
+		}
+	}
+	return false
+}
 
 // overflowView is the view a mutation seen by an untracked client is recorded
 // under, so that it still blocks the tool for everyone.
@@ -114,7 +128,7 @@ const InvalidCursor = "\x00invalid"
 
 // NewStore returns a Store operating in the given mode.
 func NewStore(mode Mode) *Store {
-	return &Store{pins: make(map[string]string), views: make(map[string]map[string]*viewState), bad: make(map[string]map[string]bool),
+	return &Store{pins: make(map[string]string), views: make(map[string]map[string]*viewState), bad: make(map[string]map[string]bool), capWarned: make(map[string]bool),
 		chains: make(map[string]chain), mode: mode}
 }
 
@@ -191,11 +205,8 @@ func (s *Store) CheckPageView(server, view string, tools []json.RawMessage, curs
 				s.bad[k] = make(map[string]bool)
 			}
 			s.bad[k][markView] = true
-		} else if m := s.bad[k]; m != nil && vs != nil { // a client past the cap can only add marks
-			delete(m, markView)
-			if len(m) == 0 {
-				delete(s.bad, k)
-			}
+		} else if vs != nil { // a client past the cap can only add marks
+			delete(s.bad, k)
 		}
 	}
 	if vs != nil {
@@ -293,7 +304,9 @@ func (s *Store) CheckCallView(server, view, tool string) CallStatus {
 }
 
 // view returns the state of a view, creating it, or nil when the server
-// already has maxViews and this is not one of them. Callers hold s.mu.
+// already has maxViews and this is not one of them, or when the identity holds
+// a control character (the view and chain keys use NUL as a separator, so such
+// an identity is never tracked). Callers hold s.mu.
 func (s *Store) view(server, view string) *viewState {
 	vm := s.views[server]
 	if vm == nil {
@@ -303,7 +316,12 @@ func (s *Store) view(server, view string) *viewState {
 	if vs, ok := vm[view]; ok {
 		return vs
 	}
-	if len(vm) >= maxViews {
+	if len(vm) >= maxViews || hasControl(view) {
+		if len(vm) >= maxViews && !s.capWarned[server] {
+			s.capWarned[server] = true
+			slog.Warn("tool_integrity: more than the supported number of client identities listed tools on this server; clients past it are judged by the pinned baseline only",
+				"server", server, "limit", maxViews)
+		}
 		return nil
 	}
 	vs := &viewState{listed: make(map[string]bool)}

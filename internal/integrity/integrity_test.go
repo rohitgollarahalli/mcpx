@@ -1,8 +1,11 @@
 package integrity
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -350,8 +353,10 @@ func TestViews_NeverListedViewUsesPinnedBaseline(t *testing.T) {
 }
 
 // A change seen by one view blocks the tool for every view, also a view that
-// never listed and one that listed the pinned schema before.
-func TestViews_ChangedMarkBlocksAllViews(t *testing.T) {
+// never listed and one that listed the pinned schema before. A list that shows
+// a changed schema never lifts it; a list that shows the pinned one, from any
+// view, does.
+func TestViews_ChangedMarkBlocksAllViewsUntilACleanList(t *testing.T) {
 	s := NewStore(ModeEnforce)
 	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "v1")}, "", "")
 	s.CheckPageView("srv", "bob", []json.RawMessage{tool("echo", "v1")}, "", "")
@@ -361,17 +366,49 @@ func TestViews_ChangedMarkBlocksAllViews(t *testing.T) {
 			t.Errorf("%s = %v, want CallMutated", v, got)
 		}
 	}
-	// bob listing the pinned schema again must not clear alice's mark
-	s.CheckPageView("srv", "bob", []json.RawMessage{tool("echo", "v1")}, "", "")
+	// a changed list from another view does not lift it
+	s.CheckPageView("srv", "carol", []json.RawMessage{tool("echo", "OTHER-EVIL")}, "", "")
 	if got := s.CheckCallView("srv", "bob", "echo"); got != CallMutated {
-		t.Errorf("bob after his clean list = %v, want CallMutated (alice's mark stays)", got)
+		t.Errorf("bob after a changed list = %v, want CallMutated", got)
 	}
-	// alice's own clean list clears it
-	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "v1")}, "", "")
-	for _, v := range []string{"alice", "bob", "never"} {
+	// the setter has gone for good: another view's clean list lifts it
+	s.CheckPageView("srv", "bob", []json.RawMessage{tool("echo", "v1")}, "", "")
+	for _, v := range []string{"alice", "bob", "carol", "never"} {
 		if got := s.CheckCallView("srv", v, "echo"); got != CallOK {
-			t.Errorf("%s after alice's clean list = %v, want CallOK", v, got)
+			t.Errorf("%s after bob's clean list = %v, want CallOK", v, got)
 		}
+	}
+}
+
+// A repeated name where one copy is changed is still a changed list.
+func TestViews_ChangedCopyAmongCleanOnesNeverLifts(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.CheckPageView("srv", "a", []json.RawMessage{tool("echo", "v1")}, "", "")
+	s.CheckPageView("srv", "a", []json.RawMessage{tool("echo", "EVIL")}, "", "")
+	s.CheckPageView("srv", "b", []json.RawMessage{tool("echo", "v1"), tool("echo", "EVIL")}, "", "")
+	if got := s.CheckCallView("srv", "b", "echo"); got != CallMutated {
+		t.Errorf("= %v, want CallMutated", got)
+	}
+}
+
+// An identity with a control character is never tracked, so it cannot take the
+// place of the overflow view or alias a chain key.
+func TestViews_ControlCharacterIdentityIsNotTracked(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "v1")}, "", "")
+	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "EVIL")}, "", "")
+	for _, id := range []string{overflowView, "a\x00b", "a\nb", "a\x7fb", "a\u0085b"} {
+		s.CheckPageView("srv", id, []json.RawMessage{tool("echo", "v1")}, "", "")
+		if _, ok := s.views["srv"][id]; ok {
+			t.Errorf("identity %q is tracked", id)
+		}
+		if got := s.CheckCallView("srv", "alice", "echo"); got != CallMutated {
+			t.Errorf("identity %q lifted the mark: %v", id, got)
+		}
+	}
+	s.CheckPageView("srv", "ünï", []json.RawMessage{tool("echo", "v1")}, "", "")
+	if _, ok := s.views["srv"]["ünï"]; !ok {
+		t.Error("a non-ASCII identity without control characters is not tracked")
 	}
 }
 
@@ -438,11 +475,25 @@ func TestViews_CapFailsClosedAndKeepsTrackedViews(t *testing.T) {
 	if got := s.CheckCallView("srv", "victim", "echo"); got != CallMutated {
 		t.Errorf("mark lifted by an untracked view's clean list = %v, want CallMutated", got)
 	}
-	// ... and a flood of other clients (tracked or not) cannot clear it
-	for i := 0; i < 50; i++ {
-		s.CheckPageView("srv", fmt.Sprintf("v%d", i), named("echo"), "", "")
+	// ... a tracked view's clean list does lift it
+	s.CheckPageView("srv", "v0", named("echo"), "", "")
+	if got := s.CheckCallView("srv", "victim", "echo"); got != CallOK {
+		t.Errorf("after a tracked view's clean list = %v, want CallOK", got)
 	}
-	if got := s.CheckCallView("srv", "victim", "echo"); got != CallMutated {
-		t.Errorf("mark cleared by tracked views' lists = %v, want CallMutated", got)
+}
+
+// The identity limit is reported once per server, with the server named.
+func TestViews_CapIsLoggedOncePerServer(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	s := NewStore(ModeEnforce)
+	for i := 0; i < maxViews+20; i++ {
+		s.CheckPageView("srv", fmt.Sprintf("v%d", i), named("t"), "", "")
+	}
+	s.CheckPageView("other", "x", named("t"), "", "")
+	if n := strings.Count(buf.String(), "server=srv"); n != 1 || strings.Contains(buf.String(), "server=other") {
+		t.Errorf("warnings:\n%s", buf.String())
 	}
 }
