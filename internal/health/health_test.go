@@ -8,7 +8,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestHealthyBackend(t *testing.T) {
@@ -208,8 +211,8 @@ func TestProbeRedirectTargetHasNoSecrets(t *testing.T) {
 			}))
 			t.Cleanup(loop.Close)
 			st := NewChecker([]ServerInfo{{Name: "s", URL: loop.URL + "/base?apikey=SECRET-IN-URL"}}, "0").Check(context.Background()).Servers[0]
-			if st.Error == "" {
-				t.Fatalf("expected an error, got %+v", st)
+			if !st.Healthy {
+				t.Fatalf("a redirect is an answer, expected healthy, got %+v", st)
 			}
 			if strings.Contains(st.Error, "SECRET-IN-URL") || strings.Contains(st.Error, "apikey") {
 				t.Errorf("error leaks the redirect target: %q", st.Error)
@@ -225,5 +228,142 @@ func TestProbeFuncURLErrorHasNoSecrets(t *testing.T) {
 	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0").Check(context.Background()).Servers[0]
 	if strings.Contains(st.Error, "SECRET-IN-URL") || !strings.Contains(st.Error, "boom") {
 		t.Errorf("error = %q", st.Error)
+	}
+}
+
+// The probe never follows a redirect: the Location is chosen by the backend
+// (or whoever controls its reply) and the endpoint needs no credentials.
+func TestProbeDoesNotFollowRedirects(t *testing.T) {
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		for _, viaTransport := range []bool{false, true} {
+			var hits atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+			t.Cleanup(target.Close)
+			back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", target.URL+"/latest/meta-data")
+				w.WriteHeader(code)
+			}))
+			t.Cleanup(back.Close)
+			info := ServerInfo{Name: "s", URL: back.URL}
+			if viaTransport {
+				info.Transport = http.DefaultTransport
+			}
+			st := NewChecker([]ServerInfo{info}, "0").Check(context.Background()).Servers[0]
+			if hits.Load() != 0 {
+				t.Errorf("code %d transport=%v: the redirect target was requested", code, viaTransport)
+			}
+			if !st.Healthy {
+				t.Errorf("code %d transport=%v: %+v", code, viaTransport, st)
+			}
+		}
+	}
+}
+
+func TestCheckBoundsConcurrentProbes(t *testing.T) {
+	var cur, peak atomic.Int32
+	probe := func(ctx context.Context) error {
+		n := cur.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+		cur.Add(-1)
+		return nil
+	}
+	var infos []ServerInfo
+	for i := 0; i < 40; i++ {
+		infos = append(infos, ServerInfo{Name: "s", URL: "stdio:x", Probe: probe})
+	}
+	NewChecker(infos, "0").Check(context.Background())
+	if p := peak.Load(); p > maxConcurrentProbes || p < 2 {
+		t.Errorf("peak concurrent probes = %d, want 2..%d", p, maxConcurrentProbes)
+	}
+}
+
+func countingChecker(ttl time.Duration, delay time.Duration) (*Checker, *atomic.Int32) {
+	var n atomic.Int32
+	c := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:x", Probe: func(context.Context) error {
+		n.Add(1)
+		time.Sleep(delay)
+		return nil
+	}}}, "0")
+	c.SetCacheTTL(ttl)
+	return c, &n
+}
+
+func TestCachedReusesReportWithinTTL(t *testing.T) {
+	c, n := countingChecker(time.Hour, 0)
+	for i := 0; i < 20; i++ {
+		if _, err := c.Cached(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.Load() != 1 {
+		t.Errorf("probes = %d, want 1", n.Load())
+	}
+}
+
+func TestCachedRefreshesAfterTTL(t *testing.T) {
+	c, n := countingChecker(20*time.Millisecond, 0)
+	c.Cached(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	c.Cached(context.Background())
+	if n.Load() != 2 {
+		t.Errorf("probes = %d, want 2", n.Load())
+	}
+}
+
+func TestCachedSingleFlight(t *testing.T) {
+	c, n := countingChecker(0, 150*time.Millisecond) // no reuse: only the flight is shared
+	var wg sync.WaitGroup
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Cached(context.Background()); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n.Load() > 2 { // 30 goroutines start within the 150ms refresh; a straggler may start a second
+		t.Errorf("probes = %d for 30 concurrent callers", n.Load())
+	}
+}
+
+func TestCachedCallerCancelDoesNotPoisonTheReport(t *testing.T) {
+	c, n := countingChecker(time.Hour, 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { _, err := c.Cached(ctx); errc <- err }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	if err := <-errc; err == nil {
+		t.Error("cancelled caller got a report")
+	}
+	r, err := c.Cached(context.Background())
+	if err != nil || r.Status != "healthy" {
+		t.Errorf("next caller: %v %+v", err, r)
+	}
+	if n.Load() != 1 {
+		t.Errorf("probes = %d, want 1 (the refresh the first caller started)", n.Load())
+	}
+}
+
+func TestHandlerServesCachedReport(t *testing.T) {
+	c, n := countingChecker(time.Hour, 0)
+	h := c.Handler()
+	for i := 0; i < 10; i++ {
+		rec := httptest.NewRecorder()
+		h(rec, httptest.NewRequest("GET", "/health", nil))
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"status": "healthy"`) {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if n.Load() != 1 {
+		t.Errorf("probes = %d, want 1", n.Load())
 	}
 }

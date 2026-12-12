@@ -62,7 +62,29 @@ type Checker struct {
 	version   string
 	startTime time.Time
 	client    *http.Client
+
+	// cacheTTL is how long Handler reuses a report, so callers of /health
+	// (which needs no credentials by default) cannot make the gateway probe
+	// every backend on every request.
+	cacheTTL time.Duration
+	mu       sync.Mutex
+	cached   *Report
+	cachedAt time.Time
+	flight   chan struct{} // non-nil while a refresh runs; closed when it ends
 }
+
+const (
+	// DefaultCacheTTL is how long /health reuses a report.
+	DefaultCacheTTL = 3 * time.Second
+	// maxConcurrentProbes bounds the probes one check runs at once.
+	maxConcurrentProbes = 8
+	// refreshTimeout bounds one refresh whatever the probes do.
+	refreshTimeout = 15 * time.Second
+)
+
+// noRedirect makes a client return a 3xx reply as it is instead of following
+// it: the Location of a backend is not somewhere the gateway should go.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // NewChecker creates a Checker for the given backend servers.
 func NewChecker(servers []ServerInfo, version string) *Checker {
@@ -71,8 +93,10 @@ func NewChecker(servers []ServerInfo, version string) *Checker {
 		version:   version,
 		startTime: time.Now(),
 		client: &http.Client{
-			Timeout: 5 * time.Second,
+			Timeout:       5 * time.Second,
+			CheckRedirect: noRedirect,
 		},
+		cacheTTL: DefaultCacheTTL,
 	}
 }
 
@@ -80,11 +104,14 @@ func NewChecker(servers []ServerInfo, version string) *Checker {
 func (c *Checker) Check(ctx context.Context) Report {
 	statuses := make([]Status, len(c.servers))
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxConcurrentProbes)
 
 	for i, srv := range c.servers {
 		wg.Add(1)
 		go func(idx int, s ServerInfo) {
 			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			statuses[idx] = c.probe(ctx, s)
 		}(i, srv)
 	}
@@ -143,7 +170,7 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 
 	client := c.client
 	if srv.Transport != nil {
-		client = &http.Client{Timeout: c.client.Timeout, Transport: srv.Transport}
+		client = &http.Client{Timeout: c.client.Timeout, Transport: srv.Transport, CheckRedirect: noRedirect}
 	}
 	resp, err := client.Do(req)
 	latency := time.Since(start)
@@ -166,10 +193,74 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 	return status
 }
 
+// SetCacheTTL sets how long Handler reuses a report; zero or less turns the
+// reuse off (every request probes).
+func (c *Checker) SetCacheTTL(d time.Duration) {
+	c.mu.Lock()
+	c.cacheTTL = d
+	c.mu.Unlock()
+}
+
+// Cached returns a report no older than the cache TTL. Callers that arrive
+// while a refresh runs wait for it and share its report, so any number of
+// concurrent callers cause one round of probes. The refresh does not depend on
+// the context of the caller that started it; a caller whose context ends stops
+// waiting and gets ctx.Err().
+func (c *Checker) Cached(ctx context.Context) (Report, error) {
+	for {
+		c.mu.Lock()
+		if c.cacheTTL > 0 && c.cached != nil && time.Since(c.cachedAt) < c.cacheTTL {
+			r := *c.cached
+			c.mu.Unlock()
+			return r, nil
+		}
+		if c.flight == nil {
+			done := make(chan struct{})
+			c.flight = done
+			c.mu.Unlock()
+			go func() {
+				rctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+				defer cancel()
+				var r Report
+				defer func() { // also when a probe panics: nobody may wait for ever
+					c.mu.Lock()
+					if r.Status != "" {
+						c.cached, c.cachedAt = &r, time.Now()
+					}
+					c.flight = nil
+					c.mu.Unlock()
+					close(done)
+				}()
+				r = c.Check(rctx)
+			}()
+			continue
+		}
+		wait := c.flight
+		c.mu.Unlock()
+		select {
+		case <-wait:
+			// With the reuse off, the report that just finished is still the
+			// one this caller was waiting for.
+			c.mu.Lock()
+			if c.cached != nil {
+				r := *c.cached
+				c.mu.Unlock()
+				return r, nil
+			}
+			c.mu.Unlock()
+		case <-ctx.Done():
+			return Report{}, ctx.Err()
+		}
+	}
+}
+
 // Handler returns an http.HandlerFunc for the deep health endpoint.
 func (c *Checker) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		report := c.Check(r.Context())
+		report, err := c.Cached(r.Context())
+		if err != nil {
+			return // the client went away
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		switch report.Status {
