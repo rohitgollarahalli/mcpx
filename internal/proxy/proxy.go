@@ -71,6 +71,10 @@ type Backend struct {
 	Proxy  *httputil.ReverseProxy // http/sse transports
 	Stdio  *stdio.Client          // stdio transport
 	Config config.ServerConfig
+
+	// secrets are what a redirect from this backend must not repeat to a
+	// client (query pairs and password of its URL); nil when there are none.
+	secrets *urlSecrets
 }
 
 // replyFlushInterval is the reverse proxies' FlushInterval. It is a variable
@@ -281,7 +285,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// ModifyResponse feeds the circuit breaker (5xx = failure),
 			// inspects tools/list and applies the size limits.
 			p.ModifyResponse = g.modifyResponse
-			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc}
+			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc, secrets: newURLSecrets(sc.URL)}
 		case "stdio":
 			if sm == nil {
 				return nil, fmt.Errorf("server %q: stdio transport requires a stdio manager", sc.Name)
@@ -1121,6 +1125,11 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		cors.MarkUpstreamChallenge(resp.Request.Context())
 	}
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	if info != nil {
+		if b := g.servers[info.server]; b != nil {
+			b.secrets.cleanLocation(resp.Header)
+		}
+	}
 	// The headers are here. An event stream is free of request_timeout from
 	// now on; for any other reply the rest of the time applies to its body.
 	if info != nil && info.reply != nil {
