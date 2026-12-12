@@ -238,8 +238,9 @@ func TestPathParameterCannotEscapeItsSegment(t *testing.T) {
 // other value is sent escaped inside its one segment.
 func TestPathParameterDotPartShapes(t *testing.T) {
 	refuse := []string{"..", ".", "../x", "x/..", "a/../b", "a/./b", "./x", "x/.", "..\\x", "a\\..\\b", "a/..\\b",
-		"%2e%2e", "%2E%2E/x", "a/%2e%2e/b", "..%2f", "%2e%2e%5cx", "../../admin/secrets", "a/../../admin?x=1", "/..", "\\.."}
-	pass := []string{"1", "abc", "a/b", "v1.2", "a.b", "...", "a..b", "..a", "a..", ".hidden", "%41", "a b", "é", "a/b/c",
+		"%2e%2e", "%2E%2E/x", "a/%2e%2e/b", "..%2f", "%2e%2e%5cx", "../../admin/secrets", "a/../../admin?x=1", "/..", "\\..",
+		"...", ".. ", " ..", "..;", "..;x=1", "a/..;/b", "..\x00", "x\x01y", "\uff0e\uff0e", "a/\uff0e\uff0e/b", "\uff0f", "\uff3c"}
+	pass := []string{"1", "abc", "a/b", "v1.2", "a.b", "a...b", "a..b", "..a", "a..", ".hidden", "%41", "a b", "é", "a/b/c",
 		"1.0", "a\\b", "x//y", "-..", "..-", "%2e%2ea", "a%2fb"}
 	if len(refuse) < 15 || len(pass) < 15 {
 		t.Fatal("shape table too small")
@@ -533,5 +534,79 @@ func TestHandlerTransportBehindReverseProxy(t *testing.T) {
 	up.respond = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) }
 	if code, _, _ := callTool(t, rp, "getPet", map[string]any{"petId": "42"}); code != http.StatusBadGateway {
 		t.Errorf("upstream failure status not propagated through the proxy: %d", code)
+	}
+}
+
+func specWith(t *testing.T, path string) *Spec {
+	t.Helper()
+	sp, err := Parse([]byte(`{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"` + path + `":{"get":{"operationId":"get","parameters":[
+	  {"name":"a","in":"path","required":true,"schema":{"type":"string"}},
+	  {"name":"b","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"ok"}}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sp
+}
+
+// Two layers refuse a dot segment and each must be needed by some input:
+// a value that is a dot segment by itself (per-value check), and values that
+// are harmless alone but join into one through the template (final path check).
+func TestPathLayersEachNeeded(t *testing.T) {
+	up := newUpstream(t)
+	joined := func(path string, a, b string) bool { // true = refused without a request
+		s, err := New(specWith(t, path), Options{Name: "x", BaseURL: up.srv.URL + "/v1", Version: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := up.count()
+		_, _, res := callTool(t, s, "get", map[string]any{"a": a, "b": b})
+		return res.IsError && up.count() == before
+	}
+	for _, c := range []struct {
+		path, a, b string
+		refused    bool
+	}{
+		{"/d/{a}.{b}", "x/", "/", true},   // x/ + . + /  -> x/./  (only the final check sees it)
+		{"/d/{a}{b}", "x/.", "./y", true}, // x/. + ./y   -> x/../y
+		{"/d/{a}{b}", "x/", "..", true},   // ".." alone is refused per value
+		{"/d/{a}/{b}", "x", "ok", false},
+		{"/d/{a}.{b}", "x", "y", false},
+		{"/d/{a}.{b}", "x/", "y", false},
+	} {
+		if got := joined(c.path, c.a, c.b); got != c.refused {
+			t.Errorf("%s with a=%q b=%q: refused=%v, want %v", c.path, c.a, c.b, got, c.refused)
+		}
+	}
+}
+
+// Replies to a call that never reached the API carry NotSentHeader, so the
+// gateway can tell them from the API answering; a call that was sent does not.
+func TestNotSentMarker(t *testing.T) {
+	up := newUpstream(t)
+	s := newServer(t, up, nil)
+	call := func(body string) http.Header {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		return rec.Header()
+	}
+	mk := func(name, args string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+	}
+	for name, body := range map[string]string{
+		"unknown tool":     mk("nope", `{}`),
+		"bad params":       `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"x"}`,
+		"dot segment":      mk("getPet", `{"petId":".."}`),
+		"missing argument": mk("getPet", `{}`),
+	} {
+		if call(body).Get(NotSentHeader) == "" {
+			t.Errorf("%s: no marker", name)
+		}
+	}
+	if h := call(mk("getPet", `{"petId":"1"}`)); h.Get(NotSentHeader) != "" {
+		t.Error("a call that was sent is marked")
+	}
+	up.respond = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }
+	if h := call(mk("getPet", `{"petId":"1"}`)); h.Get(NotSentHeader) != "" {
+		t.Error("an API 404 is marked as not sent")
 	}
 }

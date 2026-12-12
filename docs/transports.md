@@ -198,8 +198,8 @@ How operations map to tools:
 
 The integration is hardened in a few ways:
 
-- Path parameters are escaped into a single segment, and a value with a `.` or `..` part (split on `/` and `\`, as written or once percent-decoded) is refused as an argument error, so `../` can't reach another endpoint. A value such as `a/b` or `v1.2` is sent (as `a%2Fb`, `v1.2`).
-- A header argument with a control character other than tab (or DEL) is refused as an argument error; so is anything the gateway cannot send, which is a tool error and does not count toward the circuit breaker.
+- Path parameters are escaped into a single segment, and a value with a dot part is refused as an argument error, so `../` can't reach another endpoint. A part is what is left after splitting on `/` and `\`, as written or once percent-decoded; it counts as a dot part when it is `.`, `..`, or made only of dots and spaces (`...`, `.. `), also with a `;parameter` tail (`..;x`). A value with a control character (a NUL, say), or with a character that normalises to a dot or slash (a fullwidth `．．`), is refused too, and so is a path that is a dot segment only once the values are joined through the template (`/d/{a}.{b}` with `a=x/`, `b=/`). A value such as `a/b` or `v1.2` is sent (as `a%2Fb`, `v1.2`).
+- A header argument with a control character other than tab (or DEL) is refused as an argument error; so is anything the gateway cannot send. Such a call is a tool error that never contacted the API: it counts neither as a success nor as a failure for the circuit breaker, and a half-open circuit keeps waiting for a real probe.
 - Injected headers always override tool arguments.
 - Redirects to another host are not followed, so credentials can't leak.
 - Unknown arguments are rejected instead of silently dropped.

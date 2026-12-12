@@ -1145,6 +1145,17 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		if b := g.servers[info.server]; b != nil {
 			b.secrets.cleanLocation(resp.Header)
 		}
+	}	// The in-process openapi server marks a reply to a call it refused before
+	// contacting the API. Such a reply says nothing about the API: it is neither
+	// a success nor a failure for the circuit breaker (a half-open probe that
+	// got it gives its slot back when the request ends). Only an openapi server
+	// is believed, and the marker never reaches a client.
+	notSent := resp.Header.Get(openapi.NotSentHeader) != ""
+	resp.Header.Del(openapi.NotSentHeader)
+	if info != nil && notSent {
+		if b := g.servers[info.server]; b == nil || b.Config.Transport != "openapi" {
+			notSent = false
+		}
 	}
 	// The headers are here. An event stream is free of request_timeout from
 	// now on; for any other reply the rest of the time applies to its body.
@@ -1181,7 +1192,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// body is in (or the body is empty), a failure when the body broke off
 	// before that. If the body of a probe that succeeded then stalls or is
 	// cut for its size, bodyFailed opens the circuit again.
-	if info != nil && info.blockReason == "" {
+	if info != nil && info.blockReason == "" && !notSent {
 		if br := g.breakers.Get(info.server); br != nil {
 			w := info.reply
 			switch {
