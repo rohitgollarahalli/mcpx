@@ -171,3 +171,34 @@ func TestTrip(t *testing.T) {
 		t.Fatal("Trip on an open breaker is not a new trip")
 	}
 }
+
+// A probe that ends with no verdict gives its slot back, so the next request
+// can probe; outside half-open Release does nothing.
+func TestReleaseFreesHalfOpenProbeSlot(t *testing.T) {
+	now := time.Unix(0, 0)
+	b := New(Config{FailureThreshold: 1, Cooldown: time.Second, HalfOpenMax: 1})
+	b.now = func() time.Time { return now }
+	b.RecordFailure()
+	now = now.Add(2 * time.Second)
+	if !b.Allow() || b.Allow() {
+		t.Fatal("want exactly one probe admitted")
+	}
+	b.Release()
+	if !b.Allow() {
+		t.Fatal("slot not released")
+	}
+	if b.State() != StateHalfOpen {
+		t.Fatalf("state = %v, want half-open", b.State())
+	}
+	b.Release()
+	b.Release() // must not go negative and admit extra probes
+	if !b.Allow() || b.Allow() {
+		t.Fatal("probes counter went wrong after extra Release")
+	}
+	c := New(Config{FailureThreshold: 3})
+	c.Release()
+	c.RecordFailure()
+	if c.State() != StateClosed {
+		t.Fatal("Release changed a closed breaker")
+	}
+}

@@ -87,6 +87,18 @@ func (b *Breaker) Allow() bool {
 	}
 }
 
+// Release gives back the probe slot of a request that ended with no verdict
+// on the backend (the client left, or the request failed before it reached
+// the backend). Without it a half-open breaker whose only probe ended that way
+// would admit no other probe, ever. It does nothing unless half-open.
+func (b *Breaker) Release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state == StateHalfOpen && b.probes > 0 {
+		b.probes--
+	}
+}
+
 // RecordSuccess closes the breaker (from half-open) or resets the failure
 // streak (while closed).
 func (b *Breaker) RecordSuccess() {

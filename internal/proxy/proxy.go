@@ -224,8 +224,14 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 				nr := noReply(r.Context(), err)
 				// A body that ran out of time was counted when it happened.
-				if (nr == nil || !nr.body) && backendFault(r, err, nr, inProcess) {
-					g.recordBackendFailure(serverName)
+				if nr == nil || !nr.body {
+					if backendFault(r, err, nr, inProcess) {
+						g.recordBackendFailure(serverName)
+					} else if br := g.breakers.Get(serverName); br != nil {
+						// No verdict on the backend: a half-open probe
+						// must not keep its slot.
+						br.Release()
+					}
 				}
 				if nr != nil {
 					writeNoReply(w, r, nr)
