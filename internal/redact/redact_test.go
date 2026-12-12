@@ -1,6 +1,9 @@
 package redact_test
 
 import (
+	"errors"
+	"fmt"
+	"net/url"
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/redact"
@@ -93,5 +96,31 @@ func TestInTextQuotedURLWithSpaceOrQuote(t *testing.T) {
 		if got := redact.InText(in); got != want {
 			t.Errorf("InText(%q)\n got %q\nwant %q", in, got, want)
 		}
+	}
+}
+
+func TestErr(t *testing.T) {
+	ue := func(raw string) error {
+		return &url.Error{Op: "Get", URL: raw, Err: errors.New("stopped after 10 redirects")}
+	}
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"relative":       {ue("/x?apikey=SECRET"), `Get "/x": stopped after 10 redirects`},
+		"empty query":    {ue("/x?"), `Get "/x": stopped after 10 redirects`},
+		"query only":     {ue("?apikey=SECRET"), `Get "": stopped after 10 redirects`},
+		"absolute":       {ue("http://u:p@h:1/x?k=SECRET#f"), `Get "http://h:1/x": stopped after 10 redirects`},
+		"wrapped":        {fmt.Errorf("probe: %w", ue("/x?k=SECRET")), `Get "/x": stopped after 10 redirects`},
+		"unparsable":     {ue("http://h/a b%zz?k=SECRET"), `Get "<invalid URL>": stopped after 10 redirects`},
+		"url in cause":   {&url.Error{Op: "Get", URL: "http://h/", Err: errors.New("see http://u:p@o/x?k=SECRET now")}, `Get "http://h/": see http://o/x now`},
+		"plain text":     {errors.New("dial tcp 127.0.0.1:1: refused"), "dial tcp 127.0.0.1:1: refused"},
+		"plain with url": {errors.New("fetch http://u:p@h/x?k=SECRET failed"), "fetch http://h/x failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := redact.Err(c.err); got != c.want {
+				t.Errorf("Err = %q, want %q", got, c.want)
+			}
+		})
 	}
 }

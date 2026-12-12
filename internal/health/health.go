@@ -126,7 +126,7 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 
 	if srv.Probe != nil {
 		if err := srv.Probe(ctx); err != nil {
-			status.Error = redact.InText(err.Error())
+			status.Error = redact.Err(err)
 			return status
 		}
 		status.Healthy = true
@@ -151,7 +151,7 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 
 	if err != nil {
 		// The error of the client quotes the URL, which may carry a key.
-		status.Error = redact.InText(fmt.Sprintf("unreachable: %v", err))
+		status.Error = "unreachable: " + redact.Err(err)
 		return status
 	}
 	defer resp.Body.Close()

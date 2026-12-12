@@ -3,6 +3,8 @@
 package redact
 
 import (
+	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -98,4 +100,27 @@ func InText(s string) string {
 	}
 	b.WriteString(s[pos:])
 	return b.String()
+}
+
+// Err is the text of err with any URL it quotes cleaned. The URL of a
+// *url.Error (what an HTTP client returns) is parsed and printed without
+// userinfo, query and fragment, so a redirect target such as "/x?apikey=..."
+// is cleaned too, which InText cannot recognise as a URL. An unparsable URL is
+// left out. Other text goes through InText.
+func Err(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		cleaned := &url.Error{Op: ue.Op, URL: safeURL(ue.URL), Err: errors.New(InText(ue.Err.Error()))}
+		return cleaned.Error()
+	}
+	return InText(err.Error())
+}
+
+func safeURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid URL>"
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
 }

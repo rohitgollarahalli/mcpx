@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -183,6 +184,43 @@ func TestProbeErrorHasNoURLSecrets(t *testing.T) {
 func TestProbeFuncErrorHasNoURLSecrets(t *testing.T) {
 	probe := func(context.Context) error {
 		return errors.New(`Get "http://svc:SECRET-IN-URL@h.example/x?apikey=SECRET-IN-URL": boom`)
+	}
+	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0").Check(context.Background()).Servers[0]
+	if strings.Contains(st.Error, "SECRET-IN-URL") || !strings.Contains(st.Error, "boom") {
+		t.Errorf("error = %q", st.Error)
+	}
+}
+
+// A backend that answers the probe with a redirect whose target repeats a key
+// must not get it printed in the error, relative or absolute target alike.
+func TestProbeRedirectTargetHasNoSecrets(t *testing.T) {
+	for name, loc := range map[string]string{
+		"relative":          "/x?apikey=SECRET-IN-URL",
+		"relative no slash": "x?apikey=SECRET-IN-URL",
+		"query only":        "?apikey=SECRET-IN-URL",
+		"absolute":          "http://u:SECRET-IN-URL@other.example/x?apikey=SECRET-IN-URL#SECRET-IN-URL",
+		"protocol relative": "//u:SECRET-IN-URL@other.example/x?apikey=SECRET-IN-URL",
+	} {
+		t.Run(name, func(t *testing.T) {
+			loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", loc)
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(loop.Close)
+			st := NewChecker([]ServerInfo{{Name: "s", URL: loop.URL + "/base?apikey=SECRET-IN-URL"}}, "0").Check(context.Background()).Servers[0]
+			if st.Error == "" {
+				t.Fatalf("expected an error, got %+v", st)
+			}
+			if strings.Contains(st.Error, "SECRET-IN-URL") || strings.Contains(st.Error, "apikey") {
+				t.Errorf("error leaks the redirect target: %q", st.Error)
+			}
+		})
+	}
+}
+
+func TestProbeFuncURLErrorHasNoSecrets(t *testing.T) {
+	probe := func(context.Context) error {
+		return &url.Error{Op: "Get", URL: "/x?apikey=SECRET-IN-URL", Err: errors.New("boom")}
 	}
 	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0").Check(context.Background()).Servers[0]
 	if strings.Contains(st.Error, "SECRET-IN-URL") || !strings.Contains(st.Error, "boom") {
