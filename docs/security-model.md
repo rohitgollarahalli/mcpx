@@ -47,7 +47,7 @@ mcpx does **not**:
 
 ## Tool result scan
 
-A `tools/call` result is text the model reads, which makes it the usual path for indirect prompt injection (a web page, ticket or file that carries hidden Unicode or instructions). With `inspection.tool_results` on, the gateway scans every `tools/call` reply on every transport (HTTP, SSE, stdio, OpenAPI):
+A `tools/call` result is text the model reads, which makes it the usual path for indirect prompt injection (a web page, ticket or file that carries hidden Unicode or instructions). With `inspection.tool_results` on, the gateway scans every `tools/call` reply on every transport (HTTP, SSE, stdio, OpenAPI): With `tool_results` on, requests are parsed as strictly as with the rest of inspection: a request with duplicate or case-variant keys in its envelope, a batch or a byte order mark is refused with `400`.
 
 | Mode | Effect |
 |---|---|
