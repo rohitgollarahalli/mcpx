@@ -217,6 +217,20 @@ func TestGateway_BreakerIgnoresRequestShapingErrors(t *testing.T) {
 			t.Fatalf("backend was contacted %d times", n)
 		}
 	})
+	t.Run("refused paths and bodies", func(t *testing.T) {
+		gw := build(t, nil)
+		for i := 0; i < 2*threshold; i++ {
+			gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp/up/%2e%2e/x", strings.NewReader(`{}`)))
+			rec := httptest.NewRecorder()
+			gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`[{}]`)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("batch: status %d", rec.Code)
+			}
+		}
+		if rec := callOnce(gw); rec.Code == http.StatusServiceUnavailable {
+			t.Fatalf("breaker opened by refused requests: %s", rec.Body.String())
+		}
+	})
 	t.Run("unsupported methods", func(t *testing.T) {
 		gw := build(t, nil)
 		for i := 0; i < 2*threshold; i++ {

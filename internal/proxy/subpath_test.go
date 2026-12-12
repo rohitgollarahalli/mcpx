@@ -281,8 +281,32 @@ func TestAuditPathIsBounded(t *testing.T) {
 	if len(es) != 1 {
 		t.Fatalf("entries: %v", es)
 	}
-	if p, _ := es[0]["path"].(string); len(p) == 0 || len(p) > 600 {
-		t.Fatalf("path length = %d, want 1..600", len(p))
+	if p, _ := es[0]["path"].(string); p != "/"+strings.Repeat("a", 511)+"..." {
+		t.Fatalf("path = %.20q (len %d), want the first 512 bytes and \"...\"", p, len(p))
+	}
+	// A path of exactly 512 bytes is logged whole.
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/mcp/up/"+strings.Repeat("b", 511), nil))
+	es = read()
+	if p, _ := es[1]["path"].(string); p != "/"+strings.Repeat("b", 511) {
+		t.Fatalf("512-byte path = len %d", len(p))
+	}
+	// One byte more is cut.
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/mcp/up/"+strings.Repeat("c", 512), nil))
+	es = read()
+	if p, _ := es[2]["path"].(string); p != "/"+strings.Repeat("c", 511)+"..." {
+		t.Fatalf("513-byte path = len %d", len(p))
+	}
+}
+
+// http_method is set for a POST whose body is JSON but names no method.
+func TestAuditHTTPMethodForBodyWithoutMethod(t *testing.T) {
+	srv, _ := newRecordingBackend(t)
+	gw, read := auditGateway(t, srv.URL, inspMode{nil, integrity.ModeOff})
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`{"confirm":true}`)))
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)))
+	es := read()
+	if len(es) != 2 || es[0]["http_method"] != "POST" || es[1]["http_method"] != nil {
+		t.Fatalf("entries = %v", es)
 	}
 }
 
@@ -331,5 +355,17 @@ func TestBackendURLSecretsInGatewayOutput(t *testing.T) {
 	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp/up", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)))
 	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), secret) {
 		t.Errorf("down backend: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A secret in the path of a URL is not recognised and is shown as written
+// (docs/configuration.md says so).
+func TestSecretInURLPathIsShownAsWritten(t *testing.T) {
+	cfg := &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: "http://127.0.0.1:1/mcp/TOKEN-IN-PATH/sse", Transport: "http"}}}
+	gw := newGatewayFromConfig(t, cfg, integrity.ModeOff)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/servers", nil))
+	if !strings.Contains(rec.Body.String(), "/mcp/TOKEN-IN-PATH/sse") {
+		t.Errorf("/servers = %s", rec.Body.String())
 	}
 }
