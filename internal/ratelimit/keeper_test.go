@@ -46,3 +46,22 @@ func TestKeeper_SameSettingsSameGlobalBucket(t *testing.T) {
 		t.Error("burst 0 and 1 are the same bucket")
 	}
 }
+
+// With tool_rps and tool_burst unset the per-tool buckets are built from rps
+// and burst, so changing those starts them full again; changing only the
+// global bucket's settings when tool_rps is set does not.
+func TestKeeper_ToolBucketsFallBackToGlobalSettings(t *testing.T) {
+	k := NewKeeper()
+	cfg := config.RateLimitConfig{Enabled: true, RPS: 0.001, Burst: 1, PerTool: true}
+	a := k.For(cfg)
+	if !a.getToolLimiter("t").Allow() || a.getToolLimiter("t").Allow() {
+		t.Fatal("bucket should hold one token")
+	}
+	if k.For(cfg).getToolLimiter("t").Allow() {
+		t.Error("unchanged settings refilled the tool bucket")
+	}
+	cfg.RPS = 0.002
+	if !k.For(cfg).getToolLimiter("t").Allow() {
+		t.Error("rps changed with tool_rps unset: the tool bucket should start full")
+	}
+}

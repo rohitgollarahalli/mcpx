@@ -141,32 +141,10 @@ func main() {
 	// MCP sessions on it) running.
 	sm := stdio.NewManager()
 
-	// Build the initial handler and wrap it in a reloadable shell.
-	// On reload, we atomically swap the inner handler — new requests see
-	// the new config, in-flight requests finish against the old one.
-	limiters := ratelimit.NewKeeper()
-	initialHandler, initialAudit := buildHandlerWith(cfg, mc, ts, bm, sm, cs, limiters)
-	reloadable := newReloadableHandler(initialHandler)
-
-	// rl owns the reload state: the swappable handler, the live audit logger
-	// (closed when retired, guarded by its own mutex because reload runs on
-	// the SIGHUP and watch goroutines while the final Close runs on main) and
-	// the guards for stale loads. The listen address is captured from the
-	// initial config; changing it requires a restart.
-	rl := &reloader{
-		handler:        reloadable,
-		mc:             mc,
-		ts:             ts,
-		bm:             bm,
-		sm:             sm,
-		cs:             cs,
-		limiters:       limiters,
-		currentAudit:   initialAudit,
-		initialListen:  cfg.Listen,
-		initialTracing: initialTracing,
-		lastApplied:    cfg.LoadStarted(),
-		authWasOn:      authOn(cfg),
-	}
+	// Build the initial handler in a reloadable shell (see newReloader).
+	rl := newReloader(cfg, mc, ts, bm, sm, cs, initialTracing)
+	reloadable := rl.handler
+	initialAudit := rl.currentAudit
 
 	// Build HTTP server against the reloadable wrapper.
 	// Every request's context comes from requestsCtx, so a shutdown can end
@@ -819,6 +797,34 @@ func versionString() string {
 		return "mcpx dev"
 	}
 	return fmt.Sprintf("mcpx v%s (commit %s, built %s)", version, commit, date)
+}
+
+// newReloader builds the initial handler for cfg in a reloadable shell and
+// the reloader that owns it. On reload the inner handler is swapped
+// atomically: new requests see the new config, in-flight requests finish
+// against the old one. Rate-limit bucket state is kept across reloads by the
+// reloader's Keeper. The reloader owns the reload state: the swappable handler,
+// the live audit logger (closed when retired, guarded by its own mutex because
+// reload runs on the SIGHUP and watch goroutines while the final Close runs on
+// main) and the guards for stale loads. The listen address is captured from
+// cfg; changing it requires a restart.
+func newReloader(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store, initialTracing bool) *reloader {
+	limiters := ratelimit.NewKeeper()
+	initialHandler, initialAudit := buildHandlerWith(cfg, mc, ts, bm, sm, cs, limiters)
+	return &reloader{
+		handler:        newReloadableHandler(initialHandler),
+		mc:             mc,
+		ts:             ts,
+		bm:             bm,
+		sm:             sm,
+		cs:             cs,
+		limiters:       limiters,
+		currentAudit:   initialAudit,
+		initialListen:  cfg.Listen,
+		initialTracing: initialTracing,
+		lastApplied:    cfg.LoadStarted(),
+		authWasOn:      authOn(cfg),
+	}
 }
 
 // reloader applies freshly loaded configs to the running gateway: it
