@@ -107,3 +107,35 @@ func TestLocationSecretLengthBoundary(t *testing.T) {
 		}
 	}
 }
+
+// What the Location cleaning does not cover, as docs/configuration.md says:
+// the body of a redirect and the Refresh, Content-Location and Link headers
+// are passed on as the backend sent them, and a secret that comes back
+// encoded again is not recognised.
+func TestRedirectBodyAndOtherHeadersAreNotCleaned(t *testing.T) {
+	const secret = "SECRET-LOCATION"
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/x?token=%2553ECRET-LOCATION") // encoded twice
+		w.Header().Set("Refresh", "0; url=/x?apikey="+secret)
+		w.Header().Set("Content-Location", "/x?apikey="+secret)
+		w.Header().Set("Link", "</x?apikey="+secret+">; rel=next")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		w.Write([]byte(`<a href="/x?apikey=` + secret + `">moved</a>`))
+	}))
+	t.Cleanup(backend.Close)
+	cfg := &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: backend.URL + "/base?apikey=" + secret, Transport: "http"}}}
+	gw := newGatewayFromConfig(t, cfg, integrity.ModeOff)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mcp/up/y", nil))
+	if got := rec.Header().Get("Location"); got != "/x?token=%2553ECRET-LOCATION" {
+		t.Errorf("Location = %q", got)
+	}
+	for _, h := range []string{"Refresh", "Content-Location", "Link"} {
+		if !strings.Contains(rec.Header().Get(h), secret) {
+			t.Errorf("%s was changed: %q", h, rec.Header().Get(h))
+		}
+	}
+	if !strings.Contains(rec.Body.String(), secret) {
+		t.Errorf("redirect body was changed: %q", rec.Body.String())
+	}
+}
