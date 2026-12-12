@@ -458,16 +458,18 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: auth.ClientFrom(r.Context()), ClientIP: g.clients.IP(r)}
 	// Only the MCP transport methods are forwarded, and only to a plain path
 	// under the configured URL (see subPathProblem).
+	entry.Path = auditPath("/" + subPathOf(parts))
 	if !methodAllowed(r.Method) {
+		entry.HTTPMethod = r.Method
 		w.Header().Set("Allow", allowedMethods)
 		g.refuseRequest(w, entry, "method not allowed", http.StatusMethodNotAllowed, httperr.CodeMethodNotAllowed, start)
 		return
 	}
 	if reason := subPathProblem(strings.TrimPrefix(r.URL.EscapedPath(), "/mcp/")); reason != "" {
+		entry.HTTPMethod = r.Method
 		g.refuseRequest(w, entry, reason, http.StatusBadRequest, httperr.CodeBadRequest, start)
 		return
 	}
-	entry.Path = auditPath("/" + subPathOf(parts))
 	body, tooBig, err := readRequestBody(w, r, g.limits.MaxRequestBytes)
 	if tooBig {
 		g.refuseTooLarge(w, r, sn, start)

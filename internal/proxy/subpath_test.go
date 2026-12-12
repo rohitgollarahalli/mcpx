@@ -417,3 +417,21 @@ func TestPathRefusesNFKCLookAlikes(t *testing.T) {
 		t.Fatalf("backend was contacted: %v", got)
 	}
 }
+
+// A refused request is audited with what was asked for.
+func TestRefusalEntriesCarryPathAndMethod(t *testing.T) {
+	srv, _ := newRecordingBackend(t)
+	gw, read := auditGateway(t, srv.URL, inspMode{nil, integrity.ModeOff})
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodDelete, "/mcp/up/%2e%2e/admin", nil))
+	gw.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/mcp/up/p", nil))
+	es := read()
+	if len(es) != 2 {
+		t.Fatalf("entries = %v", es)
+	}
+	if es[0]["path"] != "/../admin" || es[0]["http_method"] != "DELETE" {
+		t.Errorf("path refusal entry = %v", es[0])
+	}
+	if es[1]["path"] != "/p" || es[1]["http_method"] != "PUT" {
+		t.Errorf("method refusal entry = %v", es[1])
+	}
+}
