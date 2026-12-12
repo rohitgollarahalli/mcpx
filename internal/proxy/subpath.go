@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"net/url"
 	"strings"
 	"unicode/utf8"
 )
@@ -59,10 +58,7 @@ func segmentProblem(seg string) string {
 		if reason := decodedSegmentProblem(s); reason != "" {
 			return reason
 		}
-		d, err := url.PathUnescape(s)
-		if err != nil {
-			return "invalid percent-encoding in path"
-		}
+		d := lenientUnescape(s)
 		if d == s {
 			return ""
 		}
@@ -71,6 +67,40 @@ func segmentProblem(seg string) string {
 		}
 		s = d
 	}
+}
+
+// lenientUnescape decodes every valid %XX and leaves a "%" that is not
+// followed by two hex digits as it is. A later hop that decodes the path again
+// may be this lenient, so a stray "%" must not stop the check: a literal
+// percent sign ("100%25") is fine, while "%252e%252e" is still seen as "..".
+func lenientUnescape(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]) {
+			b.WriteByte(unhex(s[i+1])<<4 | unhex(s[i+2]))
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func unhex(c byte) byte {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0'
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10
+	}
+	return c - 'A' + 10
 }
 
 func decodedSegmentProblem(s string) string {

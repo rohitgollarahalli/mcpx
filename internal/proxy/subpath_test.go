@@ -76,7 +76,17 @@ func TestSubPathShapes(t *testing.T) {
 		{"encoded dot-dot at end", "/mcp/up/a/%2e%2e", ""},
 		{"literal dot-dot", "/mcp/up/a/../x", ""},
 		{"three dots", "/mcp/up/.../x", ""},
-		{"invalid second-level encoding", "/mcp/up/%25zz", ""},
+		{"stray percent after decoding", "/mcp/up/%25zz", "/base/%25zz"},
+		{"literal percent at end", "/mcp/up/100%25", "/base/100%25"},
+		{"literal percent in the middle", "/mcp/up/50%25off", "/base/50%25off"},
+		{"lone literal percent", "/mcp/up/%25", "/base/%25"},
+		{"percent and one hex digit at the end", "/mcp/up/%254", "/base/%254"},
+		{"double encoded letter", "/mcp/up/%2541", "/base/%2541"},
+		{"double encoded letter inside a name", "/mcp/up/a%252541b", "/base/a%252541b"},
+		{"triple encoded dot-dot", "/mcp/up/%25252e%25252e/x", ""},
+		{"percent then encoded slash", "/mcp/up/100%25%252f", ""},
+		{"stray percent before an encoded dot-dot", "/mcp/up/%25zz%252e%252e", "/base/%25zz%252e%252e"},
+		{"encoded dot-dot after a percent segment", "/mcp/up/%25zz/%252e%252e", ""},
 		{"encoded too many times", "/mcp/up/" + "%" + strings.Repeat("25", 6) + "61", ""},
 		{"literal dot", "/mcp/up/./x", ""},
 		{"empty segment", "/mcp/up/a//b", ""},
@@ -111,8 +121,15 @@ func TestSubPathShapes(t *testing.T) {
 					if len(got) != 0 {
 						t.Fatalf("backend was contacted: %v (status %d)", got, rec.Code)
 					}
-					if rec.Code != http.StatusBadRequest && (rec.Code < 300 || rec.Code > 399) {
-						t.Fatalf("status = %d, want a refusal", rec.Code)
+					// The mux itself redirects a literal ./.. or // before the
+					// gateway sees it; every other refusal is the gateway's 400.
+					want := http.StatusBadRequest
+					switch s.name {
+					case "literal dot-dot", "literal dot", "empty segment":
+						want = http.StatusTemporaryRedirect
+					}
+					if rec.Code != want {
+						t.Fatalf("status = %d, want %d", rec.Code, want)
 					}
 					return
 				}
