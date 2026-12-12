@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -122,5 +123,31 @@ func TestCache_ObjectAndArrayArgumentsDoNotCollide(t *testing.T) {
 		if got := cachedCall(t, gw, "/mcp/up/", p[0], nil); got != "hit" {
 			t.Errorf("repeat of %s = %q, want hit", p[0], got)
 		}
+	}
+}
+
+// A JSON reply that arrives in parts is cached (#227) and the entry is still
+// scoped by request headers: the same call with another Authorization does not
+// get it, an identical repeat does.
+func TestCache_PartsReplyIsCachedPerAuthorization(t *testing.T) {
+	up, calls := partsUpstream(t, "application/json", bigResult(2048), 300*time.Millisecond, true)
+	gw, _ := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
+	call := func(token string) string {
+		return cachedCall(t, gw, "/mcp/up/", `{"q":"go"}`, map[string]string{"Authorization": "Bearer " + token})
+	}
+	if got := call("A"); got != "miss" {
+		t.Fatalf("first = %q", got)
+	}
+	if got := call("A"); got != "hit" {
+		t.Errorf("identical repeat of a reply that arrived in parts = %q, want hit", got)
+	}
+	if got := call("B"); got != "miss" {
+		t.Errorf("another Authorization = %q, want miss", got)
+	}
+	if got := call("B"); got != "hit" {
+		t.Errorf("repeat with the other Authorization = %q, want hit", got)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("upstream calls = %d, want 2", n)
 	}
 }
