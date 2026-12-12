@@ -233,21 +233,12 @@ func TestCacheFollowerOfUncacheableReplyDoesNotWaitForLeadersClient(t *testing.T
 	}{
 		{"over cache.max_body_bytes", 64 << 10, lengthReply(http.StatusOK, big), http.StatusOK, big},
 		{"status 500", 0, lengthReply(http.StatusInternalServerError, big), http.StatusInternalServerError, big},
-		// Without a Content-Length the proxy flushes each part to the client.
-		{"no Content-Length", 0, func(w http.ResponseWriter, _ *http.Request, _ int32) {
-			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, big)
-		}, http.StatusOK, big},
+		// A JSON stream type without a Content-Length: the proxy flushes each
+		// part to the client. (Plain application/json keeps buffering, #227.)
+		{"ndjson, no Content-Length", 0, partsReply("application/x-ndjson", big, 0, false), http.StatusOK, big},
 		// A body that is still arriving 100ms after its first part is flushed
 		// to the client by the proxy's flush timer, Content-Length or not.
-		{"body in two parts 500ms apart", 0, func(w http.ResponseWriter, _ *http.Request, _ int32) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Length", fmt.Sprint(len(big)))
-			io.WriteString(w, big[:len(big)/2])
-			w.(http.Flusher).Flush()
-			time.Sleep(500 * time.Millisecond)
-			io.WriteString(w, big[len(big)/2:])
-		}, http.StatusOK, big},
+		{"ndjson, body in two parts 500ms apart", 0, partsReply("application/x-ndjson", big, 500*time.Millisecond, true), http.StatusOK, big},
 		// The leader's stream stays open; the follower's own stream ends.
 		{"event stream", 0, func(w http.ResponseWriter, r *http.Request, call int32) {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -267,6 +258,48 @@ func TestCacheFollowerOfUncacheableReplyDoesNotWaitForLeadersClient(t *testing.T
 			}
 			if a.cache != "miss" || be.calls.Load() != 2 || cs.Stats().Entries != 0 {
 				t.Errorf("cache %q, backend calls %d, cache entries %d; want a miss, 2 calls and nothing cached", a.cache, be.calls.Load(), cs.Stats().Entries)
+			}
+		})
+	}
+}
+
+// partsReply writes body with the given Content-Type, in two parts pause
+// apart when pause > 0, with a Content-Length when withLength is set.
+func partsReply(ct, body string, pause time.Duration, withLength bool) func(http.ResponseWriter, *http.Request, int32) {
+	return func(w http.ResponseWriter, _ *http.Request, _ int32) {
+		w.Header().Set("Content-Type", ct)
+		if withLength {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+		}
+		if pause <= 0 {
+			io.WriteString(w, body)
+			return
+		}
+		io.WriteString(w, body[:len(body)/2])
+		w.(http.Flusher).Flush()
+		time.Sleep(pause)
+		io.WriteString(w, body[len(body)/2:])
+	}
+}
+
+// A plain JSON reply that arrives in parts or without a Content-Length is
+// cached even though the proxy flushes it (#227), so a follower behind a
+// stalled leader is handed the stored reply without waiting for that client.
+func TestCacheFollowerOfJSONReplyInPartsGetsTheStoredReply(t *testing.T) {
+	big := bigReply("")
+	for name, reply := range map[string]func(http.ResponseWriter, *http.Request, int32){
+		"no Content-Length":             partsReply("application/json", big, 0, false),
+		"body in two parts 500ms apart": partsReply("application/json", big, 500*time.Millisecond, true),
+	} {
+		t.Run(name, func(t *testing.T) {
+			be := newHeldBackend(t, reply)
+			front, cs, _ := slowClientGateway(t, config.ServerConfig{Transport: "http", URL: be.url}, slowOpts{flushTimer: true})
+			a, _ := followerBehindStalledLeader(t, front, cs, func() bool { return be.calls.Load() == 1 }, func(net.Conn) { be.open() })
+			if a.err != nil || a.status != http.StatusOK || a.cache != "hit" || len(a.raw) < bigSize {
+				t.Fatalf("follower: status %d, cache %q, err %v, %d bytes; want 200 and the stored reply", a.status, a.cache, a.err, len(a.raw))
+			}
+			if be.calls.Load() != 1 || cs.Stats().Entries != 1 {
+				t.Errorf("backend calls %d, cache entries %d; want 1 and 1", be.calls.Load(), cs.Stats().Entries)
 			}
 		})
 	}
