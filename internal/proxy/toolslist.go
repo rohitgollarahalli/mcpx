@@ -100,7 +100,7 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 		}
 	}
 	resp.Body.Close()
-	out, err := g.processToolsList(info.server, info.client, body, info.id, info.cursor)
+	out, err := g.processToolsList(info.server, info.view, info.client, body, info.id, info.cursor)
 	if err != nil {
 		return block(err.Error())
 	}
@@ -499,7 +499,7 @@ func errorOnlyReply(body []byte) ([]byte, bool) {
 // enabled), logs integrity violations to the audit trail, and returns a body
 // re-encoded from the parsed values, so that nothing the gateway did not see
 // reaches the client.
-func (g *Gateway) processToolsList(server, client string, body []byte, wantID json.RawMessage, cursor string) ([]byte, error) {
+func (g *Gateway) processToolsList(server, view, client string, body []byte, wantID json.RawMessage, cursor string) ([]byte, error) {
 	if int64(len(body)) > g.limits.MaxToolsListBytes {
 		return nil, errTooLarge
 	}
@@ -564,7 +564,7 @@ func (g *Gateway) processToolsList(server, client string, body []byte, wantID js
 	drop := make(map[string]bool)
 	if g.tools != nil && g.tools.Enabled() {
 		enforce := g.tools.Mode() == integrity.ModeEnforce
-		for _, v := range g.tools.CheckPage(server, tools, cursor, nextCursor) {
+		for _, v := range g.tools.CheckPageView(server, view, tools, cursor, nextCursor) {
 			g.audit.Log(audit.Entry{
 				Timestamp: time.Now().UTC(),
 				Server:    server,

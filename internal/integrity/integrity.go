@@ -64,17 +64,33 @@ type Violation struct {
 type Store struct {
 	mu   sync.Mutex
 	pins map[string]string // key: server + "\x00" + tool -> schema hash
-	bad  map[string]bool   // tools whose latest tools/list entry differs from the pin
-	// listed holds the tools the server's latest complete tools/list
-	// advertised (plus those of a pagination chain still in progress). A
-	// pin outside it keeps its hash, so a tool that comes back changed is
-	// still caught, but the tool is not callable.
-	listed map[string]bool
+	// views holds, per server and per view, what that view's latest
+	// tools/list said (see viewState). A view is whatever makes a backend
+	// answer differently for one client than for another (client, header,
+	// sub-path, query, session): one view's narrower list must not make
+	// tools uncallable in another.
+	views map[string]map[string]*viewState
 	// chains holds the names seen so far in unfinished paginated lists,
 	// keyed by server and the cursor that continues the chain.
 	chains map[string]chain
 	seq    uint64
 	mode   Mode
+}
+
+// maxViews bounds the views remembered per server; the least recently
+// listed one is evicted.
+const maxViews = 64
+
+// viewState is what one view's latest tools/list said.
+type viewState struct {
+	// listed holds the tools the view's latest complete tools/list
+	// advertised (plus those of a pagination chain still in progress). A
+	// pin outside it keeps its hash, so a tool that comes back changed is
+	// still caught, but the tool is not callable in this view.
+	listed map[string]bool
+	// bad holds the tools whose latest entry in this view differs from the pin.
+	bad map[string]bool
+	seq uint64 // last update, for evicting the least recently listed
 }
 
 // chain is the set of names seen so far in an unfinished paginated list.
@@ -93,8 +109,8 @@ const InvalidCursor = "\x00invalid"
 
 // NewStore returns a Store operating in the given mode.
 func NewStore(mode Mode) *Store {
-	return &Store{pins: make(map[string]string), bad: make(map[string]bool),
-		listed: make(map[string]bool), chains: make(map[string]chain), mode: mode}
+	return &Store{pins: make(map[string]string), views: make(map[string]map[string]*viewState),
+		chains: make(map[string]chain), mode: mode}
 }
 
 // Mode reports the store's configured mode.
@@ -123,6 +139,14 @@ func (s *Store) Check(server string, tools []json.RawMessage) []Violation {
 // removed tool keeps its pinned hash, so it is still caught if it returns
 // changed.
 func (s *Store) CheckPage(server string, tools []json.RawMessage, cursor, next string) []Violation {
+	return s.CheckPageView(server, "", tools, cursor, next)
+}
+
+// CheckPageView is CheckPage for the named view of the server. Pinned
+// hashes are shared by all views of a server; the set of callable tools and
+// the changed-tool marks are kept per view, so one view's narrower list never
+// changes what another view may call. The empty view is the default one.
+func (s *Store) CheckPageView(server, view string, tools []json.RawMessage, cursor, next string) []Violation {
 	if !s.Enabled() {
 		return nil
 	}
@@ -150,14 +174,15 @@ func (s *Store) CheckPage(server string, tools []json.RawMessage, cursor, next s
 			seen[k] = false
 		}
 	}
+	vs := s.view(server, view)
 	for k, isBad := range seen {
 		if isBad {
-			s.bad[k] = true
+			vs.bad[k] = true
 		} else {
-			delete(s.bad, k)
+			delete(vs.bad, k)
 		}
 	}
-	s.recordListed(server, seen, cursor, next)
+	s.recordListed(server, view, vs, seen, cursor, next)
 	return violations
 }
 
@@ -165,14 +190,15 @@ func (s *Store) CheckPage(server string, tools []json.RawMessage, cursor, next s
 // s.mu. A chain is tracked by the cursor that continues it; a page whose
 // cursor is unknown (the gateway restarted, or the chain was evicted) can add
 // tools but never remove any, because the earlier pages are not known.
-func (s *Store) recordListed(server string, page map[string]bool, cursor, next string) {
+func (s *Store) recordListed(server, view string, vs *viewState, page map[string]bool, cursor, next string) {
+	scope := server + "\x00" + view
 	names := make(map[string]bool, len(page))
 	for k := range page {
 		names[k] = true
 	}
 	known := cursor == ""
 	if cursor != "" {
-		ck := key(server, cursor)
+		ck := key(scope, cursor)
 		if prev, ok := s.chains[ck]; ok {
 			known = true
 			for k := range prev.names {
@@ -185,20 +211,19 @@ func (s *Store) recordListed(server string, page map[string]bool, cursor, next s
 		known = false
 	}
 	if next != "" && next != InvalidCursor && known {
-		s.addChain(server, next, names)
+		s.addChain(scope, next, names)
 	}
 	if next == "" && known {
 		// The list is complete: chains left over from earlier lists are stale.
-		s.dropChains(server)
-		prefix := server + "\x00"
-		for k := range s.listed {
-			if strings.HasPrefix(k, prefix) && !names[k] {
-				delete(s.listed, k)
+		s.dropChains(scope)
+		for k := range vs.listed {
+			if !names[k] {
+				delete(vs.listed, k)
 			}
 		}
 	}
 	for k := range names {
-		s.listed[k] = true
+		vs.listed[k] = true
 	}
 }
 
@@ -223,22 +248,77 @@ const (
 // pin. The verdict reflects the most recent tools/list the gateway saw: a
 // backend that changes a tool and is never listed again is not detected.
 func (s *Store) CheckCall(server, tool string) CallStatus {
+	return s.CheckCallView(server, "", tool)
+}
+
+// CheckCallView is CheckCall for the named view. A view that has listed
+// tools is judged by its own latest list. A view that never listed (a client
+// that calls without listing first) is judged by the server's lists as a
+// whole: the tool must be advertised in at least one view, and a change seen
+// in any view counts.
+func (s *Store) CheckCallView(server, view, tool string) CallStatus {
 	if s.mode != ModeEnforce {
 		return CallOK
 	}
 	k := key(server, tool)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.pins[k]; !ok || !s.listed[k] {
+	if _, ok := s.pins[k]; !ok {
 		return CallUnpinned
 	}
-	if s.bad[k] {
+	if own, ok := s.views[server][view]; ok {
+		switch {
+		case !own.listed[k]:
+			return CallUnpinned
+		case own.bad[k]:
+			return CallMutated
+		}
+		return CallOK
+	}
+	listed, bad := false, false
+	for _, vs := range s.views[server] {
+		listed = listed || vs.listed[k]
+		bad = bad || (vs.listed[k] && vs.bad[k])
+	}
+	switch {
+	case !listed:
+		return CallUnpinned
+	case bad:
 		return CallMutated
 	}
 	return CallOK
 }
 
-// Listed reports whether the server's latest tools/list advertised the tool.
+// view returns the state of a view, creating it (and evicting the least
+// recently listed view when the server has maxViews). Callers hold s.mu.
+func (s *Store) view(server, view string) *viewState {
+	vm := s.views[server]
+	if vm == nil {
+		vm = make(map[string]*viewState)
+		s.views[server] = vm
+	}
+	s.seq++
+	if vs, ok := vm[view]; ok {
+		vs.seq = s.seq
+		return vs
+	}
+	if len(vm) >= maxViews {
+		oldest, oldestKey := uint64(0), ""
+		first := true
+		for k, v := range vm {
+			if first || v.seq < oldest {
+				oldest, oldestKey, first = v.seq, k, false
+			}
+		}
+		delete(vm, oldestKey)
+		s.dropChains(server + "\x00" + oldestKey)
+	}
+	vs := &viewState{listed: make(map[string]bool), bad: make(map[string]bool), seq: s.seq}
+	vm[view] = vs
+	return vs
+}
+
+// Listed reports whether the latest tools/list of any view of the server advertised the tool.
 // It is false for every name when pinning is off. The gateway uses it to keep
 // client-chosen tool names out of metric labels.
 func (s *Store) Listed(server, tool string) bool {
@@ -247,7 +327,13 @@ func (s *Store) Listed(server, tool string) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.listed[key(server, tool)]
+	k := key(server, tool)
+	for _, vs := range s.views[server] {
+		if vs.listed[k] {
+			return true
+		}
+	}
+	return false
 }
 
 // Hash returns the canonical SHA-256 of a tool definition: the same value the

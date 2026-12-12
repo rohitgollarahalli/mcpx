@@ -300,3 +300,75 @@ func TestChains_EvictOldestOnly(t *testing.T) {
 		t.Fatalf("z = %v, want CallOK", got)
 	}
 }
+
+func TestViews_NarrowerListOfOneViewDoesNotUnlistInAnother(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.CheckPageView("srv", "alice", named("echo", "secret"), "", "")
+	s.CheckPageView("srv", "bob", named("echo"), "", "")
+	if got := s.CheckCallView("srv", "alice", "secret"); got != CallOK {
+		t.Errorf("alice secret = %v, want CallOK", got)
+	}
+	if got := s.CheckCallView("srv", "bob", "secret"); got != CallUnpinned {
+		t.Errorf("bob secret = %v, want CallUnpinned", got)
+	}
+	if got := s.CheckCallView("srv", "bob", "echo"); got != CallOK {
+		t.Errorf("bob echo = %v, want CallOK", got)
+	}
+}
+
+func TestViews_UnlistedViewUsesAnyViewList(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.CheckPageView("srv", "alice", named("echo"), "", "")
+	if got := s.CheckCallView("srv", "carol", "echo"); got != CallOK {
+		t.Errorf("carol (never listed) echo = %v, want CallOK", got)
+	}
+	if got := s.CheckCallView("srv", "carol", "nope"); got != CallUnpinned {
+		t.Errorf("carol nope = %v, want CallUnpinned", got)
+	}
+}
+
+func TestViews_ChangedMarkIsPerView(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "v1")}, "", "")
+	s.CheckPageView("srv", "bob", []json.RawMessage{tool("echo", "v1")}, "", "")
+	s.CheckPageView("srv", "alice", []json.RawMessage{tool("echo", "EVIL")}, "", "")
+	// bob lists the pinned schema again: must not clear alice's mark
+	s.CheckPageView("srv", "bob", []json.RawMessage{tool("echo", "v1")}, "", "")
+	if got := s.CheckCallView("srv", "alice", "echo"); got != CallMutated {
+		t.Errorf("alice = %v, want CallMutated", got)
+	}
+	if got := s.CheckCallView("srv", "bob", "echo"); got != CallOK {
+		t.Errorf("bob = %v, want CallOK", got)
+	}
+	if got := s.CheckCallView("srv", "never", "echo"); got != CallMutated {
+		t.Errorf("never-listed view = %v, want CallMutated (a change in any view counts)", got)
+	}
+}
+
+func TestViews_ChainsAreKeyedPerView(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.CheckPageView("srv", "a", named("one", "two"), "", "")
+	// view b starts a chain with the same cursor name; a's complete list must not be touched
+	s.CheckPageView("srv", "b", named("one"), "", "c1")
+	s.CheckPageView("srv", "b", named("two"), "c1", "")
+	if got := s.CheckCallView("srv", "a", "two"); got != CallOK {
+		t.Errorf("a two = %v", got)
+	}
+}
+
+func TestViews_BoundedPerServer(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	for i := 0; i < maxViews*3; i++ {
+		s.CheckPageView("srv", fmt.Sprintf("v%d", i), named("t"), "", "")
+	}
+	if n := len(s.views["srv"]); n != maxViews {
+		t.Errorf("views = %d, want %d", n, maxViews)
+	}
+	// the most recent view is still there, the first is evicted (and falls back to any-view)
+	if _, ok := s.views["srv"][fmt.Sprintf("v%d", maxViews*3-1)]; !ok {
+		t.Error("newest view evicted")
+	}
+	if _, ok := s.views["srv"]["v0"]; ok {
+		t.Error("oldest view kept")
+	}
+}

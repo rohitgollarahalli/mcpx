@@ -4,6 +4,8 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"net/http/httputil"
 	"net/textproto"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -96,6 +99,7 @@ type reqInfo struct {
 	client string
 	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
 	cursor string          // tools/list request cursor, "" for the first page
+	view   string          // the request's integrity view (see integrityView)
 
 	// dlp collects inspection.dlp findings in the reply, for the audit entry.
 	dlp dlp.Findings
@@ -531,7 +535,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, result.Reason)
 			return
 		}
-		if reason, denied := g.integrityDenial(sn, mreq, toolCall); denied {
+		if reason, denied := g.integrityDenial(sn, integrityView(r, entry.Client), mreq, toolCall); denied {
 			tracing.MarkDenied(r.Context(), reason)
 			entry.Allowed = false
 			entry.Reason = reason
@@ -621,7 +625,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	info := &reqInfo{server: sn, client: client, tool: entry.Tool}
+	info := &reqInfo{server: sn, client: client, tool: entry.Tool, view: integrityView(r, client)}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
 		info.cursor = listCursor(mreq)
@@ -702,7 +706,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 // gateway has not seen the tool in a tools/list reply (so a client cannot
 // reach a tool that was hidden, or one never advertised). Calls that policy
 // could not read as a tool call are refused too: the pin cannot be checked.
-func (g *Gateway) integrityDenial(server string, mreq *mcp.Request, tc *mcp.ToolCallParams) (string, bool) {
+func (g *Gateway) integrityDenial(server, view string, mreq *mcp.Request, tc *mcp.ToolCallParams) (string, bool) {
 	if g.tools == nil || g.tools.Mode() != integrity.ModeEnforce || mreq.Method != mcp.MethodToolsCall {
 		return "", false
 	}
@@ -714,7 +718,7 @@ func (g *Gateway) integrityDenial(server string, mreq *mcp.Request, tc *mcp.Tool
 	if strings.ContainsRune(tc.Name, utf8.RuneError) {
 		return fmt.Sprintf("%s: tool name is not valid Unicode, so it cannot be matched to a pinned tool", policy.CodeToolNotPinned), true
 	}
-	switch g.tools.CheckCall(server, tc.Name) {
+	switch g.tools.CheckCallView(server, view, tc.Name) {
 	case integrity.CallMutated:
 		return fmt.Sprintf("%s: tool %q changed since it was pinned; blocked by inspection.tool_integrity: enforce", policy.CodeToolSchemaChanged, tc.Name), true
 	case integrity.CallUnpinned:
@@ -1062,7 +1066,7 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		respBody = out
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil, listCursor(mreq))
+		newBody, err := g.processToolsList(b.Name, integrityView(r, entry.Client), entry.Client, respBody, nil, listCursor(mreq))
 		if err != nil {
 			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
 			entry.Allowed = false
@@ -1289,4 +1293,37 @@ func listCursor(req *mcp.Request) string {
 		return integrity.InvalidCursor
 	}
 	return c
+}
+
+// viewNoise lists request headers that never change what a backend lists, or
+// change with every request; they are left out of the integrity view.
+var viewNoise = map[string]bool{
+	"Accept": true, "Accept-Encoding": true, "Accept-Language": true, "Authorization": true,
+	"Cache-Control": true, "Connection": true, "Content-Length": true, "Content-Type": true,
+	"Cookie": true, "Forwarded": true, "Host": true, "Mcp-Protocol-Version": true, "Origin": true,
+	"Pragma": true, "Referer": true, "Te": true, "Traceparent": true, "Tracestate": true,
+	"Transfer-Encoding": true, "User-Agent": true, "Via": true, "X-Forwarded-For": true,
+	"X-Forwarded-Host": true, "X-Forwarded-Proto": true, "X-Real-Ip": true, "X-Request-Id": true,
+}
+
+// integrityView names what a backend may answer a tools/list differently for:
+// the client, the sub-path, the query and the headers the client sends
+// (toolset selectors, session ids). Tool pinning keeps one list per view, so
+// a narrower list that one view asked for cannot make tools uncallable in
+// another. A request whose headers vary at random only gets a view of its own,
+// which is judged by the server's lists as a whole (integrity.CheckCallView).
+func integrityView(r *http.Request, client string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%q\x00%q\x00%q\n", client, strings.TrimPrefix(r.URL.Path, "/mcp/"), r.URL.RawQuery)
+	names := make([]string, 0, len(r.Header))
+	for k := range r.Header {
+		if !viewNoise[http.CanonicalHeaderKey(k)] {
+			names = append(names, http.CanonicalHeaderKey(k))
+		}
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		fmt.Fprintf(h, "%q=%q\n", k, r.Header.Values(k))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
