@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A cached tool's JSON reply that stalls past `request_timeout` or is cut by a connection reset before its body is complete now gets the documented `502` JSON-RPC error instead of a dropped connection (#263).
+
 ### Changed
 
 - README: add "Status and limits" and "Help wanted" sections (#270).
