@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Documentation
+### Changed
 
 - README: add "Status and limits" and "Help wanted" sections (#270).
 
