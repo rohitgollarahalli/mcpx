@@ -124,6 +124,10 @@ type reqInfo struct {
 	tool       string
 	findings   []string
 	resultNote string
+	// inspectTimedOut: the gateway's own inspection timer
+	// (inspection.tools_list_timeout) ended the read of the reply, not the
+	// backend.
+	inspectTimedOut bool
 }
 
 // New builds a gateway. The policy engine and audit logger enforce/record
@@ -720,11 +724,13 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 //
 // Everything else keeps the old behaviour and the panic goes on: a reply
 // already on the wire, a client that left, a reply cut for its size (the
-// limit set blockReason), a tool_results: warn read that failed (it set
-// resultNote), and any panic that is not ErrAbortHandler.
+// limit set blockReason), a tool_results: warn read that the gateway's own
+// inspection timer ended (inspectTimedOut), and any panic that is not ErrAbortHandler.
 //
 // A body that ran out of time was counted when it happened; a reset is not
-// counted, as on the uncached path. It reports false when it answered the
+// counted, as on the uncached path (one that resets before its first byte
+// while the circuit is half-open still counts as the failed probe, in
+// modifyResponse). It reports false when it answered the
 // client with the 502.
 func (g *Gateway) serveHeld(cw *captureWriter, sw *statusWriter, b *Backend, r *http.Request, info *reqInfo) (ok bool) {
 	own := sw.Header().Clone()
@@ -736,7 +742,7 @@ func (g *Gateway) serveHeld(cw *captureWriter, sw *statusWriter, b *Backend, r *
 		nr := noReply(r.Context(), nil)
 		if rec != http.ErrAbortHandler || cw.passthrough ||
 			(nr == nil && r.Context().Err() != nil) ||
-			info.blockReason != "" || info.resultNote != "" {
+			info.blockReason != "" || info.inspectTimedOut {
 			panic(rec)
 		}
 		h := sw.Header()

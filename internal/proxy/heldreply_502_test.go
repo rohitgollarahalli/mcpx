@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -333,5 +335,80 @@ func TestReplyOverCacheLimitIsStillCutWhenItStalls(t *testing.T) {
 	a := brokenReplyCall(t, front, "3")
 	if a.err == nil || a.status != http.StatusOK {
 		t.Fatalf("want a cut 200, got %d %q (err %v)", a.status, a.raw, a.err)
+	}
+}
+
+// Under inspection.tool_results: warn, a request_timeout stall or a real reset
+// on a held reply gets the same 502 as with inspection off. Only the
+// gateway's own inspection timeout keeps the old cut (see
+// TestHeldReplyCutByTheGatewayKeepsOldBehaviour).
+func TestHeldReplyUnderWarnGets502(t *testing.T) {
+	cases := []struct {
+		name, mode string
+		scanCap    int64
+		want       string
+	}{
+		{"stall", "stall", 0, "was not complete within 400ms (request_timeout)"},
+		{"reset in the middle of the body", "reset-mid-body", 0, "was cut off before it was complete"},
+		{"stall after the reply passed max_result_scan_bytes", "stall", 10, "was not complete within 400ms (request_timeout)"},
+		{"reset after the reply passed max_result_scan_bytes", "reset-mid-body", 10, "was cut off before it was complete"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			url, _ := brokenReplyBackend(t, c.mode)
+			insp := &config.InspectionConfig{ToolResults: "warn", MaxResultScanBytes: c.scanCap}
+			front, _ := brokenReplyGatewayWith(t, url, 400*time.Millisecond, insp, nil)
+			a := brokenReplyCall(t, front, "8")
+			if a.err != nil || a.status != http.StatusBadGateway || !strings.Contains(a.raw, c.want) || !strings.Contains(a.raw, `"id":8`) {
+				t.Fatalf("want a 502 with id 8 and %q, got %d %q (err %v)", c.want, a.status, a.raw, a.err)
+			}
+		})
+	}
+}
+
+// A client that leaves while its reply is held is not answered and not
+// audited as a 502 (a reply nobody received, blamed on the backend).
+func TestHeldReplyAbandonedByClientIsNotAuditedAs502(t *testing.T) {
+	url, _ := brokenReplyBackend(t, "stall")
+	path := filepath.Join(t.TempDir(), "audit.log")
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Name: "up", URL: url, Transport: "http", RequestTimeout: config.Duration(5 * time.Second),
+		Cache: &config.ServerCacheConfig{Tools: map[string]config.CacheRule{"search": {}}},
+	}}}
+	al, err := audit.New(config.AuditConfig{Enabled: true, Output: "file", Path: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bm := breaker.NewManager(breaker.Config{FailureThreshold: 5, Cooldown: time.Minute}, true)
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), bm, stdio.NewManager(), metrics.New(), cache.New(cache.Config{}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(gw)
+	t.Cleanup(ts.Close)
+
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp/up", strings.NewReader(searchCall))
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := (&http.Client{Timeout: 200 * time.Millisecond}).Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("expected the client to time out")
+	}
+	var entry map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for entry == nil && time.Now().Before(deadline) {
+		raw, _ := os.ReadFile(path)
+		for _, l := range strings.Split(string(raw), "\n") {
+			var e map[string]any
+			if json.Unmarshal([]byte(l), &e) == nil && e["tool"] == "search" {
+				entry = e
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if entry == nil {
+		t.Fatal("no audit entry within 5s")
+	}
+	if entry["status_code"] == float64(http.StatusBadGateway) {
+		t.Errorf("a client that left was audited as a 502: %v", entry)
 	}
 }

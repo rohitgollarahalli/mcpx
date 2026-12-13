@@ -180,6 +180,7 @@ func (g *Gateway) inspectToolResult(resp *http.Response, info *reqInfo) error {
 		reason := "reading the tool result failed: " + err.Error()
 		if timedOut.Load() {
 			reason = "timed out waiting for the tool result (inspection.tools_list_timeout)"
+			info.inspectTimedOut = true
 		}
 		if !enforce {
 			// Warn never blocks: pass on what arrived, then the failure.
