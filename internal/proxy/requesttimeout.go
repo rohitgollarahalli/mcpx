@@ -254,6 +254,12 @@ func writeNoReply(w http.ResponseWriter, r *http.Request, nr *noReplyError) {
 	writeUpstreamError(w, r, "upstream error: "+nr.Error())
 }
 
+// replyResetMessage is the 502 text for a held reply whose backend dropped the
+// connection before the body was complete.
+func replyResetMessage(server string) string {
+	return fmt.Sprintf("upstream error: reply from server %q was cut off before it was complete", server)
+}
+
 // writeUpstreamError is writeNoReply for any 502 message.
 func writeUpstreamError(w http.ResponseWriter, r *http.Request, msg string) {
 	info, _ := r.Context().Value(ctxKeyReqInfo).(*reqInfo)

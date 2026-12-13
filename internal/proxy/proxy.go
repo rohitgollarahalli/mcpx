@@ -711,13 +711,21 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveHeld runs the reverse proxy for the cache leader. A reply held in cw
-// whose body then fails (it stalls past request_timeout, the backend resets
-// the connection) makes the proxy panic with http.ErrAbortHandler to cut the
-// client connection. While cw has sent nothing, the client can still be told:
-// the headers the backend set are dropped (the gateway's own stay) and the
-// request gets the 502 the DLP and tool_results: enforce paths give (#263).
-// If the client itself left, or a reply is already on the wire, the panic goes
-// on as before. It reports false when it answered the client with the 502.
+// whose body then fails makes the proxy panic with http.ErrAbortHandler to cut
+// the client connection. While cw has sent nothing, the client can still be
+// told, for the two failures a backend causes: the body stalls past
+// request_timeout, or the backend resets the connection. The headers the
+// backend set are dropped (the gateway's own stay) and the request gets the
+// 502 the DLP and tool_results: enforce paths give (#263).
+//
+// Everything else keeps the old behaviour and the panic goes on: a reply
+// already on the wire, a client that left, a reply cut for its size (the
+// limit set blockReason), a tool_results: warn read that failed (it set
+// resultNote), and any panic that is not ErrAbortHandler.
+//
+// A body that ran out of time was counted when it happened; a reset is not
+// counted, as on the uncached path. It reports false when it answered the
+// client with the 502.
 func (g *Gateway) serveHeld(cw *captureWriter, sw *statusWriter, b *Backend, r *http.Request, info *reqInfo) (ok bool) {
 	own := sw.Header().Clone()
 	defer func() {
@@ -726,7 +734,9 @@ func (g *Gateway) serveHeld(cw *captureWriter, sw *statusWriter, b *Backend, r *
 			return
 		}
 		nr := noReply(r.Context(), nil)
-		if rec != http.ErrAbortHandler || cw.passthrough || cw.sent || (nr == nil && r.Context().Err() != nil) {
+		if rec != http.ErrAbortHandler || cw.passthrough ||
+			(nr == nil && r.Context().Err() != nil) ||
+			info.blockReason != "" || info.resultNote != "" {
 			panic(rec)
 		}
 		h := sw.Header()
@@ -737,12 +747,10 @@ func (g *Gateway) serveHeld(cw *captureWriter, sw *statusWriter, b *Backend, r *
 			h[k] = v
 		}
 		if nr != nil {
-			// A body that ran out of time was counted when it happened.
 			writeNoReply(sw, r, nr)
-			return
+		} else {
+			writeUpstreamError(sw, r, replyResetMessage(b.Name))
 		}
-		g.bodyFailed(info)
-		writeUpstreamError(sw, r, fmt.Sprintf("upstream error: reply from server %q was cut off before it was complete", b.Name))
 	}()
 	b.Proxy.ServeHTTP(cw, r)
 	return true

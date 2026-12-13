@@ -73,7 +73,12 @@ func brokenReplyBackend(t *testing.T, mode string) (url string, broken *atomic.B
 // breaker that opens after two failures.
 func brokenReplyGateway(t *testing.T, url string, timeout time.Duration) (front string, mc *metrics.Collector) {
 	t.Helper()
-	cfg := &config.Config{Servers: []config.ServerConfig{{
+	return brokenReplyGatewayWith(t, url, timeout, nil, nil)
+}
+
+func brokenReplyGatewayWith(t *testing.T, url string, timeout time.Duration, insp *config.InspectionConfig, lim *config.LimitsConfig, cc ...cache.Config) (front string, mc *metrics.Collector) {
+	t.Helper()
+	cfg := &config.Config{Inspection: insp, Limits: lim, Servers: []config.ServerConfig{{
 		Name: "up", URL: url, Transport: "http", RequestTimeout: config.Duration(timeout),
 		Cache: &config.ServerCacheConfig{Tools: map[string]config.CacheRule{"search": {}}},
 	}}}
@@ -83,7 +88,7 @@ func brokenReplyGateway(t *testing.T, url string, timeout time.Duration) (front 
 	}
 	mc = metrics.New()
 	bm := breaker.NewManager(breaker.Config{FailureThreshold: 2, Cooldown: time.Minute}, true)
-	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), bm, stdio.NewManager(), mc, cache.New(cache.Config{}, true))
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), bm, stdio.NewManager(), mc, cache.New(append(cc, cache.Config{})[0], true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,23 +168,31 @@ func TestHeldReplyThatFailsGets502(t *testing.T) {
 				t.Errorf("gateway header %s = %q, want miss", proxy.CacheHeader, got)
 			}
 
-			// One failure must not open a circuit with failure_threshold 2.
+			// A stalled body is one failure for the breaker: one does not open
+			// a circuit with failure_threshold 2, two do. A reset is not
+			// counted, as on the uncached path: any number of them leave the
+			// circuit closed.
 			broken.Store(false)
 			if b := brokenReplyCall(t, front, "42"); b.err != nil || b.status != http.StatusOK {
 				t.Fatalf("after one failure the next call got %d, err %v: %s", b.status, b.err, b.raw)
 			}
-			// Two failures open it, and are counted as one trip.
 			broken.Store(true)
-			for i := 0; i < 2; i++ {
+			for i := 0; i < 3; i++ {
 				if c := brokenReplyCall(t, front, "43"); c.status != http.StatusBadGateway {
 					t.Fatalf("failing call %d: status %d, err %v", i, c.status, c.err)
 				}
+				if i == 1 && mode == "stall" {
+					break
+				}
 			}
-			if c := brokenReplyCall(t, front, "44"); c.status != http.StatusServiceUnavailable {
-				t.Fatalf("circuit not open after two failures: %d %s", c.status, c.raw)
-			}
-			if body := metricsBody(t, mc); !strings.Contains(body, "mcpx_breaker_trips_total 1") {
-				t.Fatal("breaker trip not counted")
+			c := brokenReplyCall(t, front, "44")
+			trips := strings.Contains(metricsBody(t, mc), "mcpx_breaker_trips_total 1")
+			if mode == "stall" {
+				if c.status != http.StatusServiceUnavailable || !trips {
+					t.Fatalf("two stalled bodies: status %d (want 503, circuit open), trip counted %v: %s", c.status, trips, c.raw)
+				}
+			} else if c.status != http.StatusBadGateway || trips {
+				t.Fatalf("a reset must not be counted: after three, status %d (want 502, circuit closed), trip counted %v", c.status, trips)
 			}
 		})
 	}
@@ -211,8 +224,8 @@ func TestHeldReplyAbandonedByClientIsNotABackendFailure(t *testing.T) {
 	}
 }
 
-// A request waiting behind the leader of a held reply that fails is not left
-// hanging: it makes its own call. That call is not held (only the leader's
+// A guard, not a test of the fix (it passes without it): a request waiting
+// behind the leader of a held reply that fails is not left hanging: it makes its own call. That call is not held (only the leader's
 // is), so it is answered as before: a cut reply, bounded by request_timeout.
 func TestHeldReplyFailureReleasesFollowers(t *testing.T) {
 	url, _ := brokenReplyBackend(t, "stall")
@@ -256,5 +269,69 @@ func TestReplyAlreadySentIsStillCutNotAnswered502(t *testing.T) {
 	a := brokenReplyCall(t, front, "5")
 	if a.err == nil || a.status != http.StatusInternalServerError || strings.Contains(a.raw, "upstream error") {
 		t.Fatalf("want a cut reply, got status %d err %v body %q", a.status, a.err, a.raw)
+	}
+}
+
+// Replies that the gateway cuts itself keep the old behaviour when they are
+// held: the connection is cut, no 502 that blames the backend, and the breaker
+// count is what it was.
+func TestHeldReplyCutByTheGatewayKeepsOldBehaviour(t *testing.T) {
+	t.Run("over limits.max_response_bytes", func(t *testing.T) {
+		be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			w.(http.Flusher).Flush() // chunked: the length is not known
+			io.WriteString(w, strings.Repeat("x", 4096))
+		}))
+		t.Cleanup(be.Close)
+		front, _ := brokenReplyGatewayWith(t, be.URL, 5*time.Second, nil, &config.LimitsConfig{MaxResponseBytes: 1024})
+		for i := 0; i < 2; i++ {
+			a := brokenReplyCall(t, front, "1")
+			if a.err == nil || strings.Contains(a.raw, "upstream error") {
+				t.Fatalf("call %d: want a cut reply, got %d %q (err %v)", i, a.status, a.raw, a.err)
+			}
+		}
+		// Counted once each: two open the circuit (threshold 2).
+		if c := brokenReplyCall(t, front, "2"); c.status != http.StatusServiceUnavailable {
+			t.Fatalf("two over-size replies left the circuit closed: %d %s", c.status, c.raw)
+		}
+	})
+	t.Run("tool_results warn, inspection timeout", func(t *testing.T) {
+		url, _ := brokenReplyBackend(t, "stall")
+		front, _ := brokenReplyGatewayWith(t, url, 5*time.Second,
+			&config.InspectionConfig{ToolResults: "warn", ToolsListTimeout: config.Duration(300 * time.Millisecond)}, nil)
+		for i := 0; i < 3; i++ {
+			a := brokenReplyCall(t, front, "1")
+			if a.err == nil || strings.Contains(a.raw, "upstream error") {
+				t.Fatalf("call %d: want a cut reply, got %d %q (err %v)", i, a.status, a.raw, a.err)
+			}
+		}
+		// Not counted, as before: the circuit stays closed.
+		if c := brokenReplyCall(t, front, "2"); c.status == http.StatusServiceUnavailable {
+			t.Fatalf("circuit opened by an inspection timeout: %s", c.raw)
+		}
+	})
+}
+
+// The documented limit of the fix: a reply that outgrows cache.max_body_bytes
+// stops being held, so its status line is out before it stalls and the client
+// gets the cut reply, not a 502.
+func TestReplyOverCacheLimitIsStillCutWhenItStalls(t *testing.T) {
+	stop := make(chan struct{})
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, strings.Repeat("x", 2048))
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	t.Cleanup(func() { close(stop); be.Close() })
+	front, _ := brokenReplyGatewayWith(t, be.URL, 400*time.Millisecond, nil, nil, cache.Config{MaxBodyBytes: 512})
+	a := brokenReplyCall(t, front, "3")
+	if a.err == nil || a.status != http.StatusOK {
+		t.Fatalf("want a cut 200, got %d %q (err %v)", a.status, a.raw, a.err)
 	}
 }
