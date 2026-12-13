@@ -1,0 +1,260 @@
+package proxy_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/rohitgollarahalli/mcpx/internal/audit"
+	"github.com/rohitgollarahalli/mcpx/internal/breaker"
+	"github.com/rohitgollarahalli/mcpx/internal/cache"
+	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/integrity"
+	"github.com/rohitgollarahalli/mcpx/internal/metrics"
+	"github.com/rohitgollarahalli/mcpx/internal/policy"
+	"github.com/rohitgollarahalli/mcpx/internal/proxy"
+	"github.com/rohitgollarahalli/mcpx/internal/stdio"
+)
+
+// brokenReplyBackend is a backend whose JSON reply to the cached tool "search" goes
+// wrong after its headers. While broken is false it answers properly. Every
+// reply carries headers the gateway must not pass into a 502.
+func brokenReplyBackend(t *testing.T, mode string) (url string, broken *atomic.Bool) {
+	t.Helper()
+	broken = new(atomic.Bool)
+	broken.Store(true)
+	stop := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		h := w.Header()
+		h.Set("Content-Type", "application/json")
+		h.Set("X-Backend-Secret", "leak-me")
+		h.Set("Set-Cookie", "sid=backend")
+		h.Set("Etag", `"backend"`)
+		if !broken.Load() {
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+			return
+		}
+		h.Set("Content-Length", "500")
+		w.WriteHeader(http.StatusOK)
+		switch mode {
+		case "stall": // some bytes, then nothing
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,`)
+			w.(http.Flusher).Flush()
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+		case "reset-after-headers": // headers, then the connection drops
+			w.(http.Flusher).Flush()
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		case "reset-mid-body": // some bytes, then the connection drops
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,`)
+			w.(http.Flusher).Flush()
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		}
+	}))
+	t.Cleanup(func() { close(stop); ts.Close() })
+	return ts.URL, broken
+}
+
+// brokenReplyGateway serves one cached tool "search" on a real listener, with a
+// breaker that opens after two failures.
+func brokenReplyGateway(t *testing.T, url string, timeout time.Duration) (front string, mc *metrics.Collector) {
+	t.Helper()
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Name: "up", URL: url, Transport: "http", RequestTimeout: config.Duration(timeout),
+		Cache: &config.ServerCacheConfig{Tools: map[string]config.CacheRule{"search": {}}},
+	}}}
+	al, err := audit.New(config.AuditConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc = metrics.New()
+	bm := breaker.NewManager(breaker.Config{FailureThreshold: 2, Cooldown: time.Minute}, true)
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), bm, stdio.NewManager(), mc, cache.New(cache.Config{}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(gw)
+	t.Cleanup(ts.Close)
+	return ts.URL, mc
+}
+
+type brokenReplyAnswer struct {
+	status int
+	header http.Header
+	raw    string
+	err    error
+}
+
+func brokenReplyCall(t *testing.T, front, id string) brokenReplyAnswer {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":` + id + `,"method":"tools/call","params":{"name":"search","arguments":{"q":"q` + id + `"}}}`
+	req, _ := http.NewRequest(http.MethodPost, front+"/mcp/up", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "")
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return brokenReplyAnswer{err: err}
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return brokenReplyAnswer{status: resp.StatusCode, header: resp.Header, raw: string(b), err: err}
+}
+
+// A plain JSON reply to a cached tool is held until it is whole. When its body
+// fails before that, nothing has gone to the client, so it gets the documented
+// 502 JSON-RPC error with its request id, and none of the headers the backend
+// had already set; the gateway's own headers stay. One failed request is one
+// failure for the circuit breaker, two open it (#263).
+func TestHeldReplyThatFailsGets502(t *testing.T) {
+	const timeout = 400 * time.Millisecond
+	cases := map[string]string{
+		"body stalls past request_timeout": "stall",
+		"reset after the headers":          "reset-after-headers",
+		"reset in the middle of the body":  "reset-mid-body",
+	}
+	for name, mode := range cases {
+		t.Run(name, func(t *testing.T) {
+			url, broken := brokenReplyBackend(t, mode)
+			front, mc := brokenReplyGateway(t, url, timeout)
+
+			a := brokenReplyCall(t, front, "41")
+			if a.err != nil {
+				t.Fatalf("client got no HTTP reply: %v", a.err)
+			}
+			if a.status != http.StatusBadGateway {
+				t.Fatalf("status %d, want 502: %s", a.status, a.raw)
+			}
+			var rep rpcReply
+			if err := json.Unmarshal([]byte(a.raw), &rep); err != nil || rep.Error == nil || string(rep.ID) != "41" || rep.Error.Code != -32000 {
+				t.Fatalf("want a JSON-RPC error with id 41 and code -32000, got %q (%v)", a.raw, err)
+			}
+			if mode == "stall" {
+				want := `upstream error: reply from server "up" was not complete within 400ms (request_timeout)`
+				if rep.Error.Message != want {
+					t.Fatalf("message %q, want %q", rep.Error.Message, want)
+				}
+			} else if want := `upstream error: reply from server "up" was cut off before it was complete`; rep.Error.Message != want {
+				t.Fatalf("message %q, want %q", rep.Error.Message, want)
+			}
+			for _, k := range []string{"X-Backend-Secret", "Set-Cookie", "Etag"} {
+				if v := a.header.Get(k); v != "" {
+					t.Errorf("backend header %s=%q leaked into the 502", k, v)
+				}
+			}
+			if a.header.Get("Content-Type") != "application/json" {
+				t.Errorf("Content-Type %q", a.header.Get("Content-Type"))
+			}
+			if got := a.header.Get(proxy.CacheHeader); got != "miss" {
+				t.Errorf("gateway header %s = %q, want miss", proxy.CacheHeader, got)
+			}
+
+			// One failure must not open a circuit with failure_threshold 2.
+			broken.Store(false)
+			if b := brokenReplyCall(t, front, "42"); b.err != nil || b.status != http.StatusOK {
+				t.Fatalf("after one failure the next call got %d, err %v: %s", b.status, b.err, b.raw)
+			}
+			// Two failures open it, and are counted as one trip.
+			broken.Store(true)
+			for i := 0; i < 2; i++ {
+				if c := brokenReplyCall(t, front, "43"); c.status != http.StatusBadGateway {
+					t.Fatalf("failing call %d: status %d, err %v", i, c.status, c.err)
+				}
+			}
+			if c := brokenReplyCall(t, front, "44"); c.status != http.StatusServiceUnavailable {
+				t.Fatalf("circuit not open after two failures: %d %s", c.status, c.raw)
+			}
+			if body := metricsBody(t, mc); !strings.Contains(body, "mcpx_breaker_trips_total 1") {
+				t.Fatal("breaker trip not counted")
+			}
+		})
+	}
+}
+
+// The client leaves while the reply is held: nothing to answer, nothing counted
+// against the backend, and the gateway keeps serving.
+func TestHeldReplyAbandonedByClientIsNotABackendFailure(t *testing.T) {
+	url, broken := brokenReplyBackend(t, "stall")
+	front, _ := brokenReplyGateway(t, url, 5*time.Second)
+	// Twice, so that counting an abandoned reply as a failure would open the
+	// circuit (failure_threshold is 2).
+	for i := 0; i < 2; i++ {
+		req, _ := http.NewRequest(http.MethodPost, front+"/mcp/up", strings.NewReader(searchCall))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "")
+		resp, err := (&http.Client{Timeout: 300 * time.Millisecond}).Do(req)
+		if err == nil {
+			resp.Body.Close()
+			t.Fatal("expected the client to time out")
+		}
+	}
+	broken.Store(false)
+	for i := 0; i < 3; i++ {
+		if b := brokenReplyCall(t, front, "9"); b.status != http.StatusOK {
+			t.Fatalf("call %d after an abandoned reply: %d %s", i, b.status, b.raw)
+		}
+	}
+}
+
+// A request waiting behind the leader of a held reply that fails is not left
+// hanging: it makes its own call. That call is not held (only the leader's
+// is), so it is answered as before: a cut reply, bounded by request_timeout.
+func TestHeldReplyFailureReleasesFollowers(t *testing.T) {
+	url, _ := brokenReplyBackend(t, "stall")
+	front, _ := brokenReplyGateway(t, url, 400*time.Millisecond)
+	results := make(chan brokenReplyAnswer, 2)
+	go func() { results <- brokenReplyCall(t, front, "7") }()
+	time.Sleep(100 * time.Millisecond)
+	go func() { results <- brokenReplyCall(t, front, "7") }()
+	for i := 0; i < 2; i++ {
+		select {
+		case a := <-results:
+			if a.err == nil && a.status != http.StatusBadGateway {
+				t.Errorf("request %d got a complete %d from a backend that never finished: %s", i, a.status, a.raw)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatalf("request %d still waiting after 8s", i)
+		}
+	}
+}
+
+// A reply that is not held (an error status goes straight through the capture
+// writer) has its status line out before it fails: the gateway cannot answer 502 then, and the cut connection
+// is what the client sees, as before.
+func TestReplyAlreadySentIsStillCutNotAnswered502(t *testing.T) {
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Length", "500")
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, "partial")
+		w.(http.Flusher).Flush()
+		// Long enough (3x) for the proxy's 100ms flush timer to put the
+		// status line and the partial body on the wire.
+		time.Sleep(300 * time.Millisecond)
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			conn.Close()
+		}
+	}))
+	t.Cleanup(be.Close)
+	front, _ := brokenReplyGateway(t, be.URL, 2*time.Second)
+	a := brokenReplyCall(t, front, "5")
+	if a.err == nil || a.status != http.StatusInternalServerError || strings.Contains(a.raw, "upstream error") {
+		t.Fatalf("want a cut reply, got status %d err %v body %q", a.status, a.err, a.raw)
+	}
+}

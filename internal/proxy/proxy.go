@@ -697,12 +697,55 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		// proxy has read it whole. Either way that is before the reply is
 		// written to this request's own client, which may be slow to read it.
 		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes(), func() { g.releaseFlight(cop, nil) })
-		b.Proxy.ServeHTTP(cw, r)
+		if !g.serveHeld(cw, sw, b, r, info) {
+			// The client has been answered with an error; nothing is
+			// cached, and what was held is dropped. The followers are
+			// released by the deferred releaseFlight.
+			return
+		}
 		g.releaseFlight(cop, g.storeCacheable(cop, cw.status, cw.Header().Get("Content-Type"), cw.body()))
 		cw.finish()
 	} else {
 		b.Proxy.ServeHTTP(sw, r)
 	}
+}
+
+// serveHeld runs the reverse proxy for the cache leader. A reply held in cw
+// whose body then fails (it stalls past request_timeout, the backend resets
+// the connection) makes the proxy panic with http.ErrAbortHandler to cut the
+// client connection. While cw has sent nothing, the client can still be told:
+// the headers the backend set are dropped (the gateway's own stay) and the
+// request gets the 502 the DLP and tool_results: enforce paths give (#263).
+// If the client itself left, or a reply is already on the wire, the panic goes
+// on as before. It reports false when it answered the client with the 502.
+func (g *Gateway) serveHeld(cw *captureWriter, sw *statusWriter, b *Backend, r *http.Request, info *reqInfo) (ok bool) {
+	own := sw.Header().Clone()
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		nr := noReply(r.Context(), nil)
+		if rec != http.ErrAbortHandler || cw.passthrough || cw.sent || (nr == nil && r.Context().Err() != nil) {
+			panic(rec)
+		}
+		h := sw.Header()
+		for k := range h {
+			delete(h, k)
+		}
+		for k, v := range own {
+			h[k] = v
+		}
+		if nr != nil {
+			// A body that ran out of time was counted when it happened.
+			writeNoReply(sw, r, nr)
+			return
+		}
+		g.bodyFailed(info)
+		writeUpstreamError(sw, r, fmt.Sprintf("upstream error: reply from server %q was cut off before it was complete", b.Name))
+	}()
+	b.Proxy.ServeHTTP(cw, r)
+	return true
 }
 
 // integrityDenial applies tool pinning to a tools/call. In enforce mode a call

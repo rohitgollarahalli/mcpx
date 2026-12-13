@@ -251,7 +251,11 @@ func noReply(ctx context.Context, err error) *noReplyError {
 // writeNoReply answers 502: a JSON-RPC error with the request's id when the
 // request was a JSON-RPC message, the plain error envelope otherwise.
 func writeNoReply(w http.ResponseWriter, r *http.Request, nr *noReplyError) {
-	msg := "upstream error: " + nr.Error()
+	writeUpstreamError(w, r, "upstream error: "+nr.Error())
+}
+
+// writeUpstreamError is writeNoReply for any 502 message.
+func writeUpstreamError(w http.ResponseWriter, r *http.Request, msg string) {
 	info, _ := r.Context().Value(ctxKeyReqInfo).(*reqInfo)
 	if info == nil || info.method == "" {
 		httperr.Write(w, http.StatusBadGateway, httperr.CodeUpstreamError, msg)
