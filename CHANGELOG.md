@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Documentation
+
+- README: add "Status and limits" and "Help wanted" sections (#270).
+
 ## [0.4.0] - 2026-12-12
 
 This release adds response inspection (`inspection.tool_results`), secret and
