@@ -51,6 +51,7 @@ Real output of `mcpx scan examples/scan/mcp.json`; the second demo server (`note
 ## Contents
 
 - [What mcpx does](#what-mcpx-does)
+- [Status and limits](#status-and-limits)
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Scan the servers you already use](#scan-the-servers-you-already-use)
@@ -58,6 +59,7 @@ Real output of `mcpx scan examples/scan/mcp.json`; the second demo server (`note
 - [Configuration](#configuration)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
+- [Help wanted](#help-wanted)
 - [Security](#security)
 - [License](#license)
 
@@ -88,6 +90,15 @@ MCP client (Claude, Cursor, ...)
 Server A    Server B
 (filesystem)  (database)
 ```
+
+## Status and limits
+
+The current release is v0.4.0 (2026-12-12). It is a 0.x release, and 0.4.0 changed several defaults, so read [Upgrading from 0.3.x](CHANGELOG.md#upgrading-from-03x) before you update a gateway. These are the limits to know before you rely on mcpx:
+
+- **No sandboxing.** mcpx is a network gateway, not a runtime. It does not isolate or sandbox your MCP servers ([security model](docs/security-model.md#non-goals-by-design)).
+- **A clean scan is not proof.** `mcpx scan` flags suspicious tool definitions with fixed rules, so a clean result does not mean a server is safe ([security model](docs/security-model.md#non-goals-by-design)).
+- **Output filtering matches known patterns only.** The opt-in tool result scan has no LLM. A paraphrase, another language or an instruction split over several results gets through ([security model](docs/security-model.md#tool-result-scan)).
+- **A stdio scan starts the server.** `mcpx scan` starts every stdio server it lists, just as your client would, so only scan configs you would run anyway ([scanning](docs/scanning.md)).
 
 ## Install
 
@@ -369,6 +380,12 @@ Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, the 
 ```bash
 make check    # build, vet, test, lint, govulncheck
 ```
+
+## Help wanted
+
+- [Good first issues](https://github.com/rohitgollarahalli/mcpx/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+- [Help wanted](https://github.com/rohitgollarahalli/mcpx/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+- [Roadmap: what we are working on and where to help (#103)](https://github.com/rohitgollarahalli/mcpx/issues/103)
 
 ## Security
 
