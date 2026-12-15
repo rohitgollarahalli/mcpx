@@ -346,6 +346,35 @@ func TestReloadRestartsStdioChildOnEachSpawnSetting(t *testing.T) {
 	}
 }
 
+// Omitting args and setting args: [] run the same command. Changing an
+// argument without changing the number of arguments must still restart it.
+func TestReloadStdioChildOnArgsChange(t *testing.T) {
+	const empty = "    args: []\n"
+	body := stdioHeader + "servers:\n" + stdioServerYAML(t, "a", "1", "")
+	for _, tc := range []struct {
+		name, before, after string
+		restart             bool
+	}{
+		{"add empty args", "", empty, false},
+		{"remove empty args", empty, "", false},
+		{"change argument", "    args: [one]\n", "    args: [two]\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mcpx.yaml")
+			rl := startStdioGateway(t, path, body+tc.before)
+			pid := childPid(t, rl.handler, "a")
+			writeConfig(t, path, body+tc.after)
+			if err := rl.loadAndApply(path); err != nil {
+				t.Fatalf("reload: %v", err)
+			}
+			got := childPid(t, rl.handler, "a")
+			if restarted := got != pid; restarted != tc.restart {
+				t.Errorf("pid before reload %d, after %d, want restart = %t", pid, got, tc.restart)
+			}
+		})
+	}
+}
+
 // A reload that changes only a stdio server's policy keeps its child, and the
 // new policy applies to the next request.
 func TestReloadPolicyChangeKeepsStdioChild(t *testing.T) {
@@ -389,18 +418,20 @@ func TestReloadRestartsStdioChildWhenReplyLimitChanges(t *testing.T) {
 		t.Errorf("still pid %d after limits.max_response_bytes changed, want a new child", pid)
 	}
 
-	// The cap is now the default max_tools_list_bytes (16 MiB), the larger of
-	// the two. Raising max_response_bytes below it leaves the cap alone.
-	writeConfig(t, path, stdioHeader+"limits:\n  max_response_bytes: 2097152\n"+servers)
-	if err := rl.loadAndApply(path); err != nil {
-		t.Fatalf("reload: %v", err)
-	}
-	if got := childPid(t, h, "a"); got != pid2 {
-		t.Errorf("pid %d after max_response_bytes moved below the tools-list cap, want the same child %d", got, pid2)
+	// Raising max_response_bytes up to and including the default
+	// max_tools_list_bytes (16 MiB) leaves the cap alone.
+	for _, limit := range []int{2 << 20, 16 << 20} {
+		writeConfig(t, path, stdioHeader+fmt.Sprintf("limits:\n  max_response_bytes: %d\n", limit)+servers)
+		if err := rl.loadAndApply(path); err != nil {
+			t.Fatalf("max_response_bytes %d: reload: %v", limit, err)
+		}
+		if got := childPid(t, h, "a"); got != pid2 {
+			t.Errorf("pid %d after setting max_response_bytes to %d, want the same child %d", got, limit, pid2)
+		}
 	}
 
 	// max_tools_list_bytes sets the cap when it is the larger of the two.
-	writeConfig(t, path, stdioHeader+"limits:\n  max_response_bytes: 1048576\n  max_tools_list_bytes: 33554432\n"+servers)
+	writeConfig(t, path, stdioHeader+"limits:\n  max_response_bytes: 16777216\n  max_tools_list_bytes: 33554432\n"+servers)
 	if err := rl.loadAndApply(path); err != nil {
 		t.Fatalf("reload: %v", err)
 	}
