@@ -137,7 +137,7 @@ A client reaches a backend through `/mcp/<server>`. Only the configured `url` an
 
 ## Error codes and tool order
 
-When mcpx refuses a request or a backend call fails, it answers with a JSON-RPC error. These are the codes it writes:
+When mcpx refuses a JSON-RPC request or a backend call fails, it answers with a JSON-RPC error. These are the codes it writes. Refusals that happen before the body is read (authentication `401`, Origin and Host `403`, unknown server `404`, the gateway-wide rate limit `429`) use the plain `{"error":{"code":"unauthorized",...}}` envelope with a string code instead.
 
 | Code | When |
 | --- | --- |
@@ -145,10 +145,10 @@ When mcpx refuses a request or a backend call fails, it answers with a JSON-RPC 
 | `-32600` | The request is not a valid single JSON-RPC message, is a batch, is too large, or a policy, integrity or DLP rule denied the call. OpenAPI backends also use it for a non-`POST` request. |
 | `-32601` | An OpenAPI backend got a method it does not serve. |
 | `-32602` | `tools/call` has duplicate or case-variant keys in `params`, or no usable tool name or arguments. OpenAPI backends use it for arguments the operation rejects. |
-| `-32000` | The call was refused or failed on the gateway side: the backend errored, timed out or was cut off, a reply was blocked, the rate limit was hit, or the circuit breaker is open. |
+| `-32000` | The call was refused or failed on the gateway side: the backend errored, timed out or was cut off, a reply was blocked, a per-tool rate limit was hit, or the circuit breaker is open. |
 | `-32020` | The `Mcp-Method` or `Mcp-Name` header does not match the body (`HeaderMismatch`). |
 
-Apart from `-32020`, these stay in the ranges the spec leaves to implementations: `-32000` to `-32019`, and the standard JSON-RPC codes. The spec reserves `-32020` to `-32099` for itself, and `-32020` is its own `HeaderMismatch` code. A test fails if mcpx code uses another value in that range, or the retired `-32002`. Source: <https://modelcontextprotocol.io/specification/2026-07-28/changelog>.
+Apart from `-32020`, these stay in the ranges the spec leaves to implementations: `-32000` to `-32019`, and the standard JSON-RPC codes. The spec reserves `-32020` to `-32099` for itself, and `-32020` is its own `HeaderMismatch` code. A test fails if Go code under `cmd/` or `internal/` holds another value in that range, or the retired `-32002`, as an integer literal or as `"code":N` inside a string. It does not follow arithmetic or constants built from other values. Source: <https://modelcontextprotocol.io/specification/2026-07-28/changelog>.
 
 mcpx never answers "resource not found" itself. A backend does, and mcpx passes the backend's error code through unchanged. The 2026-07-28 spec moved that code from `-32002` to `-32602`.
 
