@@ -4,7 +4,7 @@ Start with the [README](../README.md) to scan your MCP servers, then [Install](i
 
 | Page | Covers |
 |---|---|
-| [Install](install.md) | Every way to install mcpx, with checksums and Docker notes |
+| [Install and try mcpx](install.md) | Run `mcpx scan` without installing (Go, Docker, Homebrew), then every way to install, with checksums and Docker notes |
 | [Running the gateway](gateway.md) | What the gateway does, a five-step quick start, features, endpoints |
 | [Status and limits](limits.md) | What mcpx does not do |
 | [Configuration](configuration.md) | The config file, flags, reloading, auth, secrets, TLS, rate limits, CORS, circuit breaker, cache |

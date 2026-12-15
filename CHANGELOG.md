@@ -18,6 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `install.sh` now ends with a clear next step: `mcpx scan`, or the full path to the binary when the install directory is not on your PATH. New [docs/install.md](docs/install.md) lists ways to try `mcpx scan` without installing (Go, Docker), and `packaging/homebrew/mcpx.rb` holds the formula for a future Homebrew tap (#65).
 - README: add "Status and limits" and "Help wanted" sections (#270).
 - README: lead with `mcpx scan`, cut to about 90 lines. The gateway quick start, features, install options, limits and the GitHub Action reference moved to `docs/`. `docs/comparison.md` now compares the scanners and two more gateways (#277).
 

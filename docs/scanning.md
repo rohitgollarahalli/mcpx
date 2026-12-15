@@ -3,11 +3,10 @@
 `mcpx scan` checks the MCP servers you already use for tool poisoning and other attacks on AI agents. It needs no gateway and no config changes.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install.sh | sh
-mcpx scan
+go run github.com/rohitgollarahalli/mcpx/cmd/mcpx@v0.4.0 scan   # nothing installed (needs Go 1.26+)
 ```
 
-No Go toolchain needed: the script downloads the release binary for your OS and checks its SHA-256 checksum before installing it to `~/.local/bin`. See [Install](install.md) for other options.
+No Go toolchain? Use the install script, which downloads the release binary for your OS, checks its SHA-256 checksum and installs it to `~/.local/bin`, or one of the other routes in [Install and try mcpx](install.md), including a Docker image and its limits (it cannot start `npx` or `python` servers). Once `mcpx` is installed, the command is just `mcpx scan`.
 
 `mcpx scan` finds every MCP server configured in **Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, and Cline**. It connects to each one the same way your client does, and checks every tool definition (descriptions, parameter schemas, enums, defaults, and server instructions) for known attacks on AI agents:
 
