@@ -135,6 +135,25 @@ A client reaches a backend through `/mcp/<server>`. Only the configured `url` an
 - Both refusals write an audit entry with `allowed: false`, the reason, the requested `path` and the `http_method`, and nothing is sent to the backend.
 - The audit entry of a request that went to a sub-path carries `path` (the sub-path, without the query, cut at 512 bytes). A request that is not a JSON-RPC message (an empty body, a body without a `method`, a `GET` or `DELETE`) carries `http_method`.
 
+## Error codes and tool order
+
+When mcpx refuses a request or a backend call fails, it answers with a JSON-RPC error. These are the codes it writes:
+
+| Code | When |
+| --- | --- |
+| `-32700` | The body is not valid JSON or UTF-8, starts with a byte order mark, or can't be read (OpenAPI backends). |
+| `-32600` | The request is not a valid single JSON-RPC message, is a batch, is too large, or a policy, integrity or DLP rule denied the call. OpenAPI backends also use it for a non-`POST` request. |
+| `-32601` | An OpenAPI backend got a method it does not serve. |
+| `-32602` | `tools/call` has duplicate or case-variant keys in `params`, or no usable tool name or arguments. OpenAPI backends use it for arguments the operation rejects. |
+| `-32000` | The call was refused or failed on the gateway side: the backend errored, timed out or was cut off, a reply was blocked, the rate limit was hit, or the circuit breaker is open. |
+| `-32020` | The `Mcp-Method` or `Mcp-Name` header does not match the body (`HeaderMismatch`). |
+
+Apart from `-32020`, these stay in the ranges the spec leaves to implementations: `-32000` to `-32019`, and the standard JSON-RPC codes. The spec reserves `-32020` to `-32099` for itself, and `-32020` is its own `HeaderMismatch` code. A test fails if mcpx code uses another value in that range, or the retired `-32002`. Source: <https://modelcontextprotocol.io/specification/2026-07-28/changelog>.
+
+mcpx never answers "resource not found" itself. A backend does, and mcpx passes the backend's error code through unchanged. The 2026-07-28 spec moved that code from `-32002` to `-32602`.
+
+The spec says servers should return tools in a deterministic order ([tools, Capabilities](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities)). An OpenAPI backend lists tools by path in sorted order, and within a path by method in this order: `get`, `put`, `post`, `delete`, `options`, `head`, `patch`, `trace`. The same spec always gives the same list. With `filter_tools_list` or integrity enforcement on, mcpx removes tools from a proxied backend's list and keeps the rest in the backend's order. It never sorts or reorders that list, so the order of a proxied backend is the backend's own.
+
 ## Stdio Transport (Local MCP Servers)
 
 Most real-world MCP servers are local processes spoken to over stdin/stdout (`npx ...`, `uvx ...`). With `transport: stdio` the gateway spawns the server itself and bridges HTTP JSON-RPC onto it - so auth, policies, rate limiting, audit logging, tool integrity pinning, and list filtering all apply to local servers exactly as they do to HTTP backends.

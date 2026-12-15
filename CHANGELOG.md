@@ -24,6 +24,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - README: add "Status and limits" and "Help wanted" sections (#270).
 
+- Tests now fail when non-test code uses a JSON-RPC error code in the MCP-reserved range `-32020` to `-32099` (other than the spec's `-32020`) or the retired `-32002`, and pin the `tools/list` order for OpenAPI backends and for a filtered proxied list. `docs/transports.md` lists the error codes mcpx writes (#121).
+
 ## [0.4.0] - 2026-12-12
 
 This release adds response inspection (`inspection.tool_results`), secret and
