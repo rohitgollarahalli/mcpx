@@ -135,6 +135,15 @@ A client reaches a backend through `/mcp/<server>`. Only the configured `url` an
 - Both refusals write an audit entry with `allowed: false`, the reason, the requested `path` and the `http_method`, and nothing is sent to the backend.
 - The audit entry of a request that went to a sub-path carries `path` (the sub-path, without the query, cut at 512 bytes). A request that is not a JSON-RPC message (an empty body, a body without a `method`, a `GET` or `DELETE`) carries `http_method`.
 
+## Protocol revisions and sessions
+
+MCP 2026-07-28 removed protocol-level sessions and the `GET` stream. A server that supports only that revision should ignore a request's `Mcp-Session-Id`, never mint or echo one, and answer `GET` and `DELETE` on its endpoint with `405` ([spec, earlier Streamable HTTP revisions](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#earlier-streamable-http-revisions)). The spec asks that of servers, not of an intermediary, so mcpx does not do it for them. It passes these through, and there is no setting for a backend's revision.
+
+- **`http` and `sse` backends.** A client's `Mcp-Session-Id` reaches the backend as sent, in any letter case and with repeated values. `GET` and `DELETE` are forwarded too. A backend for 2026-07-28 that answers `405` therefore has that `405` come back to the client with its `Allow` header and body unchanged. A session id that a backend sends (an older backend sets one on its `initialize` reply) reaches the client as sent, so 2025-06-18 and 2025-11-25 backends keep their sessions. mcpx never adds a session id to a reply, so a backend that sends none gets none.
+- **`stdio` and `openapi` backends.** They have no session. Replies never carry `Mcp-Session-Id`, whatever the client sent, and `GET` and `DELETE` get `405` from mcpx itself (from an `openapi` backend with `Allow: POST`).
+
+mcpx does not check that a backend follows the spec for its revision.
+
 ## Error codes and tool order
 
 When mcpx refuses a JSON-RPC request or a backend call fails, it answers with a JSON-RPC error. These are the codes it writes. Refusals that happen before the body is read (authentication `401`, Origin and Host `403`, unknown server `404`, the gateway-wide rate limit `429`) use the plain `{"error":{"code":"unauthorized",...}}` envelope with a string code instead.
