@@ -1,11 +1,13 @@
 package proxy_test
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
@@ -312,6 +314,107 @@ func TestGateway_OlderBackendSessionIDPassesThrough(t *testing.T) {
 				}
 				if got := rec.Header().Values("Mcp-Session-Id"); strings.Join(got, "|") != "sess-9|sess-10" {
 					t.Errorf("Mcp-Session-Id = %q, want [sess-9 sess-10]", got)
+				}
+			})
+		}
+	}
+}
+
+// A header that a message names in its Connection header is hop-by-hop
+// (RFC 9110 section 7.6.1) and is removed, whatever its name. Mcp-Session-Id is
+// no exception, on a request (any Connection list that names it) or on a reply
+// whose Connection header names it alone. This runs over a real listener and
+// client so the real hop-by-hop handling is on the path.
+func TestGateway_SessionIDNamedInConnectionIsDropped(t *testing.T) {
+	for _, transport := range []string{"http", "sse"} {
+		for _, conn := range []string{"Mcp-Session-Id", "close, mcp-session-id"} {
+			t.Run(transport+"/"+conn, func(t *testing.T) {
+				var mu sync.Mutex
+				var seen []string
+				backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					seen = append(seen, r.Header.Values("Mcp-Session-Id")...)
+					mu.Unlock()
+					// The reply names its own session header in Connection too.
+					// Only this plain form: with a "close" token Go's client
+					// transport removes Connection before the gateway sees it.
+					w.Header().Set("Mcp-Session-Id", "from-backend")
+					w.Header().Set("Connection", "Mcp-Session-Id")
+					w.Header().Set("Content-Type", "application/json")
+					w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+				}))
+				t.Cleanup(backend.Close)
+				cfg := &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: backend.URL, Transport: transport}}}
+				front := httptest.NewServer(newGatewayFromConfig(t, cfg, integrity.ModeOff))
+				t.Cleanup(front.Close)
+
+				req, err := http.NewRequest(http.MethodPost, front.URL+"/mcp/up/", strings.NewReader(sessionPing))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Mcp-Session-Id", "from-client")
+				req.Header.Set("Connection", conn)
+				resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+				if err != nil {
+					t.Fatalf("request: %v", err)
+				}
+				defer resp.Body.Close()
+				io.Copy(io.Discard, resp.Body)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("status = %d, want 200", resp.StatusCode)
+				}
+				mu.Lock()
+				got := append([]string(nil), seen...)
+				mu.Unlock()
+				if len(got) != 0 {
+					t.Errorf("backend saw Mcp-Session-Id %q, want none (named in Connection)", got)
+				}
+				if v := resp.Header.Values("Mcp-Session-Id"); len(v) != 0 {
+					t.Errorf("client got Mcp-Session-Id %q, want none (named in Connection)", v)
+				}
+			})
+		}
+	}
+}
+
+// A body on GET or DELETE is checked like a POST body: with a policy set or
+// integrity enforcing, one that is not a JSON-RPC message gets 400 and the
+// backend is not contacted. Without a body the request is forwarded.
+func TestGateway_GetDeleteBodyIsScreened(t *testing.T) {
+	modes := []struct {
+		name string
+		cfg  func(url string) *config.Config
+		mode integrity.Mode
+		body string
+	}{
+		{"policy", func(url string) *config.Config {
+			return &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: url, Transport: "http",
+				Policy: &config.Policy{DenyTools: []string{"delete_file"}}}}}
+		}, integrity.ModeOff, "x"},
+		{"enforce", func(url string) *config.Config {
+			return &config.Config{Servers: []config.ServerConfig{{Name: "up", URL: url, Transport: "http"}}}
+		}, integrity.ModeEnforce, "{}"},
+	}
+	for _, m := range modes {
+		for _, method := range []string{http.MethodGet, http.MethodDelete} {
+			t.Run(m.name+"/"+method, func(t *testing.T) {
+				srv, b := newRevision2026Backend(t)
+				gw := newGatewayFromConfig(t, m.cfg(srv.URL), m.mode)
+				rec := httptest.NewRecorder()
+				gw.ServeHTTP(rec, httptest.NewRequest(method, "/mcp/up/", strings.NewReader(m.body)))
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("with body: status = %d, want 400", rec.Code)
+				}
+				if got := b.requests(); len(got) != 0 {
+					t.Fatalf("backend contacted: %v", got)
+				}
+				rec = httptest.NewRecorder()
+				gw.ServeHTTP(rec, httptest.NewRequest(method, "/mcp/up/", nil))
+				if rec.Code != http.StatusMethodNotAllowed {
+					t.Fatalf("without body: status = %d, want the backend's 405", rec.Code)
+				}
+				if got := b.requests(); len(got) != 1 {
+					t.Fatalf("backend saw %v, want 1 request", got)
 				}
 			})
 		}
