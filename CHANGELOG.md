@@ -26,6 +26,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Tests now fail when non-test Go code writes, as a literal, a JSON-RPC error code in the MCP-reserved range `-32020` to `-32099` (other than the spec's `-32020`) or the retired `-32002`, and pin the `tools/list` order for OpenAPI backends and for a filtered proxied list. `docs/transports.md` lists the error codes mcpx writes (#121).
 
+- Tests now pin that mcpx passes `Mcp-Session-Id`, `GET`, `DELETE` and a backend's `405` with its `Allow` header through unchanged for `http` and `sse` backends that follow MCP 2026-07-28, and never adds a session id to a reply on any transport. `docs/transports.md` has a section on protocol revisions and sessions (#288, #121).
+
 ## [0.4.0] - 2026-12-12
 
 This release adds response inspection (`inspection.tool_results`), secret and
