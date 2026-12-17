@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -201,4 +204,166 @@ func TestMiddlewarePreservesResponseCapabilities(t *testing.T) {
 		t.Error("expected Flushed to be true")
 	}
 
+}
+
+func TestAnnotateSetsAttributes(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	tracer := tp.Tracer("test")
+	ctx, span := tracer.Start(context.Background(), "test-span")
+
+	tracing.Annotate(ctx, "demo-server", "tools/call", "search", "demo-client")
+	span.End()
+
+	spans := sr.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1", len(spans))
+	}
+
+	got := spans[0].Attributes()
+	want := []attribute.KeyValue{
+		attribute.String("mcpx.method", "tools/call"),
+		attribute.String("mcpx.tool", "search"),
+		attribute.String("mcpx.client", "demo-client"),
+	}
+
+	for _, w := range want {
+		if !slices.Contains(got, w) {
+			t.Errorf("missing attribute %v in %v", w, got)
+		}
+	}
+}
+
+// Verify that non-empty attributes are attached to the span.
+func TestAnnotateSkipsEmptyAttributes(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	tracer := tp.Tracer("test")
+	ctx, span := tracer.Start(context.Background(), "test-span-empty")
+
+	tracing.Annotate(ctx, "demo-server", "tools/call", "", "demo-client")
+	span.End()
+
+	spans := sr.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1", len(spans))
+	}
+
+	for _, attr := range spans[0].Attributes() {
+		if attr.Key == "mcpx.tool" {
+			t.Errorf("did not expect mcpx.tool attribute when empty, got %v", attr)
+		}
+	}
+}
+
+func TestMarkStreamingRecordingSpan(t *testing.T) {
+	// Record ended spans in memory to verify attributes and events.
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	ctx, span := tp.Tracer("test").Start(context.Background(), "stream")
+	tracing.MarkStreaming(ctx)
+	span.End()
+
+	spans := sr.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1", len(spans))
+	}
+
+	if !slices.Contains(spans[0].Attributes(), attribute.Bool("mcpx.streaming", true)) {
+		t.Errorf("missing mcpx.streaming=true attribute in %v", spans[0].Attributes())
+	}
+
+	hasEvent := false
+	for _, ev := range spans[0].Events() {
+		if ev.Name == "stream.start" {
+			hasEvent = true
+			break
+		}
+	}
+	if !hasEvent {
+		t.Errorf("missing stream.start event in %v", spans[0].Events())
+	}
+}
+
+func TestMarkStreamingWithoutRecordingSpan(t *testing.T) {
+	// Should safely no-op when ctx has no recording span.
+	tracing.MarkStreaming(context.Background())
+}
+
+func TestMarkStreamingRecording(t *testing.T) {
+	// Record ended spans in memory to inspect attributes and events.
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	ctx, span := tp.Tracer("test").Start(context.Background(), "stream")
+	tracing.MarkStreaming(ctx)
+	span.End()
+
+	spans := sr.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1", len(spans))
+	}
+
+	if !slices.Contains(spans[0].Attributes(), attribute.Bool("mcpx.streaming", true)) {
+		t.Errorf("missing mcpx.streaming=true in %v", spans[0].Attributes())
+	}
+
+	var hasStartEvent bool
+	for _, ev := range spans[0].Events() {
+		if ev.Name == "stream.start" {
+			hasStartEvent = true
+			break
+		}
+	}
+	if !hasStartEvent {
+		t.Errorf("missing stream.start event in %v", spans[0].Events())
+	}
+}
+
+func TestMarkStreamingNoRecordingSpan(t *testing.T) {
+	// Safely no-op when ctx carries no recording span.
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	tracing.MarkStreaming(context.Background())
+
+	if len(sr.Ended()) != 0 {
+		t.Errorf("got %d ended spans, want 0", len(sr.Ended()))
+	}
+}
+
+func TestInjectHeaders(t *testing.T) {
+	// Enable W3C TraceContext propagation for the duration of the test.
+	prev := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	defer otel.SetTextMapPropagator(prev)
+
+	tp := sdktrace.NewTracerProvider()
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+
+	// Create a context carrying an active span.
+	ctx, span := tp.Tracer("test").Start(context.Background(), "call-service")
+	defer span.End()
+
+	headers := make(http.Header)
+	tracing.InjectHeaders(ctx, headers)
+
+	got := headers.Get("traceparent")
+	if got == "" {
+		t.Fatal("expected traceparent header to be set")
+	}
+
+	// The traceparent header should include the active span's trace ID.
+	traceID := span.SpanContext().TraceID().String()
+	if !strings.Contains(got, traceID) {
+		t.Errorf("got traceparent %q, expected it to contain trace ID %q", got, traceID)
+	}
 }
