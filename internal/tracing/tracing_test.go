@@ -146,6 +146,17 @@ func TestInitOtlpExporter(t *testing.T) {
 
 }
 
+func TestInitUnknownExporter(t *testing.T) {
+	shutdown, err := tracing.Init(&config.TracingConfig{Enabled: true, Exporter: "unknown"}, "test")
+	if err == nil {
+		t.Fatalf("expected error for unknown exporter, got nil")
+	}
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("shutdown returned error: %v", err)
+	}
+
+}
+
 // helper function
 func boolPtr(b bool) *bool {
 	return &b
