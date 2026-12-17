@@ -125,3 +125,28 @@ func TestInitStdoutExporter(t *testing.T) {
 		t.Errorf("shutdown returned error: %v", err)
 	}
 }
+
+func TestInitOtlpExporter(t *testing.T) {
+
+	exporterRow := []string{"", "otlp"}
+	insecureRow := []*bool{nil, boolPtr(true), boolPtr(false)}
+
+	for _, exporter := range exporterRow {
+		for _, insecure := range insecureRow {
+			shutdown, err := tracing.Init(&config.TracingConfig{Enabled: true, Exporter: exporter, Endpoint: "localhost:4318", Insecure: insecure}, "test")
+			if err != nil {
+				t.Fatalf("Init with otlp exporter failed: %v", err)
+			}
+			if err := shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown returned error: %v", err)
+			}
+		}
+
+	}
+
+}
+
+// helper function
+func boolPtr(b bool) *bool {
+	return &b
+}
