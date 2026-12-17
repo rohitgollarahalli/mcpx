@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/tracing"
@@ -129,6 +130,7 @@ func TestInitStdoutExporter(t *testing.T) {
 func TestInitOtlpExporter(t *testing.T) {
 
 	exporterRow := []string{"", "otlp"}
+	// Cover nil (unset), true, and false for Insecure.
 	insecureRow := []*bool{nil, boolPtr(true), boolPtr(false)}
 
 	for _, exporter := range exporterRow {
@@ -137,6 +139,7 @@ func TestInitOtlpExporter(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Init with otlp exporter failed: %v", err)
 			}
+			// Ensure clean shutdown for each initialized tracer.
 			if err := shutdown(context.Background()); err != nil {
 				t.Errorf("shutdown returned error: %v", err)
 			}
@@ -147,6 +150,7 @@ func TestInitOtlpExporter(t *testing.T) {
 }
 
 func TestInitUnknownExporter(t *testing.T) {
+	// Reject unsupported exporter names and still allow clean shutdown.
 	shutdown, err := tracing.Init(&config.TracingConfig{Enabled: true, Exporter: "unknown"}, "test")
 	if err == nil {
 		t.Fatalf("expected error for unknown exporter, got nil")
@@ -157,7 +161,44 @@ func TestInitUnknownExporter(t *testing.T) {
 
 }
 
-// helper function
+// Helper function
 func boolPtr(b bool) *bool {
 	return &b
+}
+
+// fakeWriter and TestMiddleware verify that tracing.Middleware preserves optional
+// response capabilities (SetWriteDeadline via ResponseController and Flush via
+// http.Flusher) down to the underlying writer instead of dropping them in a wrapper.
+type fakeWriter struct {
+	*httptest.ResponseRecorder
+	writeDeadline time.Time
+}
+
+func (f *fakeWriter) SetWriteDeadline(d time.Time) error {
+	f.writeDeadline = d
+	return nil
+}
+
+func TestMiddlewarePreservesResponseCapabilities(t *testing.T) {
+
+	fake := &fakeWriter{
+		ResponseRecorder: httptest.NewRecorder(),
+	}
+	req, _ := http.NewRequest("GET", "/test", nil)
+	deadline := time.Now().Add(5 * time.Second)
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil {
+			t.Fatalf("SetWriteDeadline failed: %v", err)
+		}
+
+		w.(http.Flusher).Flush()
+	})
+
+	tracing.Middleware(handler).ServeHTTP(fake, req)
+
+	if !fake.Flushed {
+		t.Error("expected Flushed to be true")
+	}
+
 }
