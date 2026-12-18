@@ -240,7 +240,7 @@ func TestAnnotateSetsAttributes(t *testing.T) {
 	}
 }
 
-// Verify that empty attributes are attached to the span.
+// Verify that empty attributes are not attached to the span
 func TestAnnotateSkipsEmptyAttributes(t *testing.T) {
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
