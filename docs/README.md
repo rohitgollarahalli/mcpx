@@ -14,3 +14,4 @@ Start with the [README](../README.md) to install mcpx and run a first gateway.
 | [Security model](security-model.md) | What mcpx defends against and what it does not |
 | [Architecture](architecture.md) | Endpoints, request path, code layout |
 | [Comparison](comparison.md) | mcpx next to other MCP gateways |
+| [Troubleshooting](troubleshooting.md) | Common errors and their solutions |
