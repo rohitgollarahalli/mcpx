@@ -602,12 +602,17 @@ func buildTool(name string, op *operation) (*Tool, error) {
 	if op.body != nil {
 		bodyProps, _ := op.body.schema["properties"].(map[string]any)
 		collides := false
+		bodyNames := make([]string, 0, len(bodyProps))
 		for pn := range bodyProps {
+			bodyNames = append(bodyNames, pn)
+		}
+		sort.Strings(bodyNames) // deterministic error message
+		for _, pn := range bodyNames {
 			if _, ok := props[pn]; ok {
 				// A body field that matches a name mcpx generated would turn
 				// the body into a single argument without warning, and
 				// argument rules on body fields would stop applying.
-				if owner[pn] != "" && !hasParamNamed(op.params, pn) {
+				if !hasParamNamed(op.params, pn) {
 					return nil, fmt.Errorf("argument name %q is used by both the %s and a request body field", pn, owner[pn])
 				}
 				collides = true
