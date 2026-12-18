@@ -203,6 +203,9 @@ func TestMiddlewarePreservesResponseCapabilities(t *testing.T) {
 	if !fake.Flushed {
 		t.Error("expected Flushed to be true")
 	}
+	if !fake.writeDeadline.Equal(deadline) {
+		t.Errorf("expected write deadline %v, got %v", deadline, fake.writeDeadline)
+	}
 
 }
 
@@ -224,6 +227,7 @@ func TestAnnotateSetsAttributes(t *testing.T) {
 
 	got := spans[0].Attributes()
 	want := []attribute.KeyValue{
+		attribute.String("mcpx.server", "demo-server"),
 		attribute.String("mcpx.method", "tools/call"),
 		attribute.String("mcpx.tool", "search"),
 		attribute.String("mcpx.client", "demo-client"),
@@ -236,7 +240,7 @@ func TestAnnotateSetsAttributes(t *testing.T) {
 	}
 }
 
-// Verify that non-empty attributes are attached to the span.
+// Verify that empty attributes are attached to the span.
 func TestAnnotateSkipsEmptyAttributes(t *testing.T) {
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
