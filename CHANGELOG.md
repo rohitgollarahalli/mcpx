@@ -33,6 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A test now fails when a `stdio.Config` field is neither compared in `sameSpawn` nor listed as deliberately ignored, so a new spawn setting cannot silently keep a stale child on reload (#281).
 
 - README: add "Status and limits" and "Help wanted" sections (#270).
+- README: lead with `mcpx scan`, cut to about 90 lines. The gateway quick start, features, install options, limits and the GitHub Action reference moved to `docs/`. `docs/comparison.md` now compares the scanners and two more gateways (#277).
 
 - Tests now fail when non-test Go code writes, as a literal, a JSON-RPC error code in the MCP-reserved range `-32020` to `-32099` (other than the spec's `-32020`) or the retired `-32002`, and pin the `tools/list` order for OpenAPI backends and for a filtered proxied list. `docs/transports.md` lists the error codes mcpx writes (#121).
 

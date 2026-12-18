@@ -7,7 +7,7 @@ curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install
 mcpx scan
 ```
 
-No Go toolchain needed: the script downloads the release binary for your OS and checks its SHA-256 checksum before installing it to `~/.local/bin`. See [Install](../README.md#install) for other options.
+No Go toolchain needed: the script downloads the release binary for your OS and checks its SHA-256 checksum before installing it to `~/.local/bin`. See [Install](install.md) for other options.
 
 `mcpx scan` finds every MCP server configured in **Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, and Cline**. It connects to each one the same way your client does, and checks every tool definition (descriptions, parameter schemas, enums, defaults, and server instructions) for known attacks on AI agents:
 
@@ -103,6 +103,57 @@ Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `
 
 ## Scan your MCP configs in CI
 
-The GitHub Action, its inputs and the workflow to copy are in the [README](../README.md#scan-your-mcp-configs-in-ci).
+Add `.github/workflows/mcpx-scan.yml` to your repository (also kept, and
+linted, as [examples/ci/mcpx-scan.yml](../examples/ci/mcpx-scan.yml)). Findings show
+up in the Security tab (code scanning), and the job fails when a finding is at
+or above `fail-on`.
+
+```yaml
+name: mcpx scan
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1"   # weekly: catches servers that changed since you last looked
+
+permissions:
+  contents: read
+  security-events: write   # upload SARIF to code scanning
+  actions: read            # only needed in private repositories
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest   # Linux and macOS runners only; Windows is not supported
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: rohitgollarahalli/mcpx@v0.4.0   # or pin to a commit SHA
+        with:
+          paths: .mcp.json .vscode/mcp.json
+          fail-on: high
+          # Fork and Dependabot pull requests get a read-only token and cannot
+          # upload to code scanning. The job still scans and gates; it just
+          # skips the upload there.
+          upload-sarif: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+```
+
+| Input | Default | What it does |
+|---|---|---|
+| `paths` | `.mcp.json` | Config files to scan, separated by spaces or newlines. Paths that contain spaces are not supported. |
+| `fail-on` | `high` | Fail at or above this severity: `info`, `low`, `medium`, `high`, `critical`, or `none`. |
+| `version` | pinned release | mcpx release to install (checksum verified), such as `v0.4.0`, or `source` to build the action's own commit (needs Go on the runner). |
+| `baseline` | none | Baseline file of tool hashes, to flag changed tools (rug pulls). **Commit the file**: if it is not in the checkout, every run creates a new one, records the tools as they are now, and detects nothing. |
+| `upload-sarif` | `true` | Upload to code scanning. Private repositories need GitHub Code Security; set `false` otherwise. |
+
+Notes:
+
+- Linux and macOS runners only. Windows runners are not supported.
+- A run that checked nothing (no config found, a server that could not be
+  scanned) fails instead of passing as clean.
+- Scanning starts the servers in your config the way your client does, so only
+  scan configs you would run anyway.
+- Rule ids and fixes are in [docs/scan-rules.md](scan-rules.md).
 
 Without the action, use the CLI directly: `mcpx scan --format sarif --fail-on high .mcp.json > mcpx.sarif`.

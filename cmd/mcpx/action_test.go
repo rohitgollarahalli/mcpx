@@ -176,10 +176,10 @@ func TestActionInstallScriptValidatesVersion(t *testing.T) {
 	}
 }
 
-// The README workflow is a copy of examples/ci/mcpx-scan.yml, which CI
-// lints with actionlint, so the copy-paste text cannot rot.
-func TestREADMEWorkflowMatchesExample(t *testing.T) {
-	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+// The workflow in docs/scanning.md is a copy of examples/ci/mcpx-scan.yml,
+// which CI lints with actionlint, so the copy-paste text cannot rot.
+func TestScanningDocWorkflowMatchesExample(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "docs", "scanning.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +187,12 @@ func TestREADMEWorkflowMatchesExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := strings.Index(string(readme), "### Scan your MCP configs in CI")
+	i := strings.Index(string(readme), "## Scan your MCP configs in CI")
 	if i < 0 {
-		t.Fatal("README section missing")
+		t.Fatal("docs/scanning.md CI section missing")
 	}
 	if !strings.Contains(string(readme)[i:], "```yaml\n"+string(ex)+"```") {
-		t.Error("README workflow differs from examples/ci/mcpx-scan.yml; copy the file into the README block")
+		t.Error("docs/scanning.md workflow differs from examples/ci/mcpx-scan.yml; copy the file into the docs block")
 	}
 }
 
@@ -217,7 +217,7 @@ func TestPinsPointAtReleasedVersion(t *testing.T) {
 		t.Fatal("no dated release headings found in CHANGELOG.md")
 	}
 	pin := regexp.MustCompile(`(?:MCPX_VERSION=|mcpx@|such as |for example |e\.g\. |default: )\x60?(v\d+\.\d+\.\d+)`)
-	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "examples/ci/mcpx-scan.yml"} {
+	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "docs/scanning.md", "examples/ci/mcpx-scan.yml"} {
 		for _, m := range pin.FindAllStringSubmatch(read(strings.Split(f, "/")...), -1) {
 			if v := m[1]; !released[v] {
 				t.Errorf("%s mentions %s, which has no dated CHANGELOG release", f, v)

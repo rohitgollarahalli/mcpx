@@ -18,7 +18,7 @@ cd mcpx
 go build -o mcpx ./cmd/mcpx
 ```
 
-To see your build work, follow the [Quick start](README.md#quick-start).
+To see your build work, follow the [Quick start](docs/gateway.md#quick-start).
 
 ### Running the checks locally
 

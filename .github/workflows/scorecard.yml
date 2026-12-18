@@ -1,7 +1,7 @@
 name: Scorecard
 
 # OpenSSF Scorecard: scores the repo's supply-chain practices and uploads the
-# result to code scanning. The README badge reads the published result.
+# result to code scanning. The published result is at https://scorecard.dev/viewer/?uri=github.com/rohitgollarahalli/mcpx.
 on:
   branch_protection_rule:
   schedule:
