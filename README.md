@@ -397,3 +397,5 @@ To report a vulnerability, use [GitHub Security Advisories](https://github.com/r
 MIT. See [LICENSE](LICENSE).
 
 If mcpx is useful to you, a star helps other people find it.
+
+Updates and release notes: [@sedZeplinn on X](https://x.com/sedZeplinn).
