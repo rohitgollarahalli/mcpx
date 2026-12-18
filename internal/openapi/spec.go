@@ -453,6 +453,9 @@ type Tool struct {
 	// object's properties are top-level arguments).
 	bodyMode  string
 	bodyProps map[string]bool // flat mode: which arguments belong to the body
+	// argNames[i] is the argument name of op.params[i]. It equals the
+	// parameter name unless the same name is used in several locations.
+	argNames []string
 }
 
 // Method and Path report the HTTP operation a tool invokes.
@@ -574,23 +577,28 @@ func (f Filter) selects(op *operation, name string) bool {
 func buildTool(name string, op *operation) (*Tool, error) {
 	props := map[string]any{}
 	var required []string
-	for _, p := range op.params {
-		if _, dup := props[p.name]; dup {
-			return nil, fmt.Errorf("parameter %q is defined in more than one location", p.name)
+	argNames := paramArgNames(op.params)
+	owner := map[string]string{} // argument name -> "in parameter \"name\"" for errors
+	for i, p := range op.params {
+		arg := argNames[i]
+		desc := fmt.Sprintf("%s parameter %q", p.in, p.name)
+		if prev, dup := owner[arg]; dup {
+			return nil, fmt.Errorf("argument name %q is used by both the %s and the %s", arg, prev, desc)
 		}
+		owner[arg] = desc
 		sch := copySchema(p.schema)
 		if p.description != "" {
 			if _, has := sch["description"]; !has {
 				sch["description"] = p.description
 			}
 		}
-		props[p.name] = sch
+		props[arg] = sch
 		if p.required {
-			required = append(required, p.name)
+			required = append(required, arg)
 		}
 	}
 
-	t := &Tool{Name: name, op: op}
+	t := &Tool{Name: name, op: op, argNames: argNames}
 	if op.body != nil {
 		bodyProps, _ := op.body.schema["properties"].(map[string]any)
 		collides := false
@@ -648,6 +656,36 @@ func buildTool(name string, op *operation) (*Tool, error) {
 	t.Description = describe(op)
 	t.Annotations = annotate(op)
 	return t, nil
+}
+
+// locationRank orders parameter locations by who keeps the plain name when
+// one name is used in several of them: path first, cookie last.
+var locationRank = map[string]int{"path": 0, "query": 1, "header": 2, "cookie": 3}
+
+// paramArgNames returns the tool argument name for each parameter. OpenAPI
+// identifies a parameter by name and location, so one operation can have a
+// path "id" and a query "id". Names used once stay as they are; when a name
+// is used in several locations the one highest in locationRank keeps it and
+// the others become "<location>_<name>". The result does not depend on the
+// order of the parameters in the spec.
+func paramArgNames(params []param) []string {
+	best := map[string]int{} // name -> lowest rank seen
+	count := map[string]int{}
+	for _, p := range params {
+		r := locationRank[p.in]
+		if cur, ok := best[p.name]; !ok || r < cur {
+			best[p.name] = r
+		}
+		count[p.name]++
+	}
+	out := make([]string, len(params))
+	for i, p := range params {
+		out[i] = p.name
+		if count[p.name] > 1 && locationRank[p.in] != best[p.name] {
+			out[i] = p.in + "_" + p.name
+		}
+	}
+	return out
 }
 
 func isObjectSchema(s map[string]any) bool {

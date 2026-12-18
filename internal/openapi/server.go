@@ -378,12 +378,13 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 	query := url.Values{}
 	headers := http.Header{}
 
-	for _, p := range op.params {
-		known[p.name] = true
-		v, present := args[p.name]
+	for i, p := range op.params {
+		arg := t.argNames[i]
+		known[arg] = true
+		v, present := args[arg]
 		if !present || v == nil {
 			if p.required {
-				return nil, fmt.Errorf("missing required argument %q", p.name)
+				return nil, fmt.Errorf("missing required argument %q", arg)
 			}
 			continue
 		}
@@ -391,26 +392,26 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 		case "path":
 			sv, err := scalarString(v)
 			if err != nil {
-				return nil, fmt.Errorf("argument %q: %v", p.name, err)
+				return nil, fmt.Errorf("argument %q: %v", arg, err)
 			}
 			// A path parameter value is escaped (a slash becomes %2F) and may not
 			// hold a dot part: a hop that decodes %2F and then normalises the
 			// path would let "../x" walk to another endpoint.
 			if sv == "" || badPathValue(sv) || hasDotPart(sv) {
-				return nil, fmt.Errorf("argument %q: invalid path segment %q", p.name, sv)
+				return nil, fmt.Errorf("argument %q: invalid path segment %q", arg, sv)
 			}
 			path = strings.ReplaceAll(path, "{"+p.name+"}", url.PathEscape(sv))
 		case "query":
-			if err := addQuery(query, p, v); err != nil {
+			if err := addQuery(query, p, arg, v); err != nil {
 				return nil, err
 			}
 		case "header":
 			sv, err := scalarString(v)
 			if err != nil {
-				return nil, fmt.Errorf("argument %q: %v", p.name, err)
+				return nil, fmt.Errorf("argument %q: %v", arg, err)
 			}
 			if !validHeaderValue(sv) {
-				return nil, fmt.Errorf("argument %q: header values must not contain control characters other than tab", p.name)
+				return nil, fmt.Errorf("argument %q: header values must not contain control characters other than tab", arg)
 			}
 			headers.Set(p.name, sv)
 		}
@@ -512,14 +513,14 @@ func escapeTemplate(p string) string {
 	return b.String()
 }
 
-func addQuery(q url.Values, p param, v any) error {
+func addQuery(q url.Values, p param, arg string, v any) error {
 	switch x := v.(type) {
 	case []any:
 		vals := make([]string, 0, len(x))
 		for _, item := range x {
 			sv, err := scalarString(item)
 			if err != nil {
-				return fmt.Errorf("argument %q: %v", p.name, err)
+				return fmt.Errorf("argument %q: %v", arg, err)
 			}
 			vals = append(vals, sv)
 		}
@@ -535,13 +536,13 @@ func addQuery(q url.Values, p param, v any) error {
 		// which is unambiguous and widely accepted.
 		b, err := json.Marshal(x)
 		if err != nil {
-			return fmt.Errorf("argument %q: %v", p.name, err)
+			return fmt.Errorf("argument %q: %v", arg, err)
 		}
 		q.Set(p.name, string(b))
 	default:
 		sv, err := scalarString(v)
 		if err != nil {
-			return fmt.Errorf("argument %q: %v", p.name, err)
+			return fmt.Errorf("argument %q: %v", arg, err)
 		}
 		q.Set(p.name, sv)
 	}

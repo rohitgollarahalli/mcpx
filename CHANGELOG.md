@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- OpenAPI backends no longer fail to load when an operation uses the same parameter name in more than one location, such as a path `id` and a query `id`. The path parameter keeps the plain name and the others become `query_id`, `header_id` or `cookie_id`; names used once are unchanged, and each value is still sent to its own location under the original name. If a generated name collides with another parameter, loading still fails with an error naming both (#292).
+
 - `mcpx scan` accepts a leading UTF-8 byte order mark and a trailing comma followed by line or block comments in JSONC client configs, and the text report shows the parse error for an unreadable config (#294).
 
 - Stdio servers now keep running on reload when `args` changes between omitted and `[]`, or when a different limit sets the same reply size cap (#206).
