@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A `tracing.endpoint` that contains a scheme, such as `http://localhost:4318`, now fails the config load with an error that shows the `host:port` form. Such a config started before, but every trace export failed. **Upgrade note:** remove the `http://` or `https://` from `tracing.endpoint` (use `tracing.insecure: false` for HTTPS), or the gateway will not start; a rejected reload keeps the running config (#299).
+
 - Forwarded requests now use the configured server name in `mcpx_requests_total` and `mcpx_request_duration_ms_*` instead of `server="unknown"`, restoring per-server request counts, latency charts and alerts (#295). After upgrading, new samples previously attributed to `unknown` move to the real server names; historical Prometheus samples are unchanged.
 
 - OpenAPI backends no longer fail to load when an operation uses the same parameter name in more than one location, such as a path `id` and a query `id`. The path parameter keeps the plain name and the others become `query_id` or `header_id`; names used once are unchanged, and each value is still sent to its own location under the original name. If a generated name collides with another parameter or a request body field, loading still fails with an error naming both (#292).

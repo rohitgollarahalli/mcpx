@@ -71,7 +71,7 @@ limits:                            # size caps; every field optional, values sho
 tracing:
   enabled: true
   exporter: otlp            # otlp (OTLP/HTTP, default) | stdout (debug)
-  endpoint: localhost:4318  # OTLP/HTTP collector (required for exporter: otlp)
+  endpoint: localhost:4318  # OTLP/HTTP collector as host:port, no scheme (required for exporter: otlp)
   sample_ratio: 1.0         # 0.0-1.0, fraction of requests traced (default 1.0)
 
 cache:
