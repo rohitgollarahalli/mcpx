@@ -158,14 +158,11 @@ func TestSameNameBodyClashStillErrors(t *testing.T) {
 	}
 }
 
-func TestSameNameBodyFieldMatchingRenamedArgFallsBackToBodyArg(t *testing.T) {
-	tools, err := buildLoc(t, `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/x/{id}":{"post":{"operationId":"x","parameters":[`+
-		pPath+","+pQuery+`],"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"query_id":{"type":"string"}}}}}},`+
+func TestSameNameBodyFieldMatchingGeneratedArgErrors(t *testing.T) {
+	_, err := buildLoc(t, `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/x/{id}":{"post":{"operationId":"x","parameters":[`+
+		pPath+","+pQuery+`],"requestBody":{"content":{"application/json":{"schema":{"type":"object","properties":{"query_id":{"type":"string"},"amount":{"type":"number"}}}}}},`+
 		`"responses":{"200":{"description":"ok"}}}}}}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(argNamesOf(t, tools[0]), ","); got != "body,id,query_id" {
-		t.Errorf("args = %s", got)
+	if err == nil || !strings.Contains(err.Error(), `"query_id"`) || !strings.Contains(err.Error(), "request body field") {
+		t.Fatalf("err = %v, want a clash between query_id and the body field", err)
 	}
 }
