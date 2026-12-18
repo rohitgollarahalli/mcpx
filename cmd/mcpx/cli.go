@@ -20,10 +20,11 @@ Usage:
 
 Commands:
   scan      check the MCP servers in your client configs for poisoned tools
+  suggest   build an allow_tools list from the audit log
   version   print the version and exit
   help      show this help
 
-Run "mcpx scan -h" for the scanner flags.
+Run "mcpx scan -h" or "mcpx suggest -h" for a command's flags.
 
 Gateway flags:
 `
@@ -40,7 +41,7 @@ func writeUsage(w io.Writer) {
 
 // dispatchCommand handles a leading subcommand. The gateway keeps its
 // flag-only interface, so a bare word as the first argument is a subcommand:
-// scan, help or version. Any other bare word is an error, so a typo never
+// scan, suggest, help or version. Any other bare word is an error, so a typo never
 // starts the gateway. It reports whether it handled the arguments, and the
 // exit code if so. An empty list or a first argument that starts with "-" is
 // left to the gateway flag parser.
@@ -51,9 +52,14 @@ func dispatchCommand(args []string, stdout, stderr io.Writer, usage func(io.Writ
 	switch args[0] {
 	case "scan":
 		return true, runScan(args[1:], stdout, stderr)
+	case "suggest":
+		return true, runSuggest(args[1:], stdout, stderr)
 	case "help":
 		if len(args) == 2 && args[1] == "scan" {
 			return true, runScan([]string{"-h"}, stdout, stderr)
+		}
+		if len(args) == 2 && args[1] == "suggest" {
+			return true, runSuggest([]string{"-h"}, stdout, stderr)
 		}
 		usage(stdout)
 		return true, cliExitOK

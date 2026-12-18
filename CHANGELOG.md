@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mcpx suggest --audit <file> [--since 30d] [--config mcpx.yaml]` reads the audit log and ranks tools per server by calls, denials and errors, lists `allow_tools` entries that were never called, and prints a suggested `allow_tools` block per server. It only reads files and never edits the config. See `docs/suggest.md` (#312).
+
 - Prometheus alert rules for gateway availability, backend circuit breakers, 5xx ratios, policy denial spikes, authentication failures, DLP findings and slow requests. The observability Compose demo loads the rules automatically; `docs/observability.md` documents thresholds and loading them into an existing Prometheus. A Go test checks alert metric names against the collector output (#212).
 
 - `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host.

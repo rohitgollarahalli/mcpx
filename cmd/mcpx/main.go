@@ -10,6 +10,7 @@
 //	mcpx -c mcpx.yaml -watch-interval 5s
 //	mcpx --version                    # or: mcpx version
 //	mcpx scan                         # scan local MCP client configs for tool poisoning
+//	mcpx suggest --audit audit.log    # suggest allow_tools from the audit log
 //	mcpx help                         # list commands and flags
 //
 // Send SIGHUP to the running process to force a reload at any time.

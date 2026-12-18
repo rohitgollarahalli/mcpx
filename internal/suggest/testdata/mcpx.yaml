@@ -1,0 +1,11 @@
+servers:
+  - name: fs
+    url: http://localhost:9001
+    policy:
+      allow_tools: [read_file, list_dir, write_file]
+  - name: gh
+    url: http://localhost:9002
+    policy:
+      allow_tools: [search, create_issue]
+  - name: open
+    url: http://localhost:9003

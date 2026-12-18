@@ -8,6 +8,7 @@ Start with the [README](../README.md) to install mcpx and run a first gateway.
 | [Policy and tool integrity](policy.md) | Allow and deny lists, argument rules, per-client policies, tool pinning |
 | [Transports and size limits](transports.md) | Streaming, stdio servers, OpenAPI backends, request and reply limits |
 | [Observability](observability.md) | Metrics, Grafana, tracing, health checks, audit log |
+| [Suggest allow_tools](suggest.md) | `mcpx suggest`: build an `allow_tools` list from the audit log |
 | [Scanning](scanning.md) | `mcpx scan` and its flags (the GitHub Action is in the README) |
 | [Upgrading from 0.3.x](../CHANGELOG.md#upgrading-from-03x) | The changes in 0.4.0 most likely to break an existing setup, and the one-line fix for each |
 | [Scan rules](scan-rules.md) | Every scan rule and how to fix a finding |
