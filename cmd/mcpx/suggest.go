@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"text/tabwriter"
 	"time"
 
-	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"gopkg.in/yaml.v3"
+
 	"github.com/rohitgollarahalli/mcpx/internal/suggest"
 )
 
@@ -31,14 +33,23 @@ shrink allow_tools to match. For every server and tool in the window it
 counts calls, denials and errors, ranks them, and prints a suggested
 allow_tools block per server.
 
-A call counts as a denial when the entry says allowed=false. It counts as an
+A tool whose every allowed call failed is listed as "only failed calls" and
+not suggested; a suggestion needs at least one successful call. --config reads
+only the file: it does not fetch spec URLs or resolve ${env:...} secrets.
+
+A call counts as a denial when the entry says allowed=false. That includes
+calls blocked by result inspection (logged allowed=false with status 200). An
+allowed call with no status code counts as a success. It counts as an
 error when the gateway let it through (allowed=true) and the reply status was
 400 or more; a denied call is never also an error. Error rate is errors
-divided by calls. Lines that are not valid audit JSON, or have no usable
-timestamp, are skipped and counted.
+divided by calls. Lines that are not valid audit JSON (for example other log
+output when audit.output is stdout), have no usable timestamp or server name,
+or are dated in the future are skipped and counted as unusable. Tool names with
+control characters are listed as skipped, never suggested.
 
-With --config, it also lists tools named in that config's allow_tools that
-were never called in the window.
+With --config, it also lists tools named in that config's server-level
+policy.allow_tools that were never called in the window. Per-client overrides
+(clients.*.servers.*.policy) are not considered.
 
 suggest only reads files. It makes no network connection and never edits
 your config: copy the block you want by hand.
@@ -82,16 +93,10 @@ func runSuggest(args []string, stdout, stderr io.Writer) int {
 
 	var listed map[string][]string
 	if *configPath != "" {
-		cfg, err := config.Load(*configPath)
+		listed, err = readAllowLists(*configPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "mcpx suggest: --config: %v\n", err)
 			return suggestExitError
-		}
-		listed = map[string][]string{}
-		for _, s := range cfg.Servers {
-			if s.Policy != nil && len(s.Policy.AllowTools) > 0 {
-				listed[s.Name] = s.Policy.AllowTools
-			}
 		}
 	}
 
@@ -113,9 +118,37 @@ func runSuggest(args []string, stdout, stderr io.Writer) int {
 	return suggestExitOK
 }
 
+// readAllowLists reads only server names and server-level policy.allow_tools
+// from a config file. It does not validate the config, fetch spec URLs or
+// resolve ${env:...} / ${file:...} references, so it needs nothing but the file.
+func readAllowLists(path string) (map[string][]string, error) {
+	data, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Servers []struct {
+			Name   string `yaml:"name"`
+			Policy *struct {
+				AllowTools []string `yaml:"allow_tools"`
+			} `yaml:"policy"`
+		} `yaml:"servers"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	listed := map[string][]string{}
+	for _, s := range doc.Servers {
+		if s.Policy != nil && len(s.Policy.AllowTools) > 0 {
+			listed[s.Name] = s.Policy.AllowTools
+		}
+	}
+	return listed, nil
+}
+
 func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConfig bool, listed map[string][]string) {
-	fmt.Fprintf(w, "Audit log: %d tools/call entries in the last %s, %d line(s) skipped as unusable.\n",
-		rep.InWindow, since, rep.Skipped)
+	fmt.Fprintf(w, "Audit log: %d tools/call entries in the last %s, %d line(s) skipped as unusable (%d dated in the future).\n",
+		rep.InWindow, since, rep.Skipped, rep.Future)
 	if len(rep.Tools) == 0 {
 		fmt.Fprintln(w, "\nNo tool calls in the window, so there is nothing to suggest.")
 		return
@@ -125,7 +158,7 @@ func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConf
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "SERVER\tTOOL\tCALLS\tDENIED\tERRORS\tERROR RATE")
 	for _, s := range rep.Tools {
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%.0f%%\n", s.Server, s.Tool, s.Calls, s.Denied, s.Errors, s.ErrorRate()*100)
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d\t%.0f%%\n", showName(s.Server), showName(s.Tool), s.Calls, s.Denied, s.Errors, s.ErrorRate()*100)
 	}
 	_ = tw.Flush()
 
@@ -137,7 +170,7 @@ func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConf
 		}
 		for _, server := range sortedKeys(unused) {
 			for _, t := range unused[server] {
-				fmt.Fprintf(w, "  %s: %s\n", server, t)
+				fmt.Fprintf(w, "  %s: %s\n", showName(server), showName(t))
 			}
 		}
 	}
@@ -149,11 +182,36 @@ func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConf
 		return
 	}
 	for _, server := range sortedKeys(allow) {
-		fmt.Fprintf(w, "\n  # server: %s\n  allow_tools:\n", server)
+		fmt.Fprintf(w, "\n  # server: %s\n  allow_tools:\n", showName(server))
 		for _, t := range allow[server] {
-			fmt.Fprintf(w, "    - %s\n", t)
+			fmt.Fprintf(w, "    - %s\n", suggest.QuoteYAML(t))
 		}
 	}
+	if failed := rep.FailedOnly(); len(failed) > 0 {
+		fmt.Fprintln(w, "\nOnly failed calls, not suggested:")
+		for _, server := range sortedKeys(failed) {
+			for _, t := range failed[server] {
+				fmt.Fprintf(w, "  %s: %s\n", showName(server), showName(t))
+			}
+		}
+	}
+	if unsafe := rep.Unsafe(); len(unsafe) > 0 {
+		fmt.Fprintln(w, "\nSkipped: unsafe tool name (control characters; not suggested):")
+		for _, server := range sortedKeys(unsafe) {
+			for _, t := range unsafe[server] {
+				fmt.Fprintf(w, "  %s: %q\n", showName(server), t)
+			}
+		}
+	}
+}
+
+// showName makes a client-supplied name safe to print on one line: names with
+// control characters are shown %q-escaped.
+func showName(s string) string {
+	if suggest.SafeName(s) {
+		return s
+	}
+	return fmt.Sprintf("%q", s)
 }
 
 func sortedKeys(m map[string][]string) []string {

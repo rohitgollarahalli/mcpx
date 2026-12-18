@@ -1,6 +1,10 @@
 package suggest
 
 import (
+	"encoding/json"
+	"sort"
+
+	"gopkg.in/yaml.v3"
 	"os"
 	"reflect"
 	"strings"
@@ -140,5 +144,94 @@ func TestLongLineIsSkippedNotFatal(t *testing.T) {
 	}
 	if r.Skipped != 1 || len(r.Tools) != 1 {
 		t.Errorf("%+v", r)
+	}
+}
+
+func analyzeLines(t *testing.T, lines ...string) *Report {
+	t.Helper()
+	timeNow = func() time.Time { return now }
+	t.Cleanup(func() { timeNow = time.Now })
+	r, err := Analyze(strings.NewReader(strings.Join(lines, "\n")+"\n"), now.AddDate(0, 0, -30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestFutureAndEmptyServerSkipped(t *testing.T) {
+	r := analyzeLines(t,
+		`{"time":"2026-12-17T00:00:00Z","server":"fs","method":"tools/call","tool":"ok","allowed":true}`,
+		`{"time":"2026-12-18T00:04:00Z","server":"fs","method":"tools/call","tool":"skew","allowed":true}`,
+		`{"time":"2026-12-18T00:06:00Z","server":"fs","method":"tools/call","tool":"future","allowed":true}`,
+		`{"time":"2027-12-18T00:00:00Z","server":"fs","method":"tools/call","tool":"future2","allowed":true}`,
+		`{"time":"2026-12-17T00:00:00Z","server":"","method":"tools/call","tool":"noserver","allowed":true}`,
+	)
+	if r.InWindow != 2 || r.Skipped != 3 || r.Future != 2 {
+		t.Errorf("InWindow=%d Skipped=%d Future=%d, want 2/3/2: %+v", r.InWindow, r.Skipped, r.Future, r.Tools)
+	}
+}
+
+func TestSuggestedYAMLRoundTrips(t *testing.T) {
+	names := []string{"*", "- dash", "a #b", "x: y", "true", "123", "null", "", `q"uote`, `back\slash`, "é世界", "'single'", "~", "{a}", "[b]", "&anchor", "!tag", "@at", "%pct", "a b"}
+	var lines []string
+	for _, n := range names {
+		if n == "" {
+			continue
+		}
+		b, _ := json.Marshal(n)
+		lines = append(lines, `{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":`+string(b)+`,"allowed":true}`)
+	}
+	r := analyzeLines(t, lines...)
+	var sb strings.Builder
+	sb.WriteString("allow_tools:\n")
+	for _, n := range r.Allow()["s"] {
+		sb.WriteString("  - " + QuoteYAML(n) + "\n")
+	}
+	var got struct {
+		AllowTools []string `yaml:"allow_tools"`
+	}
+	if err := yaml.Unmarshal([]byte(sb.String()), &got); err != nil {
+		t.Fatalf("%v\n%s", err, sb.String())
+	}
+	var want []string
+	for _, n := range names {
+		if n != "" {
+			want = append(want, n)
+		}
+	}
+	sort.Strings(want)
+	if !reflect.DeepEqual(got.AllowTools, want) {
+		t.Errorf("round trip\n got %q\nwant %q", got.AllowTools, want)
+	}
+}
+
+func TestUnsafeNamesNotSuggested(t *testing.T) {
+	bad := []string{"a\nb", "a\rb", "a\tb", "a\x00b", "a\x7fb", "a\u0085b", "a b"}
+	var lines []string
+	for _, n := range bad {
+		b, _ := json.Marshal(n)
+		lines = append(lines, `{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":`+string(b)+`,"allowed":true}`)
+	}
+	lines = append(lines, `{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"fine","allowed":true}`)
+	r := analyzeLines(t, lines...)
+	if got := r.Allow()["s"]; !reflect.DeepEqual(got, []string{"fine"}) {
+		t.Errorf("Allow = %q", got)
+	}
+	if len(r.Unsafe()["s"]) != len(bad) {
+		t.Errorf("Unsafe = %q", r.Unsafe()["s"])
+	}
+}
+
+func TestAllowNeedsASuccess(t *testing.T) {
+	r := analyzeLines(t,
+		`{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"bad","allowed":true,"status_code":500}`,
+		`{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"mixed","allowed":true,"status_code":500}`,
+		`{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"mixed","allowed":true}`,
+	)
+	if got := r.Allow()["s"]; !reflect.DeepEqual(got, []string{"mixed"}) {
+		t.Errorf("Allow = %q", got)
+	}
+	if got := r.FailedOnly()["s"]; !reflect.DeepEqual(got, []string{"bad"}) {
+		t.Errorf("FailedOnly = %q", got)
 	}
 }

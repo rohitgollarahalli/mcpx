@@ -36,8 +36,8 @@ func TestSuggestReport(t *testing.T) {
 		"write_file", "create_issue",
 		"allow_tools:",
 		"  # server: fs",
-		"    - list_dir",
-		"    - read_file",
+		`    - "list_dir"`,
+		`    - "read_file"`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
@@ -46,7 +46,7 @@ func TestSuggestReport(t *testing.T) {
 	if strings.Contains(out, "old_tool") {
 		t.Errorf("tool outside window shown:\n%s", out)
 	}
-	if strings.Contains(out, "    - delete_file") {
+	if strings.Contains(out, `    - "delete_file"`) {
 		t.Errorf("denied-only tool suggested:\n%s", out)
 	}
 }
@@ -112,5 +112,39 @@ func TestSuggestDispatch(t *testing.T) {
 	handled, code = dispatchCommand([]string{"help", "suggest"}, &out, &errb, writeUsage)
 	if !handled || code != 0 || !strings.Contains(errb.String(), "Usage: mcpx suggest") {
 		t.Errorf("help suggest: handled=%v code=%d", handled, code)
+	}
+}
+
+func TestSuggestConfigNeedsNoNetworkOrSecrets(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(cfg, []byte("servers:\n  - name: fs\n    url: http://127.0.0.1:1\n    openapi:\n      spec: http://127.0.0.1:1/spec.json\n    headers:\n      Authorization: ${env:MCPX_SUGGEST_UNSET_VAR}\n    policy:\n      allow_tools: [read_file, never_called]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runSuggestFixed(t, "--audit", suggestAudit, "--config", cfg)
+	if code != 0 || !strings.Contains(out, "fs: never_called") {
+		t.Fatalf("code %d err %q out %s", code, errs, out)
+	}
+}
+
+func TestSuggestFailedOnlyAndUnsafe(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.jsonl")
+	log := `{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"broken","allowed":true,"status_code":500}
+{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"good","allowed":true,"status_code":200}
+{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"a\nb","allowed":true}
+{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"a #b","allowed":true}
+`
+	if err := os.WriteFile(a, []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runSuggestFixed(t, "--audit", a)
+	for _, want := range []string{`    - "good"`, `    - "a #b"`, "Only failed calls, not suggested:\n  s: broken", "Skipped: unsafe tool name", `s: "a\nb"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `- "broken"`) || strings.Contains(out, "a\nb") {
+		t.Errorf("bad suggestion:\n%s", out)
 	}
 }

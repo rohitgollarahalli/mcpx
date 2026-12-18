@@ -13,7 +13,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+// futureSkew is how far past the current time an entry may be dated before it
+// is treated as bogus rather than as clock drift.
+const futureSkew = 5 * time.Minute
+
+// timeNow is the clock; tests replace it.
+var timeNow = time.Now
 
 // maxLine is the longest audit line that is parsed. Audit entries cap their
 // free-text fields, so a longer line is damage, not data: it is skipped.
@@ -47,9 +56,13 @@ type Report struct {
 	// Lines is the number of non-empty lines read.
 	Lines int
 	// Skipped counts lines that could not be used: not JSON, no usable
-	// timestamp, too long, or cut off. Lines outside the window are not
+	// timestamp, too long, cut off, dated in the future, or with no server
+	// name. Lines outside the window are not
 	// skipped lines.
 	Skipped int
+	// Future counts tools/call entries dated after now (plus a small skew
+	// allowance). They are not counted as calls and are included in Skipped.
+	Future int
 	// InWindow counts tools/call entries inside the window.
 	InWindow int
 }
@@ -151,6 +164,15 @@ func count(rep *Report, stats map[[2]string]*ToolStat, line []byte, since time.T
 	if e.Method != "tools/call" || e.Tool == "" || ts.Before(since) {
 		return
 	}
+	if ts.After(timeNow().Add(futureSkew)) {
+		rep.Skipped++
+		rep.Future++
+		return
+	}
+	if e.Server == "" {
+		rep.Skipped++
+		return
+	}
 	key := [2]string{e.Server, e.Tool}
 	s := stats[key]
 	if s == nil {
@@ -167,15 +189,67 @@ func count(rep *Report, stats map[[2]string]*ToolStat, line []byte, since time.T
 	}
 }
 
-// Allow returns, per server, the sorted tools that were called and let
-// through at least once. A tool that was only ever denied is left out.
+// Allow returns, per server, the sorted tools that had at least one
+// successful call (allowed and not an error). A tool that was only ever
+// denied or only ever failed is left out.
 func (r *Report) Allow() map[string][]string {
 	out := map[string][]string{}
 	for _, s := range r.Tools {
-		if s.Tool == "" || s.Calls-s.Denied == 0 {
+		if s.Tool == "" || s.Calls-s.Denied-s.Errors <= 0 || !SafeName(s.Tool) {
 			continue
 		}
 		out[s.Server] = append(out[s.Server], s.Tool)
+	}
+	for _, tools := range out {
+		sort.Strings(tools)
+	}
+	return out
+}
+
+// SafeName reports whether a client-supplied name can be printed on one line
+// and pasted into YAML: valid UTF-8 with no control characters (C0, DEL, C1),
+// line or paragraph separators, or byte-order marks.
+func SafeName(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r == '\ufeff' {
+			return false
+		}
+	}
+	return true
+}
+
+// QuoteYAML returns s as a double-quoted YAML scalar that parses back to
+// exactly s. s must satisfy SafeName.
+func QuoteYAML(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// FailedOnly returns, per server, the tools that were let through but only
+// ever came back with errors, so they are not suggested.
+func (r *Report) FailedOnly() map[string][]string {
+	out := map[string][]string{}
+	for _, s := range r.Tools {
+		if s.Errors > 0 && s.Calls-s.Denied-s.Errors <= 0 && SafeName(s.Tool) {
+			out[s.Server] = append(out[s.Server], s.Tool)
+		}
+	}
+	for _, tools := range out {
+		sort.Strings(tools)
+	}
+	return out
+}
+
+// Unsafe returns, per server, the tools that were called and let through but
+// whose names are not safe to suggest (see SafeName).
+func (r *Report) Unsafe() map[string][]string {
+	out := map[string][]string{}
+	for _, s := range r.Tools {
+		if s.Calls-s.Denied > 0 && !SafeName(s.Tool) {
+			out[s.Server] = append(out[s.Server], s.Tool)
+		}
 	}
 	for _, tools := range out {
 		sort.Strings(tools)

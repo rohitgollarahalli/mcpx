@@ -16,6 +16,8 @@ It only reads files. It makes no network connection and never edits your config:
 | `--since <window>` | `30d` | How far back to look from now: whole days (`30d`) or a Go duration (`36h`, `90m`). |
 | `--config <file>` | none | An mcpx config. Adds the tools listed in `allow_tools` that were never called. |
 
+`--config` only reads server names and `policy.allow_tools` from the file. It does not validate the config, fetch OpenAPI spec URLs or resolve `${env:...}` / `${file:...}` references, so it works on a machine that has only the logs.
+
 Exit status is 0 on success and 2 on bad usage or a file that cannot be read.
 
 ## What is counted
@@ -23,19 +25,23 @@ Exit status is 0 on success and 2 on bad usage or a file that cannot be read.
 Only `tools/call` entries inside the window, per server and tool:
 
 - **calls**: every entry, allowed or denied.
-- **denied**: entries with `allowed: false`.
-- **errors**: entries the gateway let through (`allowed: true`) whose `status_code` is 400 or more. A denied call is not also counted as an error.
+- **denied**: entries with `allowed: false`. This includes calls blocked by result inspection, which are logged as `allowed: false` with status 200.
+- **errors**: entries the gateway let through (`allowed: true`) whose `status_code` is 400 or more. A denied call is not also counted as an error. An allowed call with no `status_code` counts as a success.
 - **error rate**: errors divided by calls.
 
-A tool that was only ever denied is not suggested. A tool that was denied but is named in `allow_tools` still counts as called, so it is not reported as unused.
+A tool that was only ever denied, or whose every allowed call came back as an error, is not suggested; the failed-only ones are listed separately as "Only failed calls, not suggested". A tool that was denied but is named in `allow_tools` still counts as called, so it is not reported as unused.
 
-Lines that are not valid JSON, have no usable timestamp (the gateway writes `time`; `timestamp` is accepted too), are cut off, or are longer than 1 MiB are skipped and the count is printed. Entries outside the window are ignored without being counted as skipped.
+Lines that are not valid JSON, have no usable timestamp (the gateway writes `time`; `timestamp` is accepted too), have no server name, are dated more than 5 minutes in the future, are cut off, or are longer than 1 MiB are skipped and the count is printed (with the number of future-dated ones). Lines that are not audit entries at all, such as other log output when `audit.output` is stdout, are counted the same way.
+
+The suggestion covers server-level `policy.allow_tools` only. Per-client overrides in `clients.*.servers.*.policy` are not considered, and `--config` compares against server-level lists only.
+
+Every suggested tool name is written as a double-quoted YAML string, so it pastes back exactly. A tool name with control characters (newlines, tabs and the like) is never suggested; it is listed under "Skipped: unsafe tool name" with the name escaped. Entries outside the window are ignored without being counted as skipped.
 
 ## Example
 
 ```
 $ mcpx suggest --audit audit.log --config mcpx.yaml
-Audit log: 7 tools/call entries in the last 30d, 4 line(s) skipped as unusable.
+Audit log: 7 tools/call entries in the last 30d, 4 line(s) skipped as unusable (0 dated in the future).
 
 SERVER  TOOL         CALLS  DENIED  ERRORS  ERROR RATE
 fs      read_file    3      0       1       33%
@@ -51,12 +57,12 @@ Suggested allow_tools (tools called and allowed at least once; copy by hand, mcp
 
   # server: fs
   allow_tools:
-    - list_dir
-    - read_file
+    - "list_dir"
+    - "read_file"
 
   # server: gh
   allow_tools:
-    - search
+    - "search"
 ```
 
 Paste a block under the server's `policy:` in `mcpx.yaml`, then reload.
