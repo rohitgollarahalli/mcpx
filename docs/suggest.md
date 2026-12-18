@@ -35,7 +35,7 @@ Lines that are not valid JSON, have no usable timestamp (the gateway writes `tim
 
 The suggestion covers server-level `policy.allow_tools` only. Per-client overrides in `clients.*.servers.*.policy` are not considered, and `--config` compares against server-level lists only.
 
-Every suggested tool name is written as a double-quoted YAML string, so it pastes back exactly. A tool name with control characters (newlines, tabs and the like) is never suggested; it is listed under "Skipped: unsafe tool name" with the name escaped. Entries outside the window are ignored without being counted as skipped.
+Every suggested tool name is written as a double-quoted YAML string, so it pastes back exactly. A tool name with control or format characters (newlines, tabs, bidi overrides, zero-width characters), noncharacters or invalid UTF-8 is never suggested; it is listed under "Skipped: unsafe tool name" with the name escaped. The audit log cuts tool names at 128 bytes and ends them with `...`; such a name matches no real tool, so it is not counted or suggested and is listed under "truncated in the audit log". Entries outside the window are ignored without being counted as skipped.
 
 ## Example
 

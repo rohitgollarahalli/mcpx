@@ -148,3 +148,17 @@ func TestSuggestFailedOnlyAndUnsafe(t *testing.T) {
 		t.Errorf("bad suggestion:\n%s", out)
 	}
 }
+
+func TestSuggestEscapesFormatCharsAndTruncated(t *testing.T) {
+	a := filepath.Join(t.TempDir(), "a.jsonl")
+	log := `{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"x\u202ey","allowed":true}
+{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"` + strings.Repeat("a", 125) + `...","allowed":true}
+`
+	if err := os.WriteFile(a, []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runSuggestFixed(t, "--audit", a)
+	if strings.ContainsRune(out, rune(0x202e)) || !strings.Contains(out, `\u202e`) || !strings.Contains(out, "truncated in the audit log") {
+		t.Errorf("output:\n%s", out)
+	}
+}

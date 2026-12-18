@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/rohitgollarahalli/mcpx/internal/audit"
 )
 
 // futureSkew is how far past the current time an entry may be dated before it
@@ -56,10 +58,12 @@ type Report struct {
 	// Lines is the number of non-empty lines read.
 	Lines int
 	// Skipped counts lines that could not be used: not JSON, no usable
-	// timestamp, too long, cut off, dated in the future, or with no server
-	// name. Lines outside the window are not
-	// skipped lines.
+	// timestamp, too long, cut off, dated in the future, with no server
+	// name, or with a tool name the audit log truncated. Lines outside the
+	// window are not skipped lines.
 	Skipped int
+	// truncated holds tool names the audit log cut short, per server.
+	truncated map[[2]string]bool
 	// Future counts tools/call entries dated after now (plus a small skew
 	// allowance). They are not counted as calls and are included in Skipped.
 	Future int
@@ -173,6 +177,15 @@ func count(rep *Report, stats map[[2]string]*ToolStat, line []byte, since time.T
 		rep.Skipped++
 		return
 	}
+	if strings.HasSuffix(e.Tool, "...") && len(e.Tool) >= audit.MaxToolBytes-3 {
+		// The audit log cut this name short, so it matches no real tool.
+		rep.Skipped++
+		if rep.truncated == nil {
+			rep.truncated = map[[2]string]bool{}
+		}
+		rep.truncated[[2]string{e.Server, e.Tool}] = true
+		return
+	}
 	key := [2]string{e.Server, e.Tool}
 	s := stats[key]
 	if s == nil {
@@ -208,13 +221,15 @@ func (r *Report) Allow() map[string][]string {
 
 // SafeName reports whether a client-supplied name can be printed on one line
 // and pasted into YAML: valid UTF-8 with no control characters (C0, DEL, C1),
-// line or paragraph separators, or byte-order marks.
+// format characters (bidi overrides, zero-width, byte-order marks), line or
+// paragraph separators, noncharacters or U+FFFD.
 func SafeName(s string) bool {
 	if !utf8.ValidString(s) {
 		return false
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || r == '\ufeff' {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Noncharacter_Code_Point, r) ||
+			r == utf8.RuneError || r == '\u2028' || r == '\u2029' {
 			return false
 		}
 	}
@@ -235,6 +250,19 @@ func (r *Report) FailedOnly() map[string][]string {
 		if s.Errors > 0 && s.Calls-s.Denied-s.Errors <= 0 && SafeName(s.Tool) {
 			out[s.Server] = append(out[s.Server], s.Tool)
 		}
+	}
+	for _, tools := range out {
+		sort.Strings(tools)
+	}
+	return out
+}
+
+// Truncated returns, per server, the sorted tool names the audit log cut
+// short. They are not counted as calls and never suggested.
+func (r *Report) Truncated() map[string][]string {
+	out := map[string][]string{}
+	for k := range r.truncated {
+		out[k[0]] = append(out[k[0]], k[1])
 	}
 	for _, tools := range out {
 		sort.Strings(tools)

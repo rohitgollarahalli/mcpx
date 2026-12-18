@@ -151,6 +151,7 @@ func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConf
 		rep.InWindow, since, rep.Skipped, rep.Future)
 	if len(rep.Tools) == 0 {
 		fmt.Fprintln(w, "\nNo tool calls in the window, so there is nothing to suggest.")
+		writeSkippedNames(w, rep)
 		return
 	}
 
@@ -178,7 +179,8 @@ func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConf
 	allow := rep.Allow()
 	fmt.Fprintln(w, "\nSuggested allow_tools (tools called and allowed at least once; copy by hand, mcpx does not edit your config):")
 	if len(allow) == 0 {
-		fmt.Fprintln(w, "  (none: every call in the window was denied)")
+		fmt.Fprintln(w, "  (none: no tool had a successful call in the window)")
+		writeSkippedNames(w, rep)
 		return
 	}
 	for _, server := range sortedKeys(allow) {
@@ -187,6 +189,10 @@ func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConf
 			fmt.Fprintf(w, "    - %s\n", suggest.QuoteYAML(t))
 		}
 	}
+	writeSkippedNames(w, rep)
+}
+
+func writeSkippedNames(w io.Writer, rep *suggest.Report) {
 	if failed := rep.FailedOnly(); len(failed) > 0 {
 		fmt.Fprintln(w, "\nOnly failed calls, not suggested:")
 		for _, server := range sortedKeys(failed) {
@@ -196,10 +202,18 @@ func writeSuggestReport(w io.Writer, rep *suggest.Report, since string, haveConf
 		}
 	}
 	if unsafe := rep.Unsafe(); len(unsafe) > 0 {
-		fmt.Fprintln(w, "\nSkipped: unsafe tool name (control characters; not suggested):")
+		fmt.Fprintln(w, "\nSkipped: unsafe tool name (control or format characters; not suggested):")
 		for _, server := range sortedKeys(unsafe) {
 			for _, t := range unsafe[server] {
 				fmt.Fprintf(w, "  %s: %q\n", showName(server), t)
+			}
+		}
+	}
+	if trunc := rep.Truncated(); len(trunc) > 0 {
+		fmt.Fprintln(w, "\nSkipped: tool name truncated in the audit log (not counted, not suggested):")
+		for _, server := range sortedKeys(trunc) {
+			for _, t := range trunc[server] {
+				fmt.Fprintf(w, "  %s: %s\n", showName(server), showName(t))
 			}
 		}
 	}

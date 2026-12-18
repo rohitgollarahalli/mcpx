@@ -2,6 +2,7 @@ package suggest
 
 import (
 	"encoding/json"
+	"github.com/rohitgollarahalli/mcpx/internal/audit"
 	"sort"
 
 	"gopkg.in/yaml.v3"
@@ -233,5 +234,31 @@ func TestAllowNeedsASuccess(t *testing.T) {
 	}
 	if got := r.FailedOnly()["s"]; !reflect.DeepEqual(got, []string{"bad"}) {
 		t.Errorf("FailedOnly = %q", got)
+	}
+}
+
+func TestTruncatedToolNameSkipped(t *testing.T) {
+	trunc := strings.Repeat("a", audit.MaxToolBytes-3) + "..."
+	r := analyzeLines(t,
+		`{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"`+trunc+`","allowed":true}`,
+		`{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"dots...","allowed":true}`,
+	)
+	if r.InWindow != 1 || r.Skipped != 1 || !reflect.DeepEqual(r.Truncated()["s"], []string{trunc}) {
+		t.Errorf("InWindow=%d Skipped=%d Truncated=%v", r.InWindow, r.Skipped, r.Truncated())
+	}
+	if got := r.Allow()["s"]; !reflect.DeepEqual(got, []string{"dots..."}) {
+		t.Errorf("Allow = %q", got)
+	}
+}
+
+func TestSafeNameRejectsOddCharacters(t *testing.T) {
+	for _, n := range []string{"a\ufffeb", "a\uffffb", "a\U0001fffeb", "a\ufdd0b", "bad\ufffdx", "a\u202eb", "a\u200eb", "a\u2066b", "a\u200bb", "a\ufeffb"} {
+		if SafeName(n) {
+			t.Errorf("SafeName(%q) = true", n)
+		}
+	}
+	r := analyzeLines(t, `{"time":"2026-12-17T00:00:00Z","server":"s","method":"tools/call","tool":"bad\ud800x","allowed":true}`)
+	if len(r.Allow()) != 0 || len(r.Unsafe()["s"]) != 1 {
+		t.Errorf("lone surrogate: allow=%v unsafe=%v", r.Allow(), r.Unsafe())
 	}
 }
