@@ -22,7 +22,7 @@ func TestHealthyBackend(t *testing.T) {
 
 	checker := NewChecker([]ServerInfo{
 		{Name: "test-server", URL: backend.URL},
-	}, "0.1.0")
+	}, "0.1.0", time.Now())
 
 	report := checker.Check(context.Background())
 
@@ -43,7 +43,7 @@ func TestHealthyBackend(t *testing.T) {
 func TestUnhealthyBackend(t *testing.T) {
 	checker := NewChecker([]ServerInfo{
 		{Name: "dead-server", URL: "http://127.0.0.1:1"},
-	}, "0.1.0")
+	}, "0.1.0", time.Now())
 
 	report := checker.Check(context.Background())
 
@@ -67,7 +67,7 @@ func TestDegradedStatus(t *testing.T) {
 	checker := NewChecker([]ServerInfo{
 		{Name: "healthy-server", URL: backend.URL},
 		{Name: "dead-server", URL: "http://127.0.0.1:1"},
-	}, "0.1.0")
+	}, "0.1.0", time.Now())
 
 	report := checker.Check(context.Background())
 
@@ -91,7 +91,7 @@ func TestPolicySummaryIncluded(t *testing.T) {
 				DenyTools:  []string{"delete_file"},
 			},
 		},
-	}, "0.1.0")
+	}, "0.1.0", time.Now())
 
 	report := checker.Check(context.Background())
 
@@ -106,7 +106,7 @@ func TestPolicySummaryIncluded(t *testing.T) {
 func TestHandlerReturns503WhenUnhealthy(t *testing.T) {
 	checker := NewChecker([]ServerInfo{
 		{Name: "dead", URL: "http://127.0.0.1:1"},
-	}, "0.1.0")
+	}, "0.1.0", time.Now())
 
 	req := httptest.NewRequest("GET", "/health", nil)
 	w := httptest.NewRecorder()
@@ -126,7 +126,7 @@ func TestHandlerReturns503WhenUnhealthy(t *testing.T) {
 }
 
 func TestVersionInReport(t *testing.T) {
-	checker := NewChecker(nil, "1.2.3")
+	checker := NewChecker(nil, "1.2.3", time.Now())
 	report := checker.Check(context.Background())
 
 	if report.Version != "1.2.3" {
@@ -135,7 +135,7 @@ func TestVersionInReport(t *testing.T) {
 }
 
 func TestNoServersIsHealthy(t *testing.T) {
-	checker := NewChecker(nil, "0.1.0")
+	checker := NewChecker(nil, "0.1.0", time.Now())
 	report := checker.Check(context.Background())
 
 	if report.Status != "healthy" {
@@ -152,7 +152,7 @@ func TestProbeUsesServerTransport(t *testing.T) {
 	c := NewChecker([]ServerInfo{
 		{Name: "default", URL: backend.URL},
 		{Name: "trusted", URL: backend.URL, Transport: backend.Client().Transport},
-	}, "0.1.0")
+	}, "0.1.0", time.Now())
 	r := c.Check(context.Background())
 	if r.Servers[0].Healthy {
 		t.Error("probe without the backend's CA should fail verification")
@@ -169,7 +169,7 @@ func TestProbeErrorHasNoURLSecrets(t *testing.T) {
 		"invalid":     "http://svc:SECRET-IN-URL@127.0.0.1:1/ba se%zz?apikey=SECRET-IN-URL",
 	} {
 		t.Run(name, func(t *testing.T) {
-			report := NewChecker([]ServerInfo{{Name: "s", URL: url}}, "0").Check(context.Background())
+			report := NewChecker([]ServerInfo{{Name: "s", URL: url}}, "0", time.Now()).Check(context.Background())
 			st := report.Servers[0]
 			if st.Error == "" {
 				t.Fatal("expected an error")
@@ -188,7 +188,7 @@ func TestProbeFuncErrorHasNoURLSecrets(t *testing.T) {
 	probe := func(context.Context) error {
 		return errors.New(`Get "http://svc:SECRET-IN-URL@h.example/x?apikey=SECRET-IN-URL": boom`)
 	}
-	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0").Check(context.Background()).Servers[0]
+	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0", time.Now()).Check(context.Background()).Servers[0]
 	if strings.Contains(st.Error, "SECRET-IN-URL") || !strings.Contains(st.Error, "boom") {
 		t.Errorf("error = %q", st.Error)
 	}
@@ -210,11 +210,11 @@ func TestProbeRedirectTargetHasNoSecrets(t *testing.T) {
 				w.WriteHeader(http.StatusTemporaryRedirect)
 			}))
 			t.Cleanup(loop.Close)
-			st := NewChecker([]ServerInfo{{Name: "s", URL: loop.URL + "/base?apikey=SECRET-IN-URL"}}, "0").Check(context.Background()).Servers[0]
+			st := NewChecker([]ServerInfo{{Name: "s", URL: loop.URL + "/base?apikey=SECRET-IN-URL"}}, "0", time.Now()).Check(context.Background()).Servers[0]
 			if !st.Healthy {
 				t.Fatalf("a redirect is an answer, expected healthy, got %+v", st)
 			}
-			c := NewChecker([]ServerInfo{{Name: "s", URL: loop.URL + "/base?apikey=SECRET-IN-URL"}}, "0")
+			c := NewChecker([]ServerInfo{{Name: "s", URL: loop.URL + "/base?apikey=SECRET-IN-URL"}}, "0", time.Now())
 			rec := httptest.NewRecorder()
 			c.Handler()(rec, httptest.NewRequest("GET", "/health", nil))
 			for _, out := range []string{st.Error, st.URL, rec.Body.String()} { // every place the target could reach
@@ -230,7 +230,7 @@ func TestProbeFuncURLErrorHasNoSecrets(t *testing.T) {
 	probe := func(context.Context) error {
 		return &url.Error{Op: "Get", URL: "/x?apikey=SECRET-IN-URL", Err: errors.New("boom")}
 	}
-	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0").Check(context.Background()).Servers[0]
+	st := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:cmd", Probe: probe}}, "0", time.Now()).Check(context.Background()).Servers[0]
 	if strings.Contains(st.Error, "SECRET-IN-URL") || !strings.Contains(st.Error, "boom") {
 		t.Errorf("error = %q", st.Error)
 	}
@@ -253,7 +253,7 @@ func TestProbeDoesNotFollowRedirects(t *testing.T) {
 			if viaTransport {
 				info.Transport = http.DefaultTransport
 			}
-			st := NewChecker([]ServerInfo{info}, "0").Check(context.Background()).Servers[0]
+			st := NewChecker([]ServerInfo{info}, "0", time.Now()).Check(context.Background()).Servers[0]
 			if hits.Load() != 0 {
 				t.Errorf("code %d transport=%v: the redirect target was requested", code, viaTransport)
 			}
@@ -282,7 +282,7 @@ func TestCheckBoundsConcurrentProbes(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		infos = append(infos, ServerInfo{Name: "s", URL: "stdio:x", Probe: probe})
 	}
-	NewChecker(infos, "0").Check(context.Background())
+	NewChecker(infos, "0", time.Now()).Check(context.Background())
 	if p := peak.Load(); p > maxConcurrentProbes || p < 2 {
 		t.Errorf("peak concurrent probes = %d, want 2..%d", p, maxConcurrentProbes)
 	}
@@ -294,7 +294,7 @@ func countingChecker(ttl time.Duration, delay time.Duration) (*Checker, *atomic.
 		n.Add(1)
 		time.Sleep(delay)
 		return nil
-	}}}, "0")
+	}}}, "0", time.Now())
 	c.SetCacheTTL(ttl)
 	return c, &n
 }
@@ -392,7 +392,7 @@ func TestProbeTimeoutIsPerProbe(t *testing.T) {
 	for i := 0; i < 30; i++ { // 4 waves of 8: 1.2 s in all, three times the limit of one probe
 		infos = append(infos, ServerInfo{Name: "s", URL: "stdio:x", Probe: slow})
 	}
-	c := NewChecker(infos, "0")
+	c := NewChecker(infos, "0", time.Now())
 	r, err := c.Cached(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -416,7 +416,7 @@ func TestProbeTimeoutStillCutsASlowProbe(t *testing.T) {
 	c := NewChecker([]ServerInfo{{Name: "s", URL: "stdio:x", Probe: func(ctx context.Context) error {
 		<-ctx.Done()
 		return ctx.Err()
-	}}}, "0")
+	}}}, "0", time.Now())
 	start := time.Now()
 	r := c.Check(context.Background())
 	if r.Servers[0].Healthy || time.Since(start) > 3*time.Second {
@@ -425,8 +425,8 @@ func TestProbeTimeoutStillCutsASlowProbe(t *testing.T) {
 }
 
 func TestDefaultCacheTTLIsThreeSeconds(t *testing.T) {
-	if DefaultCacheTTL != 3*time.Second || NewChecker(nil, "0").cacheTTL != DefaultCacheTTL {
-		t.Errorf("default report reuse is %v", NewChecker(nil, "0").cacheTTL)
+	if DefaultCacheTTL != 3*time.Second || NewChecker(nil, "0", time.Now()).cacheTTL != DefaultCacheTTL {
+		t.Errorf("default report reuse is %v", NewChecker(nil, "0", time.Now()).cacheTTL)
 	}
 }
 
@@ -443,5 +443,14 @@ func TestRefreshTimeoutScalesWithServers(t *testing.T) {
 	}
 	if refreshTimeout(100) <= 15*time.Second {
 		t.Error("refreshTimeout(100) is not above a fixed 15 s")
+	}
+}
+
+// TestUptimeCountsFromStart checks uptime counts from the start time passed in,
+// which a reload keeps, and not from when the Checker was built.
+func TestUptimeCountsFromStart(t *testing.T) {
+	start := time.Now().Add(-90 * time.Second)
+	if got := NewChecker(nil, "0", start).Check(context.Background()).Uptime; got != "1m 30s" {
+		t.Errorf("uptime = %q, want %q", got, "1m 30s")
 	}
 }

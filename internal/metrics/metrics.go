@@ -68,6 +68,11 @@ func New() *Collector {
 	}
 }
 
+// StartTime returns when the Collector was created, the start that
+// mcpx_uptime_seconds counts from. The process keeps one Collector across
+// config reloads.
+func (c *Collector) StartTime() time.Time { return c.startTime }
+
 // RecordRequest records a proxied request with its outcome.
 func (c *Collector) RecordRequest(server, method string, status int, duration time.Duration) {
 	// Request counter
