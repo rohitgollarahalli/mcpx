@@ -649,6 +649,32 @@ tracing:
 		})
 	}
 
+	for _, ep := range []string{"http://127.0.0.1:4318", "https://collector.example.com:4318", "http://user:s3cret@collector:4318"} {
+		t.Run("endpoint with scheme "+ep, func(t *testing.T) {
+			_, err := loadFromStringErr("servers:\n  - name: test\n    url: http://localhost:3001\ntracing:\n  enabled: true\n  endpoint: \"" + ep + "\"\n")
+			if err == nil {
+				t.Fatal("endpoint with a scheme accepted")
+			}
+			if !strings.Contains(err.Error(), "tracing.endpoint") || !strings.Contains(err.Error(), "localhost:4318") {
+				t.Errorf("error = %q, want it to name tracing.endpoint and show the host:port form", err)
+			}
+			if strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "user:") {
+				t.Errorf("error leaks credentials from the URL: %q", err)
+			}
+		})
+	}
+	for _, ep := range []string{"localhost:4318", "collector", "[::1]:4318"} {
+		if _, err := loadFromStringErr("servers:\n  - name: test\n    url: http://localhost:3001\ntracing:\n  enabled: true\n  endpoint: \"" + ep + "\"\n"); err != nil {
+			t.Errorf("endpoint %q rejected: %v", ep, err)
+		}
+	}
+	// The endpoint is not used by the stdout exporter or when tracing is off.
+	for _, block := range []string{"enabled: true\n  exporter: stdout", "enabled: false"} {
+		if _, err := loadFromStringErr("servers:\n  - name: test\n    url: http://localhost:3001\ntracing:\n  " + block + "\n  endpoint: \"http://127.0.0.1:4318\"\n"); err != nil {
+			t.Errorf("tracing %q with a URL endpoint rejected: %v", block, err)
+		}
+	}
+
 	// A disabled tracing block with no endpoint must not error.
 	disabled := `
 servers:
