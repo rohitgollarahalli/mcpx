@@ -7,6 +7,7 @@ Start with the [README](../README.md) to install mcpx and run a first gateway.
 | [Configuration](configuration.md) | The config file, flags, reloading, auth, secrets, TLS, rate limits, CORS, circuit breaker, cache |
 | [Policy and tool integrity](policy.md) | Allow and deny lists, argument rules, per-client policies, tool pinning |
 | [Transports and size limits](transports.md) | Streaming, stdio servers, OpenAPI backends, request and reply limits |
+| [Reason codes](reason-codes.md) | HTTP status codes, JSON-RPC codes, trigger conditions, and example requests |
 | [Observability](observability.md) | Metrics, Grafana, tracing, health checks, audit log |
 | [Scanning](scanning.md) | `mcpx scan` and its flags (the GitHub Action is in the README) |
 | [Upgrading from 0.3.x](../CHANGELOG.md#upgrading-from-03x) | The changes in 0.4.0 most likely to break an existing setup, and the one-line fix for each |
