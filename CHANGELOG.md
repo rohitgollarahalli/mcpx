@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- `mcpx scan` no longer reports MCPX008 for a tool icon (`icons[].src` of the tool's top-level `icons` array) that is a real inline image: a data URI or base64 PNG, JPEG, GIF or WebP that parses and ends correctly, or an SVG. The declared MIME type is not trusted, images over 1 MiB are still reported, and the same blob in any other field is flagged. SVG text is still checked by the other rules (tags removed, character references decoded) and its own opaque blobs are reported. Data hidden inside a valid image is not detected (#308).
+- `mcpx scan` no longer reports MCPX008 for a tool icon (`icons[].src` of the tool's top-level `icons` array) that is a real inline image: a data URI or base64 that fully decodes as a PNG, JPEG or GIF, or is a well-formed WebP container, with no run of 200+ printable characters, or an SVG. The declared MIME type is not trusted, images over 1 MiB are still reported, and the same blob in any other field is flagged. SVG text is still checked by the other rules (tags removed, character references decoded in text and attributes, Unicode spaces normalised) and its own opaque blobs are reported. The text-run check is a heuristic: data hidden in pixel data or metadata below it is not detected (#308).
 
 - The `method` label of `mcpx_requests_total` now comes from the `Mcp-Method` request header from MCP 2026-07-28. Clients that follow the spec were counted as plain `POST`. The older `X-MCP-Method` header still works, and `Mcp-Method` wins when a request sends both (#296).
 

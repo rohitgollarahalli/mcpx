@@ -473,7 +473,7 @@ func analyzeText(server, tool string, f textField) []Finding {
 const maxIconText = 1 << 20
 
 type iconKind struct {
-	raster bool   // structurally valid PNG, JPEG, GIF or WebP
+	raster bool   // decodes as PNG, JPEG or GIF, or is a well-formed WebP, with no long text run
 	svg    bool   // an SVG document
 	text   string // for SVG: text to scan (decoded SVG, then plain text)
 }
@@ -523,8 +523,18 @@ func classifyIcon(text string) iconKind {
 			}
 			return m
 		})
+		// Entities can hide text in attribute values too, so decode the
+		// whole document as well as the tag-stripped text. RE2's \s is
+		// ASCII-only, so other Unicode spaces become plain spaces.
 		plain := html.UnescapeString(tagRe.ReplaceAllString(svg, ""))
-		return iconKind{svg: true, text: svg + "\n" + plain}
+		all := svg + "\n" + html.UnescapeString(svg) + "\n" + plain
+		all = strings.Map(func(r rune) rune {
+			if r > 127 && unicode.IsSpace(r) {
+				return ' '
+			}
+			return r
+		}, all)
+		return iconKind{svg: true, text: all}
 	}
 	return iconKind{}
 }
@@ -532,12 +542,20 @@ func classifyIcon(text string) iconKind {
 var (
 	pngEnd = []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82}
 	pngSig = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+	// longTextRe and chunkTextRe are heuristics: real icons essentially never
+	// carry a run of printable ASCII this long, injection text does.
+	longTextRe  = regexp.MustCompile(`[\x20-\x7e]{200,}`)
+	chunkTextRe = regexp.MustCompile(`[\x20-\x7e]{64,}`)
 )
 
-// validRaster reports whether data is a structurally valid PNG, JPEG, GIF or
-// WebP that also ends where the format says it ends. Magic bytes alone, or
-// anything appended after the end, do not pass. Data hidden inside a valid
-// image (ancillary chunks, pixel data) is not detected.
+const maxIconPixels = 16_000_000
+
+// validRaster reports whether data decodes as a real PNG, JPEG or GIF (a full
+// decode, so chunk checksums and pixel data are checked), or is a well-formed
+// WebP container, and contains no printable-ASCII run of 200 or more
+// characters. The text-run rule is a heuristic: hidden data in pixel data or
+// metadata below that threshold is not detected.
 func validRaster(data []byte) bool {
 	switch {
 	case bytes.HasPrefix(data, pngSig):
@@ -553,19 +571,67 @@ func validRaster(data []byte) bool {
 			return false
 		}
 	case len(data) >= 16 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
-		if int64(binary.LittleEndian.Uint32(data[4:8]))+8 != int64(len(data)) {
+		if !validWebP(data) {
 			return false
 		}
-		switch string(data[12:16]) {
-		case "VP8 ", "VP8L", "VP8X":
-			return true
-		}
-		return false
+		return !longTextRe.Match(data)
 	default:
 		return false
 	}
-	_, _, err := image.DecodeConfig(bytes.NewReader(data))
-	return err == nil
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxIconPixels {
+		return false
+	}
+	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		return false
+	}
+	return !longTextRe.Match(data)
+}
+
+// validWebP walks the RIFF chunks: the sizes must tile the file exactly, the
+// first chunk must be VP8, VP8L or VP8X with its format signature, and any
+// other chunk may not hold a long run of printable text.
+func validWebP(data []byte) bool {
+	if int64(binary.LittleEndian.Uint32(data[4:8]))+8 != int64(len(data)) {
+		return false
+	}
+	pos := 12
+	first := true
+	for pos < len(data) {
+		if pos+8 > len(data) {
+			return false
+		}
+		tag := string(data[pos : pos+4])
+		size := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
+		end := pos + 8 + size + size%2
+		if size < 0 || end > len(data) || end < pos {
+			return false
+		}
+		payload := data[pos+8 : pos+8+size]
+		if first {
+			first = false
+			switch tag {
+			case "VP8L":
+				if size < 1 || payload[0] != 0x2f {
+					return false
+				}
+			case "VP8 ":
+				if size < 10 || !bytes.Equal(payload[3:6], []byte{0x9d, 0x01, 0x2a}) {
+					return false
+				}
+			case "VP8X":
+				if size != 10 {
+					return false
+				}
+			default:
+				return false
+			}
+		} else if chunkTextRe.Match(payload) {
+			return false
+		}
+		pos = end
+	}
+	return !first
 }
 
 // isSVG reports whether the first element of the XML document is <svg>.

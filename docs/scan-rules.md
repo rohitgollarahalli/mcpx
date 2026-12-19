@@ -77,20 +77,28 @@ it. Ask the author what it is, or remove the server.
 A tool icon is not flagged when it is a real inline image. The icon must sit at
 the `src` of an entry in the tool's top-level `icons` array; the check follows
 the JSON structure, so a key that is merely named `icons[0].src` does not
-count. The `src` must be a `data:` URI or base64 that decodes to a PNG, JPEG,
-GIF or WebP whose header parses and that ends where the format ends (the PNG
-`IEND` chunk, the JPEG end marker, the GIF trailer, the WebP RIFF size), or to
-an SVG document whose first element is `<svg>`. The declared MIME type is not
-trusted, and the same blob in any other field is still reported. Magic bytes
-followed by text, text after the end of the image, and truncated images are
-reported. Icon sources over 1 MiB are never exempt.
+count. The `src` must be a `data:` URI or base64 that decodes to a real PNG,
+JPEG or GIF (a full decode: chunk checksums, compressed data and pixel data
+must be valid, and the image may not exceed 16 million pixels), or to a
+well-formed WebP container (RIFF sizes tile the file exactly, the first chunk is
+`VP8`, `VP8L` or `VP8X` with its format signature, and other chunks hold no
+long text), or to an SVG document whose first element is `<svg>`. Every raster
+must also contain no run of 200 or more printable ASCII characters. The declared
+MIME type is not trusted, and the same blob in any other field is still
+reported. Magic bytes followed by text, text after the end of the image,
+truncated images and images that fail to decode are reported. Icon sources over
+1 MiB are never exempt. The exemption applies to tool definitions; a root
+`icons` array inside a tool result is not exempt and is scanned like any other
+text.
 
 The text of an SVG icon is read by the other rules, with tags removed and
-character references decoded, so a phrase split across `<tspan>` elements is
-still seen. An opaque blob inside an SVG is still reported, except a raster
-image embedded as a `data:image/...` URI that passes the check above. Limit:
-data hidden inside a structurally valid image (metadata chunks, pixel data) is
-not detected.
+character references decoded (in text and in attribute values), and with
+Unicode spaces such as NBSP read as plain spaces, so a phrase split across
+`<tspan>` elements or hidden in an entity-encoded attribute is still seen. An
+opaque blob inside an SVG is still reported, except a raster image embedded as
+a `data:image/...` URI that passes the check above. Limit: the long-text rule
+is a heuristic. Data hidden inside pixel data or metadata below that threshold
+is not detected.
 
 ## MCPX009 name-collision
 
