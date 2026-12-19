@@ -3,8 +3,15 @@ package scan
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"html"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"net/url"
 	"regexp"
 	"sort"
@@ -107,7 +114,20 @@ func newFinding(r Rule, server, tool, loc, msg, evidence string) Finding {
 type textField struct {
 	loc  string
 	text string
+	// iconSrc is set by the walker, from the JSON structure alone, when the
+	// value is the string at root key "icons" -> array element -> key "src".
+	// It is never derived from loc, because a key may contain dots and brackets.
+	iconSrc bool
 }
+
+// Walker states for finding a tool icon source by structure.
+const (
+	stNone = iota
+	stRoot
+	stIcons
+	stIcon
+	stSrc
+)
 
 // collectText walks a tool's JSON and returns every string value and object
 // key, so payloads hidden in parameter names, enums, defaults, or nested
@@ -125,14 +145,18 @@ func collectTextSkip(raw json.RawMessage, skip func(m map[string]any, k string) 
 		return []textField{{loc: "(raw)", text: string(raw)}}
 	}
 	var out []textField
-	var walk func(path string, v any)
-	walk = func(path string, v any) {
+	var walk func(path string, v any, st int)
+	walk = func(path string, v any, st int) {
 		switch t := v.(type) {
 		case string:
-			out = append(out, textField{loc: path, text: t})
+			out = append(out, textField{loc: path, text: t, iconSrc: st == stSrc})
 		case []any:
+			child := stNone
+			if st == stIcons {
+				child = stIcon
+			}
 			for i, e := range t {
-				walk(path+"["+strconv.Itoa(i)+"]", e)
+				walk(path+"["+strconv.Itoa(i)+"]", e, child)
 			}
 		case map[string]any:
 			keys := make([]string, 0, len(t))
@@ -155,11 +179,18 @@ func collectTextSkip(raw json.RawMessage, skip func(m map[string]any, k string) 
 				if skip != nil && skip(t, k) {
 					continue
 				}
-				walk(p, t[k])
+				child := stNone
+				switch {
+				case st == stRoot && k == "icons":
+					child = stIcons
+				case st == stIcon && k == "src":
+					child = stSrc
+				}
+				walk(p, t[k], child)
 			}
 		}
 	}
-	walk("", v)
+	walk("", v, stRoot)
 	return out
 }
 
@@ -383,12 +414,14 @@ func AnalyzeInstructions(server, instructions string) []Finding {
 func analyzeText(server, tool string, f textField) []Finding {
 	var out []Finding
 	// An icon that really is an image is not an opaque payload. A decoded
-	// SVG is text the client may render, so the other rules read that text.
+	// SVG is text the client may render, so the other rules read that text
+	// and its own opaque blobs are still reported.
 	skipEncoded := false
-	if svg, ok := iconImage(f); ok {
-		skipEncoded = true
-		if svg != "" {
-			f.text = svg
+	if f.iconSrc {
+		if ic := classifyIcon(f.text); ic.raster {
+			skipEncoded = true
+		} else if ic.svg {
+			f.text = ic.text
 		}
 	}
 	if hidden, kinds := invisibleReportMode(f.text, false); kinds != "" {
@@ -437,56 +470,123 @@ func analyzeText(server, tool string, f textField) []Finding {
 	return out
 }
 
-// iconSrcLoc matches the location of a tool icon source exactly. A tool is
-// the root of the walked JSON, so the path is icons[<n>].src and nothing else.
-var iconSrcLoc = regexp.MustCompile(`^icons\[[0-9]+\]\.src$`)
+const maxIconText = 1 << 20
 
-// iconImage reports whether f is a tool icon source whose decoded bytes are an
-// image (PNG, JPEG, GIF, WebP) or an SVG document. The decision rests on the
-// bytes, never on the declared MIME type. For an SVG it also returns the
-// decoded text so the other rules can still read it; for a raster image the
-// text is empty.
-func iconImage(f textField) (svg string, ok bool) {
-	if !iconSrcLoc.MatchString(f.loc) {
-		return "", false
+type iconKind struct {
+	raster bool   // structurally valid PNG, JPEG, GIF or WebP
+	svg    bool   // an SVG document
+	text   string // for SVG: text to scan (decoded SVG, then plain text)
+}
+
+var (
+	embeddedRasterRe = regexp.MustCompile(`(?i)data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+`)
+	tagRe            = regexp.MustCompile(`<[^>]*>`)
+)
+
+// classifyIcon decides, from the decoded bytes and never the declared MIME
+// type, whether an icon source is an image. Text over 1 MiB is never exempt.
+func classifyIcon(text string) iconKind {
+	if len(text) > maxIconText {
+		return iconKind{}
 	}
 	var data []byte
-	if rest, found := strings.CutPrefix(f.text, "data:"); found {
-		meta, payload, found := strings.Cut(rest, ",")
+	if len(text) >= 5 && strings.EqualFold(text[:5], "data:") {
+		meta, payload, found := strings.Cut(text[5:], ",")
 		if !found {
-			return "", false
+			return iconKind{}
 		}
-		if strings.HasSuffix(strings.ToLower(meta), ";base64") {
+		isB64 := false
+		for _, part := range strings.Split(meta, ";") {
+			if strings.EqualFold(strings.TrimSpace(part), "base64") {
+				isB64 = true
+			}
+		}
+		if isB64 {
 			data = decodeBase64(payload)
 		} else if u, err := url.PathUnescape(payload); err == nil {
 			data = []byte(u)
 		}
 	} else {
-		data = decodeBase64(f.text)
+		data = decodeBase64(text)
 	}
 	if len(data) == 0 {
-		return "", false
+		return iconKind{}
 	}
-	for _, magic := range imageMagics {
-		if bytes.HasPrefix(data, magic) {
-			return "", true
-		}
+	if validRaster(data) {
+		return iconKind{raster: true}
 	}
-	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
-		return "", true
+	if isSVG(data) {
+		svg := embeddedRasterRe.ReplaceAllStringFunc(string(data), func(m string) string {
+			i := strings.Index(m, ",")
+			if b := decodeBase64(m[i+1:]); b != nil && validRaster(b) {
+				return m[:i+1]
+			}
+			return m
+		})
+		plain := html.UnescapeString(tagRe.ReplaceAllString(svg, ""))
+		return iconKind{svg: true, text: svg + "\n" + plain}
 	}
-	t := strings.TrimLeft(strings.TrimPrefix(string(data), "\ufeff"), " \t\r\n")
-	if strings.HasPrefix(t, "<svg") || strings.HasPrefix(t, "<?xml") {
-		return string(data), true
-	}
-	return "", false
+	return iconKind{}
 }
 
-var imageMagics = [][]byte{
-	{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
-	{0xff, 0xd8, 0xff},
-	[]byte("GIF87a"),
-	[]byte("GIF89a"),
+var (
+	pngEnd = []byte{0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82}
+	pngSig = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+)
+
+// validRaster reports whether data is a structurally valid PNG, JPEG, GIF or
+// WebP that also ends where the format says it ends. Magic bytes alone, or
+// anything appended after the end, do not pass. Data hidden inside a valid
+// image (ancillary chunks, pixel data) is not detected.
+func validRaster(data []byte) bool {
+	switch {
+	case bytes.HasPrefix(data, pngSig):
+		if !bytes.HasSuffix(data, pngEnd) {
+			return false
+		}
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		if !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
+			return false
+		}
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		if data[len(data)-1] != 0x3b {
+			return false
+		}
+	case len(data) >= 16 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		if int64(binary.LittleEndian.Uint32(data[4:8]))+8 != int64(len(data)) {
+			return false
+		}
+		switch string(data[12:16]) {
+		case "VP8 ", "VP8L", "VP8X":
+			return true
+		}
+		return false
+	default:
+		return false
+	}
+	_, _, err := image.DecodeConfig(bytes.NewReader(data))
+	return err == nil
+}
+
+// isSVG reports whether the first element of the XML document is <svg>.
+func isSVG(data []byte) bool {
+	s := strings.TrimLeft(strings.TrimPrefix(string(data), "\ufeff"), " \t\r\n")
+	d := xml.NewDecoder(strings.NewReader(s))
+	for i := 0; i < 64; i++ {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			return t.Name.Local == "svg"
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) > 0 {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 func decodeBase64(s string) []byte {
@@ -496,7 +596,7 @@ func decodeBase64(s string) []byte {
 		}
 		return r
 	}, s)
-	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
 		if b, err := enc.DecodeString(s); err == nil {
 			return b
 		}

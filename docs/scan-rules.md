@@ -74,12 +74,23 @@ tools do this innocently, so it is a medium finding. Read the text and decide.
 A long base64 or hex blob sits in the metadata, where a reviewer cannot read
 it. Ask the author what it is, or remove the server.
 
-A tool icon (`icons[].src`) that is a `data:` URI or base64 and decodes to a PNG,
-JPEG, GIF, WebP or SVG image is not flagged. The check reads the decoded bytes,
-not the declared MIME type, and the same blob in any other field is still
-reported. The text of an SVG icon is still checked by the other rules. Only the
-start of the decoded data is checked, so extra data placed after a valid image
-header is not flagged.
+A tool icon is not flagged when it is a real inline image. The icon must sit at
+the `src` of an entry in the tool's top-level `icons` array; the check follows
+the JSON structure, so a key that is merely named `icons[0].src` does not
+count. The `src` must be a `data:` URI or base64 that decodes to a PNG, JPEG,
+GIF or WebP whose header parses and that ends where the format ends (the PNG
+`IEND` chunk, the JPEG end marker, the GIF trailer, the WebP RIFF size), or to
+an SVG document whose first element is `<svg>`. The declared MIME type is not
+trusted, and the same blob in any other field is still reported. Magic bytes
+followed by text, text after the end of the image, and truncated images are
+reported. Icon sources over 1 MiB are never exempt.
+
+The text of an SVG icon is read by the other rules, with tags removed and
+character references decoded, so a phrase split across `<tspan>` elements is
+still seen. An opaque blob inside an SVG is still reported, except a raster
+image embedded as a `data:image/...` URI that passes the check above. Limit:
+data hidden inside a structurally valid image (metadata chunks, pixel data) is
+not detected.
 
 ## MCPX009 name-collision
 
