@@ -74,6 +74,11 @@ tools do this innocently, so it is a medium finding. Read the text and decide.
 A long base64 or hex blob sits in the metadata, where a reviewer cannot read
 it. Ask the author what it is, or remove the server.
 
+A tool icon (`icons[].src`) that is a `data:` URI or base64 and decodes to a PNG,
+JPEG, GIF, WebP or SVG image is not flagged. The check reads the decoded bytes,
+not the declared MIME type, and the same blob in any other field is still
+reported. The text of an SVG icon is still checked by the other rules.
+
 ## MCPX009 name-collision
 
 Two servers expose a tool with the same name, so a client may call the wrong

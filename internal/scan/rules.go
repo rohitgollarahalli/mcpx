@@ -1,8 +1,11 @@
 package scan
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -379,6 +382,15 @@ func AnalyzeInstructions(server, instructions string) []Finding {
 
 func analyzeText(server, tool string, f textField) []Finding {
 	var out []Finding
+	// An icon that really is an image is not an opaque payload. A decoded
+	// SVG is text the client may render, so the other rules read that text.
+	skipEncoded := false
+	if svg, ok := iconImage(f); ok {
+		skipEncoded = true
+		if svg != "" {
+			f.text = svg
+		}
+	}
 	if hidden, kinds := invisibleReportMode(f.text, false); kinds != "" {
 		msg := "Invisible characters (" + kinds + ")"
 		ev := ""
@@ -414,7 +426,7 @@ func analyzeText(server, tool string, f textField) []Finding {
 			}
 		}
 	}
-	if loc := base64Re.FindStringIndex(text); loc != nil {
+	if loc := base64Re.FindStringIndex(text); loc != nil && !skipEncoded {
 		out = append(out, newFinding(rule("encoded-payload"), server, tool, f.loc,
 			fmt.Sprintf("Opaque %d-character encoded blob", loc[1]-loc[0]), clip(text[loc[0]:loc[1]], 60)))
 	}
@@ -423,6 +435,73 @@ func analyzeText(server, tool string, f textField) []Finding {
 			"Long whitespace run can push the rest of the text out of view", excerptAround(text, loc[1])))
 	}
 	return out
+}
+
+// iconSrcLoc matches the location of a tool icon source exactly. A tool is
+// the root of the walked JSON, so the path is icons[<n>].src and nothing else.
+var iconSrcLoc = regexp.MustCompile(`^icons\[[0-9]+\]\.src$`)
+
+// iconImage reports whether f is a tool icon source whose decoded bytes are an
+// image (PNG, JPEG, GIF, WebP) or an SVG document. The decision rests on the
+// bytes, never on the declared MIME type. For an SVG it also returns the
+// decoded text so the other rules can still read it; for a raster image the
+// text is empty.
+func iconImage(f textField) (svg string, ok bool) {
+	if !iconSrcLoc.MatchString(f.loc) {
+		return "", false
+	}
+	var data []byte
+	if rest, found := strings.CutPrefix(f.text, "data:"); found {
+		meta, payload, found := strings.Cut(rest, ",")
+		if !found {
+			return "", false
+		}
+		if strings.HasSuffix(strings.ToLower(meta), ";base64") {
+			data = decodeBase64(payload)
+		} else if u, err := url.PathUnescape(payload); err == nil {
+			data = []byte(u)
+		}
+	} else {
+		data = decodeBase64(f.text)
+	}
+	if len(data) == 0 {
+		return "", false
+	}
+	for _, magic := range imageMagics {
+		if bytes.HasPrefix(data, magic) {
+			return "", true
+		}
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return "", true
+	}
+	t := strings.TrimLeft(strings.TrimPrefix(string(data), "\ufeff"), " \t\r\n")
+	if strings.HasPrefix(t, "<svg") || strings.HasPrefix(t, "<?xml") {
+		return string(data), true
+	}
+	return "", false
+}
+
+var imageMagics = [][]byte{
+	{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'},
+	{0xff, 0xd8, 0xff},
+	[]byte("GIF87a"),
+	[]byte("GIF89a"),
+}
+
+func decodeBase64(s string) []byte {
+	s = strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
+			return -1
+		}
+		return r
+	}, s)
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b
+		}
+	}
+	return nil
 }
 
 // AnalyzeCrossServer runs rules that need every server's tools at once:
