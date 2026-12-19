@@ -27,7 +27,7 @@ mcpx_dlp_findings_total{server="docs",direction="result",rule="aws_access_key_id
 - With `inspection.tool_integrity` set to `warn` or `enforce`, a tool gets its own series only while it is in the server's latest `tools/list`. Calls to any other name, including calls refused as `tool_not_pinned` and calls made before the first `tools/list`, are counted under `tool="other"`. A tool that a later `tools/list` leaves out moves to `other` for new calls; its old series stays until restart.
 - Whatever the mode, each server has at most 256 distinct tool labels. Further names fold into `tool="other"`. The first 256 names win, so with pinning off a client can use up the budget with made-up names and push real tools it had not yet called into `other`; turn pinning on to prevent that. A server that lists more than 256 tools also has its later-called tools folded into `other`.
 - A tool name longer than 128 bytes is counted as `other` too, even if listed. A real tool named `other` shares that series.
-- Other labels: `client` is a configured client or OAuth subject, and `rule` in `mcpx_dlp_findings_total` is a built-in or configured rule id. The rate-limit and auth counters carry no labels. The `server` label of `mcpx_requests_total` and `mcpx_request_duration_ms_*` (which has no `method` label) is a configured server name, or `unknown` for any other path. The `method` label is the value of the `X-MCP-Method` request header when it is an MCP method from the specification (revision 2025-11-25); the header is supplied by the client and not checked against the body. Otherwise it is the HTTP method (`GET`, `POST`, ...), else `OTHER`. Do not name a server `unknown`: its series would merge with the fallback.
+- Other labels: `client` is a configured client or OAuth subject, and `rule` in `mcpx_dlp_findings_total` is a built-in or configured rule id. The rate-limit and auth counters carry no labels. The `server` label of `mcpx_requests_total` and `mcpx_request_duration_ms_*` (which has no `method` label) is a configured server name, or `unknown` for any other path. The `method` label is the value of the `Mcp-Method` request header (MCP 2026-07-28) when it is an MCP method from the specification. When a request has no `Mcp-Method` header, the older `X-MCP-Method` header is read the same way, so a client that sends both is labelled by `Mcp-Method`. Both headers are supplied by the client: the gateway refuses a request whose `Mcp-Method` disagrees with the body, but the refusal is still counted under the header's method, and `X-MCP-Method` is not checked against the body. Otherwise the label is the HTTP method (`GET`, `POST`, ...), else `OTHER`. Do not name a server `unknown`: its series would merge with the fallback.
 
 Dashboards that list or filter by tool will now show `other` as one more entry. Calls refused as `tool_not_pinned` used to be missing from `mcpx_tool_calls_total`; they now appear as `tool="other",decision="deny"`, so deny-rate panels can rise when clients probe unknown names.
 
@@ -39,6 +39,42 @@ open http://localhost:3000        # Grafana, dashboard pre-loaded (admin/admin t
 ```
 
 Already running Prometheus + Grafana? Point Prometheus at mcpx's `/metrics` (see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml)), then import the JSON via **Dashboards → New → Import** and pick your Prometheus datasource. A unit test fails if a panel queries a metric the gateway no longer exposes, so the dashboard can't silently rot.
+
+## Alerts
+
+Ready-made Prometheus rules ship in [`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml). Thresholds are starting points; tune them for your traffic and latency expectations.
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `McpxDown` | Prometheus cannot scrape mcpx for 2 minutes. | critical |
+| `McpxBackendBreakerOpen` | A backend's circuit breaker stays open for 2 minutes. | critical |
+| `McpxHighErrorRatio` | More than 5% of a backend's requests return 5xx over the last 10 minutes, with at least 20 estimated requests in that window; both conditions hold for 5 minutes. | warning |
+| `McpxPolicyDenialsSpike` | A backend's denial rate over the last 5 minutes exceeds 3 times its rate over the preceding 30 minutes, with at least 10 estimated denials in the last 5 minutes. A missing baseline is treated as zero. | warning |
+| `McpxAuthFailures` | More than 10 estimated authentication failures per 5-minute window, sustained for 5 minutes. | warning |
+| `McpxSecretsInTraffic` | A DLP finding counter increases within the last 5 minutes. | critical |
+| `McpxSlowRequests` | A backend's estimated p95 latency over 5-minute windows stays above 1,000 milliseconds for 10 minutes. | warning |
+
+The rules keep each gateway instance separate. DLP counters appear only after a finding; an increase needs at least two scraped samples, so the first finding in a new series can be missed.
+
+`mcpx_breaker_state` only updates when a request finishes. On an idle backend, it can remain at `1` (open) after the cooldown expires, so `McpxBackendBreakerOpen` can keep firing until the next request updates the metric.
+
+`mcpx_request_duration_ms` measures the whole request, including the lifetime of a Server-Sent Events (SSE) stream. Long-lived streams contribute their duration when the request finishes and can cause `McpxSlowRequests` to fire even when individual tool calls are fast. The histogram has no method label, so the alert cannot separate stream requests from tool calls.
+
+The Compose demo loads the rules automatically:
+
+```bash
+docker compose --profile observability up --build
+open http://localhost:9090/alerts
+```
+
+For an existing Prometheus, copy or mount `alerts.yml` to `/etc/prometheus/alerts.yml` on the Prometheus host or inside its container. Add this top-level entry to its configuration (or append the path to an existing `rule_files` list):
+
+```yaml
+rule_files:
+  - /etc/prometheus/alerts.yml
+```
+
+Scrape mcpx's `/metrics` with `job_name: mcpx`, or update the rules' `job="mcpx"` selectors to match your scrape job. Reload or restart Prometheus, then check its `/alerts` page.
 
 ## Distributed Tracing (OpenTelemetry)
 

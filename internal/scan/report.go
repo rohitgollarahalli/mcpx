@@ -117,7 +117,11 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	for _, c := range r.Configs {
 		switch c.Servers {
 		case -1:
-			fmt.Fprintf(w, "  %s  %s %s\n", p.red("✗"), SafeText(tildify(c.Path)), p.dim("("+SafeText(c.Client)+", unreadable)"))
+			reason := "unreadable"
+			if c.Error != "" {
+				reason += ": " + SafeText(c.Error)
+			}
+			fmt.Fprintf(w, "  %s  %s %s\n", p.red("✗"), SafeText(tildify(c.Path)), p.dim("("+SafeText(c.Client)+", "+reason+")"))
 		default:
 			fmt.Fprintf(w, "  %s  %s %s\n", p.dim("•"), SafeText(tildify(c.Path)), p.dim(fmt.Sprintf("(%s, %s)", SafeText(c.Client), plural(c.Servers, "server"))))
 		}

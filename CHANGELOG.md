@@ -8,9 +8,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mcpx suggest --audit <file> [--since 30d] [--config mcpx.yaml]` reads the audit log and ranks tools per server by calls, denials and errors, lists `allow_tools` entries that were never called, and prints a suggested `allow_tools` block per server. It only reads files and never edits the config. See `docs/suggest.md` (#312).
+
+- Prometheus alert rules for gateway availability, backend circuit breakers, 5xx ratios, policy denial spikes, authentication failures, DLP findings and slow requests. The observability Compose demo loads the rules automatically; `docs/observability.md` documents thresholds and loading them into an existing Prometheus. A Go test checks alert metric names against the collector output (#212).
+
 - `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host.
 
 ### Fixed
+
+- `mcpx scan` no longer reports MCPX008 for a tool icon (`icons[].src` of the tool's top-level `icons` array) that is a real inline image: a data URI or base64 that fully decodes as a PNG, JPEG or GIF, or is a well-formed WebP container, with no run of 200+ printable characters, or an SVG. The declared MIME type is not trusted, images over 1 MiB are still reported, and the same blob in any other field is flagged. SVG text is still checked by the other rules (tags removed, character references decoded in text and attributes, Unicode spaces normalised) and its own opaque blobs are reported. The text-run check is a heuristic: data hidden in pixel data or metadata below it is not detected (#308).
+
+- The `method` label of `mcpx_requests_total` now comes from the `Mcp-Method` request header from MCP 2026-07-28. Clients that follow the spec were counted as plain `POST`. The older `X-MCP-Method` header still works, and `Mcp-Method` wins when a request sends both (#296).
+
+- Forwarded requests now use the configured server name in `mcpx_requests_total` and `mcpx_request_duration_ms_*` instead of `server="unknown"`, restoring per-server request counts, latency charts and alerts (#295). After upgrading, new samples previously attributed to `unknown` move to the real server names; historical Prometheus samples are unchanged.
+
+- OpenAPI backends no longer fail to load when an operation uses the same parameter name in more than one location, such as a path `id` and a query `id`. The path parameter keeps the plain name and the others become `query_id` or `header_id`; names used once are unchanged, and each value is still sent to its own location under the original name. If a generated name collides with another parameter or a request body field, loading still fails with an error naming both (#292).
+
+- `mcpx scan` accepts a leading UTF-8 byte order mark and a trailing comma followed by line or block comments in JSONC client configs, and the text report shows the parse error for an unreadable config (#294).
+
+- Stdio servers now keep running on reload when `args` changes between omitted and `[]`, or when a different limit sets the same reply size cap (#206).
 
 - A cached tool's JSON reply that stalls past `request_timeout`, or is cut by a connection reset before its body is complete, now gets the documented `502` JSON-RPC error instead of a dropped connection. This applies to the request that makes the backend call (the cache leader) for a reply within `cache.max_body_bytes`; a request that waited for the leader and then calls the backend itself, and an over-size reply, still get the cut reply as before. A reset is not counted for the circuit breaker, except a half-open probe that resets before its first byte, which counts as the failed probe (#263).
 
@@ -18,8 +34,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A test now fails when a `stdio.Config` field is neither compared in `sameSpawn` nor listed as deliberately ignored, so a new spawn setting cannot silently keep a stale child on reload (#281).
+
 - README: add "Status and limits" and "Help wanted" sections (#270).
 - README: lead with `mcpx scan`, cut to about 90 lines. The gateway quick start, features, install options, limits and the GitHub Action reference moved to `docs/`. `docs/comparison.md` now compares the scanners and two more gateways (#277).
+
+- Tests now fail when non-test Go code writes, as a literal, a JSON-RPC error code in the MCP-reserved range `-32020` to `-32099` (other than the spec's `-32020`) or the retired `-32002`, and pin the `tools/list` order for OpenAPI backends and for a filtered proxied list. `docs/transports.md` lists the error codes mcpx writes (#121).
+
+- Tests now pin that mcpx passes `Mcp-Session-Id` (unless a `Connection` header names it), bodyless `GET` and `DELETE`, and a backend's `405` with its `Allow` header through unchanged for `http` and `sse` backends that follow MCP 2026-07-28, and never adds a session id to a reply on any transport. `docs/transports.md` has a section on protocol revisions and sessions (#288, #121).
 
 ## [0.4.0] - 2026-12-12
 

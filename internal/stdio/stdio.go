@@ -24,10 +24,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
-	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -106,8 +107,10 @@ func (c *Client) log() *slog.Logger {
 
 // FromServerConfig maps a stdio server's YAML config onto a spawn Config.
 func FromServerConfig(sc config.ServerConfig) Config {
-	// Empty and absent are the same: otherwise a reload that only turns
-	// `env_allow: []` into no key would restart a healthy child.
+	// Empty and absent args and env_allow describe the same child.
+	if len(sc.Args) == 0 {
+		sc.Args = nil
+	}
 	if len(sc.EnvAllow) == 0 {
 		sc.EnvAllow = nil
 	}
@@ -120,6 +123,16 @@ func FromServerConfig(sc config.ServerConfig) Config {
 		Dir:            sc.WorkDir,
 		RequestTimeout: time.Duration(sc.RequestTimeout),
 	}
+}
+
+// A reload only needs a new child if its spawn settings or reply cap change.
+// TestSameSpawnCoversEveryConfigField fails when a Config field is neither
+// compared here nor listed as deliberately ignored, so decide new fields.
+func (c *Config) sameSpawn(other *Config) bool {
+	return c.Command == other.Command && slices.Equal(c.Args, other.Args) &&
+		maps.Equal(c.Env, other.Env) && c.CleanEnv == other.CleanEnv &&
+		slices.Equal(c.EnvAllow, other.EnvAllow) && c.Dir == other.Dir &&
+		c.RequestTimeout == other.RequestTimeout && c.MaxLineBytes == other.MaxLineBytes
 }
 
 // wireMsg is a JSON-RPC message in either direction. IDs stay raw so the
@@ -189,8 +202,9 @@ type Client struct {
 	initResult json.RawMessage
 	initNote   []byte // compact notifications/initialized line
 
-	pmu     sync.Mutex
-	pending map[uint64]pendingCall
+	pmu       sync.Mutex
+	pending   map[uint64]pendingCall
+	limitName string // guarded by pmu; a reload can rename the same reply cap
 }
 
 // liveStdin is the current child's stdin, for Close to reach without mu.
@@ -199,7 +213,10 @@ type liveStdin struct{ w io.Closer }
 // NewClient creates a client for one stdio server. The child process is
 // spawned lazily on first use.
 func NewClient(name string, cfg Config) *Client {
-	return &Client{name: name, cfg: cfg, wsem: make(chan struct{}, 1), pending: make(map[uint64]pendingCall)}
+	return &Client{
+		name: name, cfg: cfg, limitName: cfg.LimitName,
+		wsem: make(chan struct{}, 1), pending: make(map[uint64]pendingCall),
+	}
 }
 
 // Call forwards one JSON-RPC request (the body must carry an id) to the
@@ -702,7 +719,7 @@ func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited 
 		}
 	}
 	if tooLong {
-		name := c.cfg.LimitName
+		name := c.limitName
 		if name == "" {
 			name = "the reply size limit"
 		}
@@ -943,7 +960,10 @@ func (m *Manager) Ensure(name string, cfg Config) *Client {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if c, ok := m.clients[name]; ok {
-		if reflect.DeepEqual(c.cfg, cfg) {
+		if c.cfg.sameSpawn(&cfg) {
+			c.pmu.Lock()
+			c.limitName = cfg.LimitName
+			c.pmu.Unlock()
 			return c
 		}
 		m.retireLocked(c)

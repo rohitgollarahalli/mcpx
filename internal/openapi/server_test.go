@@ -610,3 +610,64 @@ func TestNotSentMarker(t *testing.T) {
 		t.Error("an API 404 is marked as not sent")
 	}
 }
+
+// orderSpec lists paths out of sorted order and gives /m several methods, also
+// out of the fixed method order.
+const orderSpec = `{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+ "/zeta":{"get":{"operationId":"zeta_get","responses":{"200":{"description":"ok"}}}},
+ "/mid":{
+  "trace":{"operationId":"mid_trace","responses":{"200":{"description":"ok"}}},
+  "patch":{"operationId":"mid_patch","responses":{"200":{"description":"ok"}}},
+  "head":{"operationId":"mid_head","responses":{"200":{"description":"ok"}}},
+  "options":{"operationId":"mid_options","responses":{"200":{"description":"ok"}}},
+  "delete":{"operationId":"mid_delete","responses":{"200":{"description":"ok"}}},
+  "post":{"operationId":"mid_post","responses":{"200":{"description":"ok"}}},
+  "put":{"operationId":"mid_put","responses":{"200":{"description":"ok"}}},
+  "get":{"operationId":"mid_get","responses":{"200":{"description":"ok"}}}},
+ "/alpha":{"post":{"operationId":"alpha_post","responses":{"200":{"description":"ok"}}},"get":{"operationId":"alpha_get","responses":{"200":{"description":"ok"}}}},
+ "/beta":{"get":{"operationId":"beta_get","responses":{"200":{"description":"ok"}}}}
+}}`
+
+// The 2026-07-28 tools page says servers SHOULD list tools in a deterministic
+// order: https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities
+// Tools come out in sorted path order, then get, put, post, delete, options,
+// head, patch, trace, and the tools/list body is the same on every build.
+func TestToolsListOrderIsDeterministic(t *testing.T) {
+	want := []string{
+		"alpha_get", "alpha_post", "beta_get",
+		"mid_get", "mid_put", "mid_post", "mid_delete", "mid_options", "mid_head", "mid_patch", "mid_trace",
+		"zeta_get",
+	}
+	var first string
+	for i := 0; i < 20; i++ {
+		spec, err := Parse([]byte(orderSpec))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := New(spec, Options{Name: "o", BaseURL: "http://127.0.0.1:1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, r := rpc(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		var res struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(r.Result, &res); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, len(res.Tools))
+		for j, tl := range res.Tools {
+			got[j] = tl.Name
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("build %d: tools/list order = %v, want %v", i, got, want)
+		}
+		if i == 0 {
+			first = string(r.Result)
+		} else if string(r.Result) != first {
+			t.Fatalf("build %d: tools/list body differs from build 0", i)
+		}
+	}
+}

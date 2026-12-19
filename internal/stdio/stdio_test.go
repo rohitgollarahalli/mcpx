@@ -408,13 +408,19 @@ func TestOversizedReplyWithConcurrentCalls(t *testing.T) {
 	}
 }
 
-func TestOversizedReplyNamesLimit(t *testing.T) {
+func TestOversizedReplyNamesLimitAfterReload(t *testing.T) {
+	m := NewManager()
+	t.Cleanup(m.CloseAll)
 	cfg := helperConfig(t)
 	cfg.MaxLineBytes = 4096
-	cfg.LimitName = "limits.max_tools_list_bytes"
-	c := NewClient("test", cfg)
-	t.Cleanup(func() { c.Close() })
+	cfg.LimitName = "limits.max_response_bytes"
+	c := m.Ensure("test", cfg)
 	initialize(t, c)
+
+	cfg.LimitName = "limits.max_tools_list_bytes"
+	if m.Ensure("test", cfg) != c {
+		t.Fatal("changing only the limit name replaced the client")
+	}
 	_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"test/big","params":100000}`))
 	if !errors.Is(err, ErrReplyTooLarge) || !strings.Contains(err.Error(), "limits.max_tools_list_bytes") {
 		t.Fatalf("err = %v", err)

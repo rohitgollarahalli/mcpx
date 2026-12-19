@@ -53,7 +53,7 @@ func TestStripJSONC(t *testing.T) {
 	in := `{
   // line comment
   "url": "https://example.com/a//b", /* block
-  comment */ "s": "has /* not a comment */ and \" quote",
+  comment */ "s": "has /* not a comment */ and \" quote and ,} and ,]",
   "list": [1, 2, ],
 }`
 	var v map[string]any
@@ -63,11 +63,123 @@ func TestStripJSONC(t *testing.T) {
 	if v["url"] != "https://example.com/a//b" {
 		t.Errorf("url mangled: %v", v["url"])
 	}
-	if v["s"] != `has /* not a comment */ and " quote` {
+	if v["s"] != `has /* not a comment */ and " quote and ,} and ,]` {
 		t.Errorf("string mangled: %v", v["s"])
 	}
 	if l, _ := v["list"].([]any); len(l) != 2 {
 		t.Errorf("list = %v", v["list"])
+	}
+}
+
+func TestStripJSONCTrailingCommaComments(t *testing.T) {
+	cases := map[string]string{
+		"line comment before brace": `{"a": 1, // comment
+}`,
+		"line comment before bracket": `{"a": [1, // comment
+]}`,
+		"block comment before brace":   `{"a": 1, /* comment */}`,
+		"block comment before bracket": `{"a": [1, /* comment */ ]}`,
+		"mixed comments": `{"a": 1, /* first */ // second
+}`,
+		"comment runs to closing line": `{"a": [1, // comment
+  2, /* last */ ],}`,
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			var v map[string]any
+			if err := json.Unmarshal(stripJSONC([]byte(in)), &v); err != nil {
+				t.Fatalf("decode: %v\n%s", err, stripJSONC([]byte(in)))
+			}
+		})
+	}
+}
+
+func TestStripJSONCBOMAndUnterminatedComment(t *testing.T) {
+	var v map[string]any
+	if err := json.Unmarshal(stripJSONC([]byte("\xef\xbb\xbf{\"a\": 1}")), &v); err != nil {
+		t.Fatalf("BOM not stripped: %v", err)
+	}
+	if v["a"] != float64(1) {
+		t.Fatalf("decoded value = %v", v)
+	}
+	// An unterminated block comment must not hide a closing brace and
+	// make an invalid document parse.
+	if json.Valid(stripJSONC([]byte(`{"a": 1, /* never closed }`))) {
+		t.Error("unterminated comment should not produce valid JSON")
+	}
+}
+
+func TestParseClientConfigBOMAndComments(t *testing.T) {
+	cfg := "\xef\xbb\xbf{\n  // comment\n  \"servers\": {\n    \"a\": {\n      \"command\": \"echo\",\n      \"args\": [\"x\"], // trailing comma before comment\n    },\n    \"b\": {\n      \"command\": \"echo\",\n      \"args\": [\"x\"], /* trailing comment */\n    },\n  },\n}\n"
+	got, err := ParseClientConfig([]byte(cfg), ".vscode/mcp.json", "VS Code")
+	if err != nil {
+		t.Fatalf("ParseClientConfig: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("servers = %+v", got)
+	}
+	lines := map[string]int{}
+	for _, s := range got {
+		lines[s.Name] = s.Line
+		if s.Transport != "stdio" {
+			t.Errorf("%s transport = %q", s.Name, s.Transport)
+		}
+	}
+	if lines["a"] != 4 || lines["b"] != 8 {
+		t.Errorf("server lines = %v, want a=4 b=8", lines)
+	}
+}
+
+func TestDiscoverUnreadableConfigShowsReasonWithoutSecrets(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	t.Chdir(dir)
+	path := filepath.Join(".vscode", "mcp.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "sk-live-this-is-not-for-output"
+	data := `{"servers":{"a":{"command":"echo","env":{"API_KEY":"` + secret + `"}}}} trailing`
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, files, err := Discover(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bad *ConfigFile
+	for i := range files {
+		if files[i].Client == "VS Code" && files[i].Servers == -1 {
+			bad = &files[i]
+			break
+		}
+	}
+	if bad == nil {
+		t.Fatalf("unreadable VS Code config not reported: %+v", files)
+	}
+	if !strings.Contains(bad.Error, "parsing JSON") {
+		t.Errorf("reason = %q, want the parse error", bad.Error)
+	}
+	if strings.Contains(bad.Error, secret) || strings.Contains(bad.Error, path+":") {
+		t.Errorf("reason leaked secret or duplicated path: %q", bad.Error)
+	}
+	var b strings.Builder
+	(&Report{Configs: files}).WriteText(&b, TextOptions{})
+	out := b.String()
+	if !strings.Contains(out, "unreadable: parsing JSON") {
+		t.Errorf("text report missing parse error:\n%s", out)
+	}
+	if strings.Contains(out, secret) {
+		t.Errorf("text report leaked secret:\n%s", out)
+	}
+	// The error is for the text report only; JSON output stays unchanged.
+	jb, err := json.Marshal(ConfigFile{Path: "c.json", Client: "test", Servers: -1, Error: secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(jb), secret) || strings.Contains(string(jb), `"error"`) {
+		t.Errorf("config JSON changed: %s", jb)
 	}
 }
 

@@ -1,0 +1,99 @@
+# These thresholds are starting points. Tune them for your traffic and latency
+# expectations before using them in production.
+groups:
+  - name: mcpx
+    rules:
+
+      # Detect when Prometheus cannot scrape mcpx for 2 minutes.
+      - alert: McpxDown
+        expr: up{job="mcpx"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "mcpx cannot be reached"
+          description: "Prometheus has been unable to scrape mcpx at {{ $labels.instance }} for 2 minutes. Check the gateway and its network connection."
+
+      # Detect backend circuit breakers that remain open for 2 minutes.
+      - alert: McpxBackendBreakerOpen
+        expr: mcpx_breaker_state{job="mcpx"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backend circuit breaker is open"
+          description: "The circuit breaker for {{ $labels.server }} at {{ $labels.instance }} has been open for 2 minutes. Requests to this backend are being refused. Check the backend's availability."
+
+      # Detect backends with a 5xx error ratio above 5% and at least 20 estimated requests over
+      # the last 10 minutes, with both conditions sustained for 5 minutes.
+      - alert: McpxHighErrorRatio
+        expr: |
+          (
+            sum by (job, instance, server) (rate(mcpx_requests_total{job="mcpx",status_code="5xx"}[10m]))
+            /
+            sum by (job, instance, server) (rate(mcpx_requests_total{job="mcpx"}[10m]))
+            > 0.05
+          )
+          and
+          sum by (job, instance, server) (increase(mcpx_requests_total{job="mcpx"}[10m])) >= 20
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backend requests have a high error ratio"
+          description: "More than 5% of requests to {{ $labels.server }} at {{ $labels.instance }} returned a server error over the last 10 minutes, with at least 20 estimated requests in that window. Both conditions have held for 5 minutes. Check the backend and gateway logs."
+
+      # Detect denial rates above 3 times the preceding 30-minute rate.
+      # Require at least 10 estimated denials in the last 5 minutes.
+      # Use zero when the historical baseline is missing.
+      - alert: McpxPolicyDenialsSpike
+        expr: |
+          (
+            sum by (job, instance, server) (rate(mcpx_tool_calls_total{job="mcpx",decision="deny"}[5m]))
+            > 3 * (
+              sum by (job, instance, server) (rate(mcpx_tool_calls_total{job="mcpx",decision="deny"}[30m] offset 5m))
+              or
+              0 * sum by (job, instance, server) (rate(mcpx_tool_calls_total{job="mcpx",decision="deny"}[5m]))
+            )
+          )
+          and
+          sum by (job, instance, server) (increase(mcpx_tool_calls_total{job="mcpx",decision="deny"}[5m])) >= 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Policy denials have increased sharply"
+          description: "Denials for {{ $labels.server }} at {{ $labels.instance }} have exceeded three times their preceding 30-minute rate, with at least 10 estimated denials in the last 5 minutes. Check for unexpected tool calls or a policy change."
+
+      # Detect more than 10 authentication failures per 5-minute window
+      # sustained for 5 minutes.
+      - alert: McpxAuthFailures
+        expr: increase(mcpx_auth_failures_total{job="mcpx"}[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Authentication failures are sustained"
+          description: "mcpx at {{ $labels.instance }} has seen more than 10 authentication failures per 5-minute window for 5 minutes. Check client credentials and unexpected login attempts."
+
+      # Detect new DLP findings within the last 5 minutes.
+      - alert: McpxSecretsInTraffic
+        expr: increase(mcpx_dlp_findings_total{job="mcpx"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sensitive data was found in MCP traffic"
+          description: "DLP rule {{ $labels.rule }} found sensitive data in a tool {{ $labels.direction }} for {{ $labels.server }} at {{ $labels.instance }} within the last 5 minutes. The configured action was {{ $labels.action }}. Review the affected tool and DLP settings."
+
+      # Detect p95 request latency above 1000ms sustained for 10 minutes.
+      # The histogram and threshold are in milliseconds, not seconds.
+      - alert: McpxSlowRequests
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, instance, server, le) (rate(mcpx_request_duration_ms_bucket{job="mcpx"}[5m]))
+          ) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backend requests are slow"
+          description: "The estimated p95 request duration for {{ $labels.server }} at {{ $labels.instance }} has exceeded 1000 milliseconds for 10 minutes, using 5-minute windows. Check the backend's response times and load."

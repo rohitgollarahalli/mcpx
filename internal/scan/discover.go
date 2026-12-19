@@ -69,6 +69,9 @@ type ConfigFile struct {
 	Path    string `json:"path"`
 	Client  string `json:"client"`
 	Servers int    `json:"servers"`
+	// Error is why the config could not be read or parsed. It is shown in
+	// the text report only, so JSON and SARIF output stay unchanged.
+	Error string `json:"-"`
 }
 
 type candidate struct {
@@ -143,7 +146,11 @@ func Discover(paths []string) ([]Server, []ConfigFile, error) {
 				return nil, nil, err
 			}
 			// A broken auto-discovered file should not abort the scan.
-			files = append(files, ConfigFile{Path: cand.path, Client: cand.client, Servers: -1})
+			msg := err.Error()
+			if rest, ok := strings.CutPrefix(msg, cand.path+": "); ok {
+				msg = rest
+			}
+			files = append(files, ConfigFile{Path: cand.path, Client: cand.client, Servers: -1, Error: msg})
 			continue
 		}
 		files = append(files, ConfigFile{Path: cand.path, Client: cand.client, Servers: len(found)})
@@ -353,9 +360,49 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// stripJSONC removes // and /* */ comments and trailing commas so VS Code
-// style JSONC files decode with encoding/json. String contents are preserved.
+// skipBlockComment returns the index of the '/' closing a /* */ comment that
+// starts at data[i], and whether the comment was closed.
+func skipBlockComment(data []byte, i int) (int, bool) {
+	for j := i + 2; j+1 < len(data); j++ {
+		if data[j] == '*' && data[j+1] == '/' {
+			return j + 1, true
+		}
+	}
+	return len(data) - 1, false
+}
+
+// skipSpaceAndComments advances over whitespace, which may contain // and /* */
+// comments. ok is false when a block comment is never closed.
+func skipSpaceAndComments(data []byte, j int) (int, bool) {
+	for j < len(data) {
+		switch {
+		case data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r':
+			j++
+		case data[j] == '/' && j+1 < len(data) && data[j+1] == '/':
+			j += 2
+			for j < len(data) && data[j] != '\n' && data[j] != '\r' {
+				j++
+			}
+		case data[j] == '/' && j+1 < len(data) && data[j+1] == '*':
+			end, closed := skipBlockComment(data, j)
+			if !closed {
+				return len(data), false
+			}
+			j = end + 1
+		default:
+			return j, true
+		}
+	}
+	return j, true
+}
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
+// stripJSONC removes a leading UTF-8 byte order mark, // and /* */ comments
+// and trailing commas so VS Code style JSONC files decode with encoding/json.
+// String contents are preserved.
 func stripJSONC(data []byte) []byte {
+	data = bytes.TrimPrefix(data, utf8BOM)
 	var out bytes.Buffer
 	out.Grow(len(data))
 	inStr, esc := false, false
@@ -385,18 +432,21 @@ func stripJSONC(data []byte) []byte {
 				out.WriteByte('\n')
 			}
 		case ch == '/' && i+1 < len(data) && data[i+1] == '*':
-			i += 2
-			for i+1 < len(data) && (data[i] != '*' || data[i+1] != '/') {
-				i++
+			end, _ := skipBlockComment(data, i)
+			// Replace the comment with whitespace so tokens on either side
+			// cannot merge, and keep its line breaks.
+			out.WriteByte(' ')
+			for _, b := range data[i : end+1] {
+				if b == '\n' {
+					out.WriteByte('\n')
+				}
 			}
-			i++ // skip the closing '/'
+			i = end
 		case ch == ',':
-			// Drop the comma if the next significant byte closes a container.
-			j := i + 1
-			for j < len(data) && (data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r') {
-				j++
-			}
-			if j < len(data) && (data[j] == '}' || data[j] == ']') {
+			// Drop the comma if the next significant byte, after comments,
+			// closes a container.
+			j, ok := skipSpaceAndComments(data, i+1)
+			if ok && j < len(data) && (data[j] == '}' || data[j] == ']') {
 				continue
 			}
 			out.WriteByte(ch)
@@ -427,7 +477,7 @@ func (m keyLineIndex) line(path ...string) int {
 // from the root, so a lookup only matches the exact location. It skips
 // comments and string contents and stops quietly on malformed input.
 func keyLines(data []byte) keyLineIndex {
-	s := &lineScanner{data: data, line: 1, keys: keyLineIndex{}}
+	s := &lineScanner{data: bytes.TrimPrefix(data, utf8BOM), line: 1, keys: keyLineIndex{}}
 	s.value([]string{})
 	return s.keys
 }
