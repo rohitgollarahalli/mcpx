@@ -77,7 +77,9 @@ it. Ask the author what it is, or remove the server.
 A tool icon (`icons[].src`) that is a `data:` URI or base64 and decodes to a PNG,
 JPEG, GIF, WebP or SVG image is not flagged. The check reads the decoded bytes,
 not the declared MIME type, and the same blob in any other field is still
-reported. The text of an SVG icon is still checked by the other rules.
+reported. The text of an SVG icon is still checked by the other rules. Only the
+start of the decoded data is checked, so extra data placed after a valid image
+header is not flagged.
 
 ## MCPX009 name-collision
 
