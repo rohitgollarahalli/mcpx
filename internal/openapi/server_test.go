@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -208,6 +209,43 @@ func TestCallMapsPathQueryAndHeaders(t *testing.T) {
 	}
 	if req.Header.Get("X-Request-Source") != "claude" || req.Header.Get("X-Api-Key") != "secret-key" {
 		t.Errorf("headers = %v", req.Header)
+	}
+}
+
+func TestQueryArrayStyles(t *testing.T) {
+	cases := []struct {
+		name    string
+		style   string
+		explode bool
+		wantRaw string
+	}{
+		{name: "pipeDelimited", style: "pipeDelimited", explode: false, wantRaw: "ids=1%7C2"},
+		{name: "spaceDelimited", style: "spaceDelimited", explode: false, wantRaw: "ids=1+2"},
+		{name: "form explode true", style: "form", explode: true, wantRaw: "ids=1&ids=2"},
+		{name: "form explode false", style: "form", explode: false, wantRaw: "ids=1%2C2"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := fmt.Sprintf(`{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/items":{"get":{"operationId":"listItems","parameters":[{"name":"ids","in":"query","style":%q,"explode":%t,"schema":{"type":"array","items":{"type":"integer"}}}],"responses":{"200":{"description":"ok"}}}}}}`, tc.style, tc.explode)
+			spec, err := Parse([]byte(doc))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			up := newUpstream(t)
+			s, err := New(spec, Options{Name: "x", BaseURL: up.srv.URL + "/v1", Version: "test"})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			code, r, res := callTool(t, s, "listItems", map[string]any{"ids": []any{1, 2}})
+			if code != 200 || r.Error != nil || res.IsError {
+				t.Fatalf("call failed: %d %+v %+v", code, r.Error, res)
+			}
+			req, _ := up.last(t)
+			if req.URL.RawQuery != tc.wantRaw {
+				t.Errorf("RawQuery = %q, want %q", req.URL.RawQuery, tc.wantRaw)
+			}
+		})
 	}
 }
 
