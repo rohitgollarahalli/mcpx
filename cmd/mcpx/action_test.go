@@ -217,7 +217,7 @@ func TestPinsPointAtReleasedVersion(t *testing.T) {
 		t.Fatal("no dated release headings found in CHANGELOG.md")
 	}
 	pin := regexp.MustCompile(`(?:MCPX_VERSION=|mcpx@|such as |for example |e\.g\. |default: )\x60?(v\d+\.\d+\.\d+)`)
-	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "docs/scanning.md", "examples/ci/mcpx-scan.yml"} {
+	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "docs/scanning.md", "docs/install.md", "docs/gateway.md", "examples/ci/mcpx-scan.yml"} {
 		for _, m := range pin.FindAllStringSubmatch(read(strings.Split(f, "/")...), -1) {
 			if v := m[1]; !released[v] {
 				t.Errorf("%s mentions %s, which has no dated CHANGELOG release", f, v)

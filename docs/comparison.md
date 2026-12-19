@@ -4,7 +4,7 @@ mcpx has two parts: `mcpx scan` (a scanner for the MCP servers you already use) 
 
 Star counts and facts were checked with the GitHub API and each project's README on 2026-12-14 and will drift. Anything we could not verify is marked "not verified". If you spot a mistake, please [open an issue](https://github.com/rohitgollarahalli/mcpx/issues/new/choose).
 
-mcpx itself is small: 4 stars at the time of writing, one maintainer, a 0.x release. The projects below are bigger, older or backed by companies. Pick on fit, not on size.
+mcpx is a 0.x project with one maintainer. The projects below are bigger, older or backed by companies. Pick on fit, not on size.
 
 ## Scanners
 
