@@ -205,8 +205,8 @@ func (c *fakeDNSConn) Write(b []byte) (int, error) {
 	qtype := uint16(msg[i+1])<<8 | uint16(msg[i+2])
 	resp := append([]byte(nil), msg[:i+5]...)
 	resp[2], resp[3] = 0x81, 0x80 // standard response, recursion available
-	resp[8], resp[9] = 0, 0      // nscount
-	resp[10], resp[11] = 0, 0    // arcount
+	resp[8], resp[9] = 0, 0       // nscount
+	resp[10], resp[11] = 0, 0     // arcount
 	switch qtype {
 	case 1: // A: 127.0.0.1
 		resp[6], resp[7] = 0, 1 // ancount
