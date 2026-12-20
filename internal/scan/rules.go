@@ -66,7 +66,7 @@ type Rule struct {
 
 // Rules is the catalog of checks the scanner runs, in report order.
 var Rules = []Rule{
-	{"MCPX001", "hidden-unicode", SevCritical, "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model."},
+	{"MCPX001", "hidden-unicode", SevCritical, "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model."},
 	{"MCPX002", "prompt-injection", SevHigh, "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'."},
 	{"MCPX003", "sensitive-file-access", SevHigh, "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs)."},
 	{"MCPX004", "exfiltration", SevHigh, "Tool metadata tells the model to send data to a URL, email address, or network command."},
@@ -766,7 +766,7 @@ func isTag(r rune) bool  { return r >= 0xE0000 && r <= 0xE007F }
 func isBidi(r rune) bool { return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) }
 func isZeroWidth(r rune) bool {
 	return r == 0x200B || r == 0x200C || r == 0x200D || r == 0x2060 || r == 0xFEFF || r == 0x180E ||
-		(r >= 0x2061 && r <= 0x2064) || r == 0x00AD || r == 0x115F || r == 0x1160 || r == 0x3164
+		(r >= 0x2061 && r <= 0x2064) || r == 0x115F || r == 0x1160 || r == 0x3164
 }
 
 func decodeVariationSelector(r rune) (byte, bool) {
@@ -780,6 +780,15 @@ func decodeVariationSelector(r rune) (byte, bool) {
 	}
 }
 
+// minHanIVSPayload is the minimum trimmed length of printable text decoded from
+// lone U+E0100–U+E01EF selectors after Han bases before they are flagged.
+// Ordinary Japanese IVS text uses a few selectors, typically below U+E0110.
+const minHanIVSPayload = 8
+
+func isPrintableHiddenByte(b byte) bool {
+	return (b >= 0x20 && b < 0x7F) || b == '\n' || b == '\r' || b == '\t'
+}
+
 func flushVSRun(dst *strings.Builder, run []rune, base rune) bool {
 	if len(run) == 0 {
 		return false
@@ -788,7 +797,7 @@ func flushVSRun(dst *strings.Builder, run []rune, base rune) bool {
 		return false
 	}
 	for _, r := range run {
-		if b, ok := decodeVariationSelector(r); ok && (b >= 0x20 && b < 0x7F || b == '\n' || b == '\r' || b == '\t') {
+		if b, ok := decodeVariationSelector(r); ok && isPrintableHiddenByte(b) {
 			dst.WriteByte(b)
 		}
 	}
@@ -842,10 +851,20 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 	}
 	var tags, bidi, zw, vs bool
 	joiners := 0
-	var h strings.Builder
+	var h, hanIVS strings.Builder
 	var run []rune
 	var prev, base rune
-	runStart := -1
+	runStart, hanIVSStart := -1, -1
+	recordHanIVS := func() {
+		if len(run) == 1 && run[0] >= 0xE0100 && run[0] <= 0xE01EF && unicode.Is(unicode.Han, base) {
+			if b, ok := decodeVariationSelector(run[0]); ok && isPrintableHiddenByte(b) {
+				if hanIVSStart < 0 {
+					hanIVSStart = runStart
+				}
+				hanIVS.WriteByte(b)
+			}
+		}
+	}
 	for i, r := range s {
 		if _, ok := decodeVariationSelector(r); ok {
 			if len(run) == 0 {
@@ -858,6 +877,8 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 		if flushVSRun(&h, run, base) {
 			vs = true
 			mark(runStart)
+		} else {
+			recordHanIVS()
 		}
 		run = run[:0]
 		prev = r
@@ -888,6 +909,16 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 	if flushVSRun(&h, run, base) {
 		vs = true
 		mark(runStart)
+	} else {
+		recordHanIVS()
+	}
+	if decoded := strings.TrimSpace(hanIVS.String()); len(decoded) >= minHanIVSPayload {
+		vs = true
+		mark(hanIVSStart)
+		if h.Len() > 0 {
+			h.WriteByte('\n')
+		}
+		h.WriteString(decoded)
 	}
 	var k []string
 	if tags {
