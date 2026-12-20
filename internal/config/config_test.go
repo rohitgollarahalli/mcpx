@@ -1002,6 +1002,44 @@ func TestValidateAuthTypeRequiredWhenEnabled(t *testing.T) {
 	}
 }
 
+// auth type oauth without required fields
+func TestValidateOAuthConfig(t *testing.T) {
+	base := "listen: \"127.0.0.1:8080\"\nservers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n"
+
+	// type: oauth but no oauth block
+	_, err := loadFromStringErr(base + "auth:\n  enabled: true\n  type: oauth\n")
+	if err == nil {
+		t.Fatal("config loaded; want error containing auth.oauth is required")
+	}
+	if !strings.Contains(err.Error(), "auth.oauth is required") {
+		t.Fatalf("error = %q, want it to contain %q", err, "auth.oauth is required")
+	}
+
+	// oauth block with jwks_uri but no resource
+	_, err = loadFromStringErr(base + "auth:\n  enabled: true\n  type: oauth\n  oauth:\n    jwks_uri: https://as.example.com/jwks\n")
+	if err == nil {
+		t.Fatal("config loaded; want error containing auth.oauth.resource is required")
+	}
+	if !strings.Contains(err.Error(), "auth.oauth.resource is required") {
+		t.Fatalf("error = %q, want it to contain %q", err, "auth.oauth.resource is required")
+	}
+
+	// oauth block with resource but no jwks_uri
+	_, err = loadFromStringErr(base + "auth:\n  enabled: true\n  type: oauth\n  oauth:\n    resource: https://gw.example.com\n")
+	if err == nil {
+		t.Fatal("config loaded; want error containing auth.oauth.jwks_uri is required")
+	}
+	if !strings.Contains(err.Error(), "auth.oauth.jwks_uri is required") {
+		t.Fatalf("error = %q, want it to contain %q", err, "auth.oauth.jwks_uri is required")
+	}
+
+	// both set and valid algorithm -> loads (control case)
+	cfg := loadFromString(t, base+"auth:\n  enabled: true\n  type: oauth\n  oauth:\n    resource: https://gw.example.com\n    jwks_uri: https://as.example.com/jwks\n    algorithms: [RS256]")
+	if cfg == nil {
+		t.Fatal("config should have loaded")
+	}
+}
+
 // A blank cors.allowed_methods or cors.allowed_headers entry would be sent as
 // an empty value or a dangling comma, so the load fails and names the field.
 func TestCORSBlankEntriesRejected(t *testing.T) {
