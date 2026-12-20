@@ -31,7 +31,7 @@ rm -r "$HOME/mcpx-scan"   # the copy may contain tokens; remove it afterwards
 Know the limits before you rely on it:
 
 - The container does not discover your client configs by itself.
-- The image is a minimal distroless image. It has no `npx`, `uvx`, `node` or `python`, so a stdio server that your client starts with one of them cannot start inside the container, and `mcpx scan` exits with status 2 for it rather than reporting it as clean. The container can scan servers that need only the network (http and SSE).
+- The image is a minimal distroless image. It has no `npx`, `uvx`, `node` or `python`, so a stdio server that your client starts with one of them cannot start inside the container, and `mcpx scan` reports it as "could not be scanned" and exits non-zero (status 2, or 1 if other servers already have findings) rather than calling the config clean. The container can scan servers that need only the network (http and SSE).
 - To scan stdio servers the way your client starts them, run `mcpx` on the host (Go, the install script or a prebuilt binary).
 
 This Docker route has not been run on a machine with Docker by the author of this page. Please open an issue if it does not behave as described.
@@ -57,7 +57,7 @@ If you would rather read it first, download `install.sh`, read it, then run `sh 
 
 ### Prebuilt binaries
 
-Download the archive for your system from [Releases](https://github.com/rohitgollarahalli/mcpx/releases) and check it against `checksums.txt`. For releases made after signing was added, `checksums.txt` itself is signed with cosign (keyless, a `checksums.txt.sigstore.json` bundle): verify that signature first, then check the archive against the file. The commands are in [SECURITY.md](../SECURITY.md#verifying-a-release); the cosign step has not been run by the author of this page. Earlier releases have checksums only.
+Download the archive for your system from [Releases](https://github.com/rohitgollarahalli/mcpx/releases) and check it against `checksums.txt`. For v0.3.0 and later, `checksums.txt` itself is signed with cosign (keyless, a `checksums.txt.sigstore.json` bundle): verify that signature first, then check the archive against the file. The commands are in [SECURITY.md](../SECURITY.md#verifying-a-release); the cosign step has not been run by the author of this page. v0.2.0 has checksums only.
 
 ### Homebrew
 

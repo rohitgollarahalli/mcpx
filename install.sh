@@ -105,7 +105,7 @@ mv -f "$INSTALL_DIR/.mcpx.new" "$INSTALL_DIR/mcpx" || die "cannot write to $INST
 installed=$("$INSTALL_DIR/mcpx" --version) || die "installed $INSTALL_DIR/mcpx but it does not run on this system"
 say "installed $installed to $INSTALL_DIR/mcpx"
 case ":$PATH:" in
-*":$INSTALL_DIR:"*)
+*":$INSTALL_DIR:"* | *":$INSTALL_DIR/:"*)
 	say "next: run  mcpx scan"
 	;;
 *)
