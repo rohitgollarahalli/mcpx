@@ -18,7 +18,7 @@ Pinning `@v0.4.0` runs a release you can look at. `@latest` also works and is ha
 
 The release workflow publishes the image to `ghcr.io/rohitgollarahalli/mcpx`: one tag per release plus `latest` (see the [packages page](https://github.com/rohitgollarahalli/mcpx/pkgs/container/mcpx) for the list), for linux/amd64 and linux/arm64. The image entrypoint is `mcpx`, so everything after the image name is a normal `mcpx` argument.
 
-The image runs as uid 65532 by default and only sees what you mount. Client configs are often mode 600 (for example `~/.claude.json`), which that user cannot read, so run the container as yourself with `--user` and mount the config read-only. No copy, no `chmod`, and the file's tokens never become readable by anyone else. Check the path first: if it does not exist, Docker mounts an empty directory there instead.
+The image runs as uid 65532 by default and only sees what you mount. Client configs are often mode 600 (for example `~/.claude.json`), which that user cannot read, so run the container as yourself with `--user` and mount the config read-only. No copy, no `chmod`, and the file's tokens never become readable by anyone else. Check the path first: if it does not exist, Docker mounts an empty directory there instead, and if it is a symlink (dotfile managers do this), mount the real file. The mount is read-only, so to write a baseline or `-o` report, also mount a writable directory.
 
 ```bash
 # Linux; Cursor shown, use the path of any client config

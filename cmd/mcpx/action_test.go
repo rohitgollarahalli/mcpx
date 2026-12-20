@@ -226,10 +226,10 @@ func TestPinsPointAtReleasedVersion(t *testing.T) {
 			newest = v
 		}
 	}
-	pin := regexp.MustCompile(`(?:MCPX_VERSION=|mcpx@|such as |for example |e\.g\. |default: )\x60?(v\d+\.\d+\.\d+)|mcpx:(\d+\.\d+\.\d+)|version "(\d+\.\d+\.\d+)"`)
+	pin := regexp.MustCompile(`(?:MCPX_VERSION=|mcpx@|such as |for example |e\.g\. |default: )\x60?(v\d+\.\d+\.\d+)|mcpx:(\d+\.\d+\.\d+)|version "(\d+\.\d+\.\d+)"|(?:Pinning \x60@|real )(v\d+\.\d+\.\d+)`)
 	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "docs/scanning.md", "docs/install.md", "docs/gateway.md", "examples/ci/mcpx-scan.yml", "packaging/homebrew/mcpx.rb"} {
 		for _, m := range pin.FindAllStringSubmatch(read(strings.Split(f, "/")...), -1) {
-			v := m[1] + m[2] + m[3]
+			v := m[1] + m[2] + m[3] + m[4]
 			if !strings.HasPrefix(v, "v") {
 				v = "v" + v
 			}
