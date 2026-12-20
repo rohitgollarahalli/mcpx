@@ -813,6 +813,11 @@ func flushVSRun(dst, hanIVS *strings.Builder, run []rune, base rune) bool {
 	return true
 }
 
+func isVariationSelector(r rune) bool {
+	_, ok := decodeVariationSelector(r)
+	return ok
+}
+
 func isInvisible(r rune) bool { return isTag(r) || isBidi(r) || isZeroWidth(r) }
 
 func hasInvisible(s string) bool { return firstInvisible(s) >= 0 }
@@ -826,12 +831,21 @@ func firstInvisible(s string) int {
 	return -1
 }
 
+func hasStrippableInvisible(s string) bool {
+	for _, r := range s {
+		if isInvisible(r) || isVariationSelector(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func stripInvisible(s string) string {
-	if !hasInvisible(s) {
+	if !hasStrippableInvisible(s) {
 		return s
 	}
 	return strings.Map(func(r rune) rune {
-		if isInvisible(r) {
+		if isInvisible(r) || isVariationSelector(r) {
 			return -1
 		}
 		return r
