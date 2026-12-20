@@ -103,11 +103,11 @@
                 "level": "error"
               },
               "fullDescription": {
-                "text": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model."
+                "text": "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model."
               },
               "help": {
-                "text": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode",
-                "markdown": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode)"
+                "text": "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode",
+                "markdown": "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode)"
               },
               "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode",
               "id": "MCPX001",
