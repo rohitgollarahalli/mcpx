@@ -96,7 +96,7 @@ func isBase64(s string) bool {
 // only on the windows around the words it needs (resultAnchors).
 func analyzeResultText(server, tool string, f textField) []Finding {
 	var out []Finding
-	hidden, kinds := invisibleReportMode(f.text, true)
+	hidden, kinds, at := invisibleReportMode(f.text, true)
 	if kinds != "" {
 		msg := "Invisible characters (" + kinds + ")"
 		ev := ""
@@ -104,7 +104,7 @@ func analyzeResultText(server, tool string, f textField) []Finding {
 			msg += " smuggle hidden text"
 			ev = "hidden text: " + clip(hidden, 160)
 		} else {
-			ev = excerptAround(f.text, firstInvisible(f.text))
+			ev = excerptAround(f.text, at)
 		}
 		out = append(out, newFinding(rule("hidden-unicode"), server, tool, f.loc, msg, ev))
 	}
