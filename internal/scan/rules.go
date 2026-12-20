@@ -769,21 +769,30 @@ func isZeroWidth(r rune) bool {
 		(r >= 0x2061 && r <= 0x2064) || r == 0x00AD || r == 0x115F || r == 0x1160 || r == 0x3164
 }
 
-func isVSExtension(r rune) bool { return r >= 0xE0100 && r <= 0xE01EF }
-
 func decodeVariationSelector(r rune) (byte, bool) {
 	switch {
 	case r >= 0xFE00 && r <= 0xFE0F:
 		return byte(r - 0xFE00), true
-	case isVSExtension(r):
+	case r >= 0xE0100 && r <= 0xE01EF:
 		return byte(r - 0xE0100 + 0x10), true
 	default:
 		return 0, false
 	}
 }
 
-func isSuspiciousVSRun(run []rune, base rune) bool {
-	return len(run) > 1 || (len(run) == 1 && isVSExtension(run[0]) && !unicode.Is(unicode.Han, base))
+func flushVSRun(dst *strings.Builder, run []rune, base rune) bool {
+	if len(run) == 0 {
+		return false
+	}
+	if len(run) == 1 && (run[0] < 0xE0100 || run[0] > 0xE01EF || unicode.Is(unicode.Han, base)) {
+		return false
+	}
+	for _, r := range run {
+		if b, ok := decodeVariationSelector(r); ok && (b >= 0x20 && b < 0x7F || b == '\n' || b == '\r' || b == '\t') {
+			dst.WriteByte(b)
+		}
+	}
+	return true
 }
 
 func isInvisible(r rune) bool { return isTag(r) || isBidi(r) || isZeroWidth(r) }
@@ -837,32 +846,21 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 	var run []rune
 	var prev, base rune
 	runStart := -1
-	flushVS := func() {
-		if len(run) == 0 {
-			return
-		}
-		if isSuspiciousVSRun(run, base) {
-			vs = true
-			mark(runStart)
-			for _, sr := range run {
-				if b, ok := decodeVariationSelector(sr); ok && (b >= 0x20 && b < 0x7F || b == '\n' || b == '\r' || b == '\t') {
-					h.WriteByte(b)
-				}
-			}
-		}
-		run = run[:0]
-	}
 	for i, r := range s {
 		if _, ok := decodeVariationSelector(r); ok {
 			if len(run) == 0 {
-				base = prev
-				runStart = i
+				base, runStart = prev, i
 			}
 			run = append(run, r)
 			prev = r
 			continue
 		}
-		flushVS()
+		if flushVSRun(&h, run, base) {
+			vs = true
+			mark(runStart)
+		}
+		run = run[:0]
+		prev = r
 		switch {
 		case isTag(r):
 			tags = true
@@ -886,9 +884,11 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 			zw = true
 			mark(i)
 		}
-		prev = r
 	}
-	flushVS()
+	if flushVSRun(&h, run, base) {
+		vs = true
+		mark(runStart)
+	}
 	var k []string
 	if tags {
 		k = append(k, "Unicode tag characters")

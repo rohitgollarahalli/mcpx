@@ -28,10 +28,9 @@ you want to keep it.
 
 ## MCPX001 hidden-unicode
 
-Invisible characters (Unicode tag characters, variation selector smuggling,
-bidi overrides, zero-width characters, invisible math operators, soft hyphen,
-and Hangul fillers) hide text from a person reviewing the tool but not from the
-model. `mcpx scan` decodes tag characters and suspicious variation selector
+Invisible characters (Unicode tag characters, variation selectors, bidi
+overrides, and zero-width or filler characters) hide text from a person
+reviewing the tool but not from the model. `mcpx scan` decodes tag characters and suspicious variation selector
 runs and shows the hidden text in the finding. A single `U+FE00–U+FE0F` (such
 as emoji + `U+FE0F`) and a single `U+E0100–U+E01EF` after an ideographic base
 (CJK IVS) are not flagged. Remove the server, or ask its author to remove the
