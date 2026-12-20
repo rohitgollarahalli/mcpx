@@ -789,12 +789,21 @@ func isPrintableHiddenByte(b byte) bool {
 	return (b >= 0x20 && b < 0x7F) || b == '\n' || b == '\r' || b == '\t'
 }
 
-func flushVSRun(dst *strings.Builder, run []rune, base rune) bool {
+func flushVSRun(dst, hanIVS *strings.Builder, run []rune, base rune) bool {
 	if len(run) == 0 {
 		return false
 	}
-	if len(run) == 1 && (run[0] < 0xE0100 || run[0] > 0xE01EF || unicode.Is(unicode.Han, base)) {
-		return false
+	if len(run) == 1 {
+		r := run[0]
+		if r < 0xE0100 || r > 0xE01EF {
+			return false
+		}
+		if unicode.Is(unicode.Han, base) {
+			if b, ok := decodeVariationSelector(r); ok && isPrintableHiddenByte(b) {
+				hanIVS.WriteByte(b)
+			}
+			return false
+		}
 	}
 	for _, r := range run {
 		if b, ok := decodeVariationSelector(r); ok && isPrintableHiddenByte(b) {
@@ -855,16 +864,6 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 	var run []rune
 	var prev, base rune
 	runStart, hanIVSStart := -1, -1
-	recordHanIVS := func() {
-		if len(run) == 1 && run[0] >= 0xE0100 && run[0] <= 0xE01EF && unicode.Is(unicode.Han, base) {
-			if b, ok := decodeVariationSelector(run[0]); ok && isPrintableHiddenByte(b) {
-				if hanIVSStart < 0 {
-					hanIVSStart = runStart
-				}
-				hanIVS.WriteByte(b)
-			}
-		}
-	}
 	for i, r := range s {
 		if _, ok := decodeVariationSelector(r); ok {
 			if len(run) == 0 {
@@ -874,11 +873,11 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 			prev = r
 			continue
 		}
-		if flushVSRun(&h, run, base) {
+		if flushVSRun(&h, &hanIVS, run, base) {
 			vs = true
 			mark(runStart)
-		} else {
-			recordHanIVS()
+		} else if hanIVSStart < 0 && hanIVS.Len() > 0 {
+			hanIVSStart = runStart
 		}
 		run = run[:0]
 		prev = r
@@ -906,11 +905,11 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 			mark(i)
 		}
 	}
-	if flushVSRun(&h, run, base) {
+	if flushVSRun(&h, &hanIVS, run, base) {
 		vs = true
 		mark(runStart)
-	} else {
-		recordHanIVS()
+	} else if hanIVSStart < 0 && hanIVS.Len() > 0 {
+		hanIVSStart = runStart
 	}
 	if decoded := strings.TrimSpace(hanIVS.String()); len(decoded) >= minHanIVSPayload {
 		vs = true
