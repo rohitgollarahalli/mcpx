@@ -334,6 +334,7 @@ func TestVariationSelectors(t *testing.T) {
 		{"emoji plus FE0F", "\U0001F44D\uFE0F", false},
 		{"CJK ideographic variation sequence", "\u845B\U000E0100", false},
 		{"multiple normal CJK IVS", "\u845B\U000E0100\u8FBA\U000E0101\u908A\U000E0102", false},
+		{"short printable Han IVS below threshold", "\u5B57\U000E0151\u5B57\U000E0152\u5B57\U000E0153", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := AnalyzeTool("srv", tool("t", tc.desc))
