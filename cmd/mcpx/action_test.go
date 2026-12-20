@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -216,11 +217,26 @@ func TestPinsPointAtReleasedVersion(t *testing.T) {
 	if len(released) == 0 {
 		t.Fatal("no dated release headings found in CHANGELOG.md")
 	}
-	pin := regexp.MustCompile(`(?:MCPX_VERSION=|mcpx@|such as |for example |e\.g\. |default: )\x60?(v\d+\.\d+\.\d+)`)
-	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "docs/scanning.md", "docs/install.md", "docs/gateway.md", "examples/ci/mcpx-scan.yml"} {
+	// Copyable pins must also be the NEWEST release, or a user who pastes
+	// them runs an old scanner with older rules (review of #279). This covers
+	// the Go/Action pins, the Docker image tag and the Homebrew formula.
+	newest := ""
+	for v := range released {
+		if newest == "" || semverLess(newest, v) {
+			newest = v
+		}
+	}
+	pin := regexp.MustCompile(`(?:MCPX_VERSION=|mcpx@|such as |for example |e\.g\. |default: )\x60?(v\d+\.\d+\.\d+)|mcpx:(\d+\.\d+\.\d+)|version "(\d+\.\d+\.\d+)"`)
+	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "docs/scanning.md", "docs/install.md", "docs/gateway.md", "examples/ci/mcpx-scan.yml", "packaging/homebrew/mcpx.rb"} {
 		for _, m := range pin.FindAllStringSubmatch(read(strings.Split(f, "/")...), -1) {
-			if v := m[1]; !released[v] {
+			v := m[1] + m[2] + m[3]
+			if !strings.HasPrefix(v, "v") {
+				v = "v" + v
+			}
+			if !released[v] {
 				t.Errorf("%s mentions %s, which has no dated CHANGELOG release", f, v)
+			} else if v != newest {
+				t.Errorf("%s pins %s, but the newest release is %s; bump the pin", f, v, newest)
 			}
 		}
 	}
@@ -235,4 +251,17 @@ func TestPinsPointAtReleasedVersion(t *testing.T) {
 	if !ok {
 		t.Errorf("SECURITY.md claims %s.x is released, but CHANGELOG has no dated release in it", sec[1])
 	}
+}
+
+// semverLess reports whether a < b for "vX.Y.Z" strings.
+func semverLess(a, b string) bool {
+	pa, pb := strings.Split(strings.TrimPrefix(a, "v"), "."), strings.Split(strings.TrimPrefix(b, "v"), ".")
+	for i := 0; i < 3; i++ {
+		x, _ := strconv.Atoi(pa[i])
+		y, _ := strconv.Atoi(pb[i])
+		if x != y {
+			return x < y
+		}
+	}
+	return false
 }

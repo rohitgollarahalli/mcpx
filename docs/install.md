@@ -18,14 +18,13 @@ Pinning `@v0.4.0` runs a release you can look at. `@latest` also works and is ha
 
 The release workflow publishes the image to `ghcr.io/rohitgollarahalli/mcpx`: one tag per release plus `latest` (see the [packages page](https://github.com/rohitgollarahalli/mcpx/pkgs/container/mcpx) for the list), for linux/amd64 and linux/arm64. The image entrypoint is `mcpx`, so everything after the image name is a normal `mcpx` argument.
 
-The container runs as uid 65532 and only sees what you mount. Client configs are often mode 600 (for example `~/.claude.json`), which that user cannot read, and Docker creates an empty directory if the path you mount does not exist. So copy the file into a fresh directory, make the copy readable, and mount the directory:
+The image runs as uid 65532 by default and only sees what you mount. Client configs are often mode 600 (for example `~/.claude.json`), which that user cannot read, so run the container as yourself with `--user` and mount the config read-only. No copy, no `chmod`, and the file's tokens never become readable by anyone else. Check the path first: if it does not exist, Docker mounts an empty directory there instead.
 
 ```bash
 # Linux; Cursor shown, use the path of any client config
-mkdir -p "$HOME/mcpx-scan" && cp "$HOME/.cursor/mcp.json" "$HOME/mcpx-scan/mcp.json"
-chmod 644 "$HOME/mcpx-scan/mcp.json"
-docker run --rm -v "$HOME/mcpx-scan:/cfg:ro" ghcr.io/rohitgollarahalli/mcpx:0.4.0 scan /cfg/mcp.json
-rm -r "$HOME/mcpx-scan"   # the copy may contain tokens; remove it afterwards
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$HOME/.cursor/mcp.json:/cfg/mcp.json:ro" \
+  ghcr.io/rohitgollarahalli/mcpx:0.4.0 scan /cfg/mcp.json
 ```
 
 Know the limits before you rely on it:
