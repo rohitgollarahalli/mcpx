@@ -98,12 +98,14 @@ func refreshTimeout(n int) time.Duration {
 // it: the Location of a backend is not somewhere the gateway should go.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-// NewChecker creates a Checker for the given backend servers.
-func NewChecker(servers []ServerInfo, version string) *Checker {
+// NewChecker creates a Checker for the given backend servers. start is when
+// the process started: a config reload builds a new Checker, and uptime must
+// keep counting from the first start, not from the reload.
+func NewChecker(servers []ServerInfo, version string, start time.Time) *Checker {
 	return &Checker{
 		servers:   servers,
 		version:   version,
-		startTime: time.Now(),
+		startTime: start,
 		client: &http.Client{
 			Timeout:       5 * time.Second,
 			CheckRedirect: noRedirect,

@@ -78,6 +78,7 @@ dockers_v2:
 
 # Homebrew: add a `brews:` section once a rohitgollarahalli/homebrew-tap
 # repository exists (it needs its own token with write access to the tap).
+# The formula to publish there is kept in packaging/homebrew/mcpx.rb.
 
 changelog:
   use: github

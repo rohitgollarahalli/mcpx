@@ -84,7 +84,7 @@ Emit one OpenTelemetry span per request, exported over **OTLP/HTTP** to Jaeger, 
 tracing:
   enabled: true
   exporter: otlp            # otlp (OTLP/HTTP, default) | stdout (debug)
-  endpoint: localhost:4318  # OTLP/HTTP collector
+  endpoint: localhost:4318  # OTLP/HTTP collector as host:port, no scheme or path
   service_name: mcpx        # optional (default "mcpx")
   sample_ratio: 1.0         # optional, 0.0-1.0 (default 1.0)
   insecure: true            # optional, plain HTTP; set false for TLS

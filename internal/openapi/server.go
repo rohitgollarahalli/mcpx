@@ -529,7 +529,7 @@ func addQuery(q url.Values, p param, arg string, v any) error {
 				q.Add(p.name, sv)
 			}
 		} else {
-			q.Set(p.name, strings.Join(vals, ","))
+			q.Set(p.name, strings.Join(vals, p.sep))
 		}
 	case map[string]any:
 		// Deep-object styles vary between APIs; send the object as JSON,

@@ -184,3 +184,24 @@ func TestSummaryPartialServerToolsNotCountedInRest(t *testing.T) {
 		t.Errorf("summary:\n%s", out)
 	}
 }
+
+func TestNextHintChainsWithSemicolonNotAndAnd(t *testing.T) {
+	// A high finding (Worst >= SevMedium) prints the next-step hint.
+	r := infoReport(map[string][]string{"s": {"a"}})
+	r.Findings = append(r.Findings, Finding{RuleID: "MCPX001", Rule: "hidden-unicode", Severity: SevHigh, Server: "s", Tool: "a", Location: "description", Message: "hidden"})
+	out := text(r, TextOptions{})
+	if !strings.Contains(out, "; mcpx -c mcpx.yaml") {
+		t.Errorf("hint should chain with ; so the gateway starts even when scan exits 1:\n%s", out)
+	}
+	if strings.Contains(out, "&&") {
+		t.Errorf("hint must not use && (exit 1 on findings would stop the chain):\n%s", out)
+	}
+}
+
+func TestNextHintAlsoPrintsForInfoOnly(t *testing.T) {
+	// c[SevInfo] > 0 alone also triggers the hint, even without a medium+ finding.
+	out := text(infoReport(map[string][]string{"s": {"a"}}), TextOptions{})
+	if !strings.Contains(out, "; mcpx -c mcpx.yaml") {
+		t.Errorf("info-only report should still print the next-step hint:\n%s", out)
+	}
+}

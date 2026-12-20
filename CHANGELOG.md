@@ -17,6 +17,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- OpenAPI query array parameters with `style: pipeDelimited` or `style: spaceDelimited` now join values with `|` or a space instead of a comma (#293).
+
+- A `tracing.endpoint` that is not a plain `host:port`, such as `http://localhost:4318`, `localhost:4318/v1/traces` or a value with spaces or line breaks, now fails the config load with an error that shows the `host:port` form. Such a config started before, but every trace export failed. **Upgrade note:** remove any `http://` or `https://`, path, spaces or line breaks from `tracing.endpoint` (use `tracing.insecure: false` for HTTPS), or the gateway will not start; a rejected reload keeps the running config (#299).
+
+- `uptime` in `/health` no longer goes back to zero on a config reload. It now counts from the process start, like `mcpx_uptime_seconds` in `/metrics` (#298).
+
 - `mcpx scan` no longer reports MCPX008 for a tool icon (`icons[].src` of the tool's top-level `icons` array) that is a real inline image: a data URI or base64 that fully decodes as a PNG, JPEG or GIF, or is a well-formed WebP container, with no run of 200+ printable characters, or an SVG. The declared MIME type is not trusted, images over 1 MiB are still reported, and the same blob in any other field is flagged. SVG text is still checked by the other rules (tags removed, character references decoded in text and attributes, Unicode spaces normalised) and its own opaque blobs are reported. The text-run check is a heuristic: data hidden in pixel data or metadata below it is not detected (#308).
 
 - The `method` label of `mcpx_requests_total` now comes from the `Mcp-Method` request header from MCP 2026-07-28. Clients that follow the spec were counted as plain `POST`. The older `X-MCP-Method` header still works, and `Mcp-Method` wins when a request sends both (#296).
@@ -33,11 +39,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Fix OAuth metadata discovery when `auth.oauth.resource` contains a path. For `https://gateway.example.com/mcp`, the `401` challenge now advertises `https://gateway.example.com/.well-known/oauth-protected-resource/mcp`, and the gateway serves the metadata there without a token. Previously it advertised `/mcp/.well-known/oauth-protected-resource`, which returned `401`. The root metadata endpoint remains available, and resources without a path keep the same discovery URL. Configuration loading also rejects malformed or relative resource URLs, fragments, literal double quotes or backslashes in queries, invalid percent-encoding, consecutive path slashes and dot segments. An invalid resource prevents startup, and a rejected reload keeps the previous configuration running. **Upgrade note:** previously accepted resource identifiers such as `urn:mcpx` or `gateway` must be replaced with an absolute URL with a host before upgrading, or the gateway will fail to start. Valid queries and escaped path characters retain their configured values. (#228)
 
+- `mcpx scan`: the text report's next-step hint now chains `--emit-config` into the gateway with `;` instead of `&&`, so the gateway still starts when the scan exits 1 for a finding at or above `--fail-on` (#322).
+
 ### Changed
 
 - A test now fails when a `stdio.Config` field is neither compared in `sameSpawn` nor listed as deliberately ignored, so a new spawn setting cannot silently keep a stale child on reload (#281).
-
+- `install.sh` now ends with a clear next step: `mcpx scan`, or the full path to the binary when the install directory is not on your PATH. New [docs/install.md](docs/install.md) lists ways to try `mcpx scan` without installing (Go, Docker), and `packaging/homebrew/mcpx.rb` holds the formula for a future Homebrew tap (#65).
 - README: add "Status and limits" and "Help wanted" sections (#270).
+- README: lead with `mcpx scan`, cut to about 90 lines. The gateway quick start, features, install options, limits and the GitHub Action reference moved to `docs/`. `docs/comparison.md` now compares the scanners and two more gateways (#277).
 
 - Tests now fail when non-test Go code writes, as a literal, a JSON-RPC error code in the MCP-reserved range `-32020` to `-32099` (other than the spec's `-32020`) or the retired `-32002`, and pin the `tools/list` order for OpenAPI backends and for a filtered proxied list. `docs/transports.md` lists the error codes mcpx writes (#121).
 

@@ -15,6 +15,8 @@ set -eu
 
 REPO="rohitgollarahalli/mcpx"
 INSTALL_DIR="${INSTALL_DIR:-${HOME:?set HOME or INSTALL_DIR}/.local/bin}"
+# Normalise trailing slashes (but keep a bare "/").
+while [ "${INSTALL_DIR%/}" != "$INSTALL_DIR" ] && [ "$INSTALL_DIR" != "/" ]; do INSTALL_DIR=${INSTALL_DIR%/}; done
 BASE_URL="${MCPX_BASE_URL:-https://github.com/$REPO/releases/download}"
 
 say() { printf 'mcpx-install: %s\n' "$*" >&2; }
@@ -93,16 +95,22 @@ got=$(sha256_of "$tmp/$archive")
 [ "$want" = "$got" ] || die "checksum mismatch for $archive (want $want, got $got)"
 
 tar -xzf "$tmp/$archive" -C "$tmp" mcpx
-mkdir -p "$INSTALL_DIR"
+hint="set INSTALL_DIR to a writable directory"
+mkdir -p "$INSTALL_DIR" || die "cannot create $INSTALL_DIR; $hint"
 # Install via a temp name and rename, so a running mcpx is never half-written.
-cp "$tmp/mcpx" "$INSTALL_DIR/.mcpx.new"
-chmod 0755 "$INSTALL_DIR/.mcpx.new"
-mv -f "$INSTALL_DIR/.mcpx.new" "$INSTALL_DIR/mcpx"
+cp "$tmp/mcpx" "$INSTALL_DIR/.mcpx.new" || die "cannot write to $INSTALL_DIR; $hint"
+chmod 0755 "$INSTALL_DIR/.mcpx.new" || die "cannot write to $INSTALL_DIR; $hint"
+mv -f "$INSTALL_DIR/.mcpx.new" "$INSTALL_DIR/mcpx" || die "cannot write to $INSTALL_DIR; $hint"
 
 installed=$("$INSTALL_DIR/mcpx" --version) || die "installed $INSTALL_DIR/mcpx but it does not run on this system"
 say "installed $installed to $INSTALL_DIR/mcpx"
 case ":$PATH:" in
-*":$INSTALL_DIR:"*) ;;
-*) say "note: $INSTALL_DIR is not on your PATH; add it, e.g. export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
+*":$INSTALL_DIR:"* | *":$INSTALL_DIR/:"*)
+	say "next: run  mcpx scan"
+	;;
+*)
+	say "$INSTALL_DIR is not on your PATH, so a bare 'mcpx' will not be found yet."
+	say "next: run  \"$INSTALL_DIR/mcpx\" scan"
+	say "to use plain 'mcpx', add it to your PATH:  export PATH=\"$INSTALL_DIR:\$PATH\""
+	;;
 esac
-say "try it: mcpx scan"

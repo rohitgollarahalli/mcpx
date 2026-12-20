@@ -374,7 +374,9 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 		}
 		healthServers = append(healthServers, hs)
 	}
-	checker := health.NewChecker(healthServers, version)
+	// Uptime counts from the process start, which the Collector keeps across
+	// reloads, so /health and mcpx_uptime_seconds agree (#298).
+	checker := health.NewChecker(healthServers, version, mc.StartTime())
 
 	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Body limit -> Per-tool rate limit -> Gateway.
 	var handler http.Handler

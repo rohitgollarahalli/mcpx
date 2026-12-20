@@ -116,6 +116,10 @@ type Guard struct {
 	// net.DefaultResolver.
 	LookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
 
+	// Resolver resolves host names when dialing; nil uses
+	// net.DefaultResolver.
+	Resolver *net.Resolver
+
 	mu      sync.RWMutex
 	trusted map[string]bool
 }
@@ -218,6 +222,7 @@ func (g *Guard) DialContext(ctx context.Context, network, addr string) (net.Conn
 		return nil, err
 	}
 	d := newDialer()
+	d.Resolver = g.Resolver
 	if g.Trusted(host) {
 		return d.DialContext(ctx, network, addr)
 	}

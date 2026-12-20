@@ -1242,6 +1242,13 @@ func (c *Config) Validate() error {
 		if tr.Exporter != "stdout" && tr.Endpoint == "" {
 			return fmt.Errorf("tracing.endpoint is required when tracing.exporter is \"otlp\"")
 		}
+		// The OTLP exporter puts the value straight into the URL host and adds
+		// the scheme and path itself, so a scheme, a path or whitespace loads
+		// but every export fails (#299). The value is not echoed: a URL may
+		// carry a user name and password.
+		if tr.Exporter != "stdout" && strings.ContainsAny(tr.Endpoint, "/ \t\r\n") {
+			return fmt.Errorf("tracing.endpoint must be host:port without a scheme, for example \"localhost:4318\"; set tracing.insecure: false to use HTTPS")
+		}
 		if tr.SampleRatio != nil {
 			// NaN compares false to both bounds, so check it before the range.
 			if math.IsNaN(*tr.SampleRatio) {

@@ -265,7 +265,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if r.Worst() >= SevMedium || c[SevInfo] > 0 {
 		fmt.Fprintf(w, "\n%s Put mcpx in front of these servers to block flagged tools, pin tool\n", p.bold("Next:"))
 		fmt.Fprintln(w, "      definitions, and audit every call:")
-		fmt.Fprintln(w, "        mcpx scan --emit-config > mcpx.yaml && mcpx -c mcpx.yaml")
+		fmt.Fprintln(w, "        mcpx scan --emit-config > mcpx.yaml; mcpx -c mcpx.yaml")
 	}
 }
 
