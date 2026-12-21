@@ -3,7 +3,7 @@
 `mcpx scan` checks the MCP servers you already use for tool poisoning and other attacks on AI agents. It needs no gateway and no config changes.
 
 ```bash
-go run github.com/rohitgollarahalli/mcpx/cmd/mcpx@v0.4.0 scan   # nothing installed (needs Go 1.26+)
+go run github.com/rohitgollarahalli/mcpx/cmd/mcpx@v0.5.0 scan   # nothing installed (needs Go 1.26+)
 ```
 
 No Go toolchain? Use the install script, which downloads the release binary for your OS, checks its SHA-256 checksum and installs it to `~/.local/bin`, or one of the other routes in [Install and try mcpx](install.md), including a Docker image and its limits (it cannot start `npx` or `python` servers). Once `mcpx` is installed, the command is just `mcpx scan`.
@@ -128,7 +128,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: rohitgollarahalli/mcpx@v0.4.0   # or pin to a commit SHA
+      - uses: rohitgollarahalli/mcpx@v0.5.0   # or pin to a commit SHA
         with:
           paths: .mcp.json .vscode/mcp.json
           fail-on: high
@@ -142,7 +142,7 @@ jobs:
 |---|---|---|
 | `paths` | `.mcp.json` | Config files to scan, separated by spaces or newlines. Paths that contain spaces are not supported. |
 | `fail-on` | `high` | Fail at or above this severity: `info`, `low`, `medium`, `high`, `critical`, or `none`. |
-| `version` | pinned release | mcpx release to install (checksum verified), such as `v0.4.0`, or `source` to build the action's own commit (needs Go on the runner). |
+| `version` | pinned release | mcpx release to install (checksum verified), such as `v0.5.0`, or `source` to build the action's own commit (needs Go on the runner). |
 | `baseline` | none | Baseline file of tool hashes, to flag changed tools (rug pulls). **Commit the file**: if it is not in the checkout, every run creates a new one, records the tools as they are now, and detects nothing. |
 | `upload-sarif` | `true` | Upload to code scanning. Private repositories need GitHub Code Security; set `false` otherwise. |
 

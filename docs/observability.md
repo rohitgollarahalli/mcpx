@@ -7,7 +7,7 @@ mcpx exposes metrics, traces, health checks and an audit log.
 `GET /metrics` exposes request counts, latencies, tool usage, policy decisions, auth failures and rate-limit hits in the Prometheus text format. Any Prometheus-compatible system can scrape it. The endpoint does not require credentials by default, so keep it off the public network, or set `ops.require_auth: true` to put it behind the gateway auth and have Prometheus send a bearer token (see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml)).
 
 ```
-mcpx_info{version="0.4.0",commit="abc1234"} 1
+mcpx_info{version="0.5.0",commit="abc1234"} 1
 mcpx_requests_total{server="filesystem",method="tools/call",status_code="2xx"} 42
 mcpx_tool_calls_total{server="filesystem",tool="read_file",decision="allow",client="ci-bot"} 38
 mcpx_request_duration_ms_bucket{server="filesystem",le="50"} 35

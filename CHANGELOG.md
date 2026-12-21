@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-21
+
+This release adds `mcpx suggest`, hidden-text checks for Unicode variation selectors in `mcpx scan`, an MCPX015 finding for plain-HTTP OpenAPI spec URLs, Prometheus alert rules, and a batch of fixes to OpenAPI loading, metrics, OAuth discovery and reloads. Read "Upgrading from 0.4.x" before you update a gateway that exports traces.
+
+### Upgrading from 0.4.x
+
+One change can stop a config that worked on 0.4.0 from loading.
+
+- **`tracing.endpoint` must be a plain `host:port`.** A value such as `http://localhost:4318`, `localhost:4318/v1/traces`, or one with spaces or line breaks now fails the config load. On 0.4.0 it started, but every trace export failed. Fix: use `localhost:4318`, and set `tracing.insecure: false` if the collector needs HTTPS. A rejected reload keeps the running config (#299).
+
+Other behaviour changes are listed under Fixed. If you set `auth.oauth.resource` to something that is not an absolute URL with a host (such as `urn:mcpx`), it now fails the load too (#228).
+
 ### Added
 
 - `mcpx scan`: MCPX001 now detects and decodes suspicious Unicode variation selector runs (`U+FE00–U+FE0F`, `U+E0100–U+E01EF`) and lone `U+E0100–U+E01EF` selectors spread across Han characters, checking the decoded text with the other scan rules, while leaving a single `U+FE00–U+FE0F` (such as emoji + `U+FE0F`) and normal CJK IVS unflagged. It also flags invisible math operators (`U+2061–U+2064`) and Hangul fillers (`U+115F`, `U+1160`, `U+3164`) (#325).
@@ -843,7 +855,8 @@ backends. Single static binary, single YAML config.
 - Structured JSON audit logging with `X-Request-ID` correlation.
 - CORS support and hot config reload (SIGHUP + `-watch`).
 
-[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rohitgollarahalli/mcpx/releases/tag/v0.2.0

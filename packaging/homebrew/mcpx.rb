@@ -2,13 +2,14 @@
 # source of truth; to publish it, copy it to Formula/mcpx.rb in a separate
 # tap repository named rohitgollarahalli/homebrew-tap (see docs/install.md).
 #
-# The url and sha256 values below are the real v0.4.0 release assets, taken
-# from that release's checksums.txt. For a new release, change `version` and
-# replace all four sha256 values with the matching lines of its checksums.txt.
+# TODO right after the 0.5.0 tag is published: the four sha256 values below
+# are still the 0.4.0 archive checksums, so this formula does not install
+# 0.5.0 yet. Replace them with the matching lines of the 0.5.0 checksums.txt.
+# For every later release, change `version` and all four values the same way.
 class Mcpx < Formula
   desc "Security scanner and gateway for MCP servers"
   homepage "https://github.com/rohitgollarahalli/mcpx"
-  version "0.4.0"
+  version "0.5.0"
   license "MIT"
 
   on_macos do
