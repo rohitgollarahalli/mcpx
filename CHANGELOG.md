@@ -12,11 +12,13 @@ This release adds `mcpx suggest`, hidden-text checks for Unicode variation selec
 
 ### Upgrading from 0.4.x
 
-One change can stop a config that worked on 0.4.0 from loading.
+Two changes can stop a config that worked on 0.4.0 from loading.
 
 - **`tracing.endpoint` must be a plain `host:port`.** A value such as `http://localhost:4318`, `localhost:4318/v1/traces`, or one with spaces or line breaks now fails the config load. On 0.4.0 it started, but every trace export failed. Fix: use `localhost:4318`, and set `tracing.insecure: false` if the collector needs HTTPS. A rejected reload keeps the running config (#299).
 
-Other behaviour changes are listed under Fixed. If you set `auth.oauth.resource` to something that is not an absolute URL with a host (such as `urn:mcpx`), it now fails the load too (#228).
+- **`auth.oauth.resource` must be an absolute URL with a host and no userinfo.** A value such as `urn:mcpx` or `https://user@example.com/mcp` now fails the load (#228).
+
+Scan results can change too: MCPX001 now catches variation-selector and other hidden-Unicode tricks (#325), and MCPX015 reports plain-HTTP OpenAPI spec URLs at medium (#231). A CI job running `mcpx scan --fail-on medium` that passed on 0.4.0 can fail on 0.5.0 for a real finding; check the new findings before you raise the threshold. Other behaviour changes are listed under Fixed.
 
 ### Added
 
@@ -25,7 +27,7 @@ Other behaviour changes are listed under Fixed. If you set `auth.oauth.resource`
 
 - Prometheus alert rules for gateway availability, backend circuit breakers, 5xx ratios, policy denial spikes, authentication failures, DLP findings and slow requests. The observability Compose demo loads the rules automatically; `docs/observability.md` documents thresholds and loading them into an existing Prometheus. A Go test checks alert metric names against the collector output (#212).
 
-- `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host.
+- `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host (#231).
 
 ### Fixed
 

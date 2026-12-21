@@ -219,7 +219,8 @@ func TestPinsPointAtReleasedVersion(t *testing.T) {
 	}
 	// Copyable pins must also be the NEWEST release, or a user who pastes
 	// them runs an old scanner with older rules (review of #279). This covers
-	// the Go/Action pins, the Docker image tag and the Homebrew formula.
+	// the Go/Action pins and the Docker image tag; the Homebrew formula must
+	// name a released version but may trail until its checksums exist.
 	newest := ""
 	for v := range released {
 		if newest == "" || semverLess(newest, v) {
@@ -235,7 +236,10 @@ func TestPinsPointAtReleasedVersion(t *testing.T) {
 			}
 			if !released[v] {
 				t.Errorf("%s mentions %s, which has no dated CHANGELOG release", f, v)
-			} else if v != newest {
+			} else if v != newest && f != "packaging/homebrew/mcpx.rb" {
+				// The formula carries archive checksums, so it can only move
+				// to a release after that release's checksums.txt exists; it
+				// may trail the newest release, but never point past it.
 				t.Errorf("%s pins %s, but the newest release is %s; bump the pin", f, v, newest)
 			}
 		}
