@@ -75,6 +75,17 @@ Use the [feature request form](https://github.com/rohitgollarahalli/mcpx/issues/
 - The maintainer reviews the PR. Reply to comments and push fixes to the same branch. Review threads need to be resolved before merging.
 - PRs are squash-merged, so your PR title becomes the commit message on `main`. Use the [Conventional Commits](https://www.conventionalcommits.org/) style in the title.
 
+### Etiquette
+
+- **One issue at a time.** Finish it, or drop it with a comment so it can be reassigned, before you ask for the next. Issues that are linked can be taken together.
+- **Move on from starters.** `good first issue` and `size/small` are a good way to learn the codebase. After one or two, try `size/medium` or `size/hard` and leave the starters for newcomers.
+- **Search first.** Someone may have already reported it or be working on it.
+- **Talk before big changes.** New features, dependencies and design changes start as an issue.
+- **React instead of "+1".** A 👍 says the same thing without pinging everyone.
+- **Be patient.** A polite nudge after a week is fine. Please don't ping daily or send DMs.
+- **Stay with your PR.** If a PR goes quiet for two weeks, we may close it so someone else can take the issue. Ask and we'll reopen it when you're back.
+- **Using AI tools?** Read [AI_POLICY.md](AI_POLICY.md) first.
+
 ### Commit Messages
 
 Use [Conventional Commits](https://www.conventionalcommits.org/):
