@@ -60,7 +60,7 @@ Download the archive for your system from [Releases](https://github.com/rohitgol
 
 ### Homebrew
 
-The formula is in this repository at [`packaging/homebrew/mcpx.rb`](../packaging/homebrew/mcpx.rb). It installs 0.4.0 until the 0.5.0 checksums are copied in after that release. It has not been run through `brew audit` or `brew test`. Homebrew installs from a tap, which is a separate GitHub repository, and that repository has not been created yet, so `brew install` does not work today. (Homebrew 4.6.4 and later also reject `brew install ./formula.rb` from a loose file unless `HOMEBREW_DEVELOPER` is set; see [Homebrew/brew#20414](https://github.com/Homebrew/brew/pull/20414).) Use one of the other routes for now.
+The formula is in this repository at [`packaging/homebrew/mcpx.rb`](../packaging/homebrew/mcpx.rb). It installs 0.5.0. It has not been run through `brew audit` or `brew test`. Homebrew installs from a tap, which is a separate GitHub repository, and that repository has not been created yet, so `brew install` does not work today. (Homebrew 4.6.4 and later also reject `brew install ./formula.rb` from a loose file unless `HOMEBREW_DEVELOPER` is set; see [Homebrew/brew#20414](https://github.com/Homebrew/brew/pull/20414).) Use one of the other routes for now.
 
 For the maintainer, to publish the tap: create the public repository `rohitgollarahalli/homebrew-tap`, copy the formula to `Formula/mcpx.rb`, and commit. Users then run `brew install rohitgollarahalli/tap/mcpx`. After each release, update `version` and the four `sha256` lines from that release's `checksums.txt`. The `brews:` section in `.goreleaser.yaml` can do this automatically once the tap exists and the release workflow has a token with write access to it.
 
