@@ -77,7 +77,7 @@ Use the [feature request form](https://github.com/rohitgollarahalli/mcpx/issues/
 
 ### Etiquette
 
-- **One issue at a time.** Finish it, or drop it with a comment so it can be reassigned, before you ask for the next. Issues that are linked can be taken together.
+- **One issue at a time.** Have one assigned issue at a time. Ask for the next once your PR for it is merged, or drop it with a comment so it can be reassigned. If two issues are linked, ask in the issue and we can assign both.
 - **Move on from starters.** `good first issue` and `size/small` are a good way to learn the codebase. After one or two, try `size/medium` or `size/hard` and leave the starters for newcomers.
 - **Search first.** Someone may have already reported it or be working on it.
 - **Talk before big changes.** New features, dependencies and design changes start as an issue.
