@@ -2,7 +2,7 @@
 
 You can use AI tools to help with code, tests and docs. A person stays in charge of every contribution.
 
-- **A human runs it.** No fully autonomous AI agents. An agent must not open PRs, issues or comments without a person checking each one first.
+- **A human runs it.** No fully autonomous AI agents. An agent must not open PRs, issues or comments without a person checking each one first. The repo's own bots, like Dependabot, are fine.
 - **Read it.** Read every line before you open the PR, and be ready to explain any of it.
 - **Test it.** Run the tests yourself and say in the PR how you checked the change.
 - **Use your own words.** PR descriptions, issues and replies to reviewers should come from you, not be pasted from a chatbot. Translation and grammar help is fine.
