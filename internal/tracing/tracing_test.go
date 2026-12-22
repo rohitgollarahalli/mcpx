@@ -24,6 +24,10 @@ import (
 // recorder so tests can inspect the spans Middleware produces.
 func recordProvider(t *testing.T) *tracetest.SpanRecorder {
 	t.Helper()
+
+	// Restore global OpenTelemetry tracer provider and propagator after this test.
+	restoreOTelGlobals(t)
+
 	sr := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 	otel.SetTracerProvider(tp)
@@ -95,6 +99,9 @@ func TestMiddlewareMarksServerErrors(t *testing.T) {
 }
 
 func TestInitDisabledIsNoop(t *testing.T) {
+	// Restore global OpenTelemetry tracer provider and propagator after this test.
+	restoreOTelGlobals(t)
+
 	cases := []struct {
 		name string
 		cfg  *config.TracingConfig
@@ -119,6 +126,9 @@ func TestInitDisabledIsNoop(t *testing.T) {
 }
 
 func TestInitStdoutExporter(t *testing.T) {
+	// Restore global OpenTelemetry tracer provider and propagator after this test.
+	restoreOTelGlobals(t)
+
 	// The stdout exporter needs no network endpoint, so Init should succeed and
 	// hand back a working shutdown.
 	shutdown, err := tracing.Init(&config.TracingConfig{Enabled: true, Exporter: "stdout"}, "test")
@@ -131,6 +141,8 @@ func TestInitStdoutExporter(t *testing.T) {
 }
 
 func TestInitOtlpExporter(t *testing.T) {
+	// Restore global OpenTelemetry tracer provider and propagator after this test.
+	restoreOTelGlobals(t)
 
 	exporterRow := []string{"", "otlp"}
 	// Cover nil (unset), true, and false for Insecure.
@@ -153,6 +165,9 @@ func TestInitOtlpExporter(t *testing.T) {
 }
 
 func TestInitUnknownExporter(t *testing.T) {
+	// Restore global OpenTelemetry tracer provider and propagator after this test.
+	restoreOTelGlobals(t)
+
 	// Reject unsupported exporter names and still allow clean shutdown.
 	shutdown, err := tracing.Init(&config.TracingConfig{Enabled: true, Exporter: "unknown"}, "test")
 	if err == nil {
@@ -300,50 +315,6 @@ func TestMarkStreamingWithoutRecordingSpan(t *testing.T) {
 	tracing.MarkStreaming(context.Background())
 }
 
-func TestMarkStreamingRecording(t *testing.T) {
-	// Record ended spans in memory to inspect attributes and events.
-	sr := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
-	defer func() { _ = tp.Shutdown(context.Background()) }()
-
-	ctx, span := tp.Tracer("test").Start(context.Background(), "stream")
-	tracing.MarkStreaming(ctx)
-	span.End()
-
-	spans := sr.Ended()
-	if len(spans) != 1 {
-		t.Fatalf("got %d spans, want 1", len(spans))
-	}
-
-	if !slices.Contains(spans[0].Attributes(), attribute.Bool("mcpx.streaming", true)) {
-		t.Errorf("missing mcpx.streaming=true in %v", spans[0].Attributes())
-	}
-
-	var hasStartEvent bool
-	for _, ev := range spans[0].Events() {
-		if ev.Name == "stream.start" {
-			hasStartEvent = true
-			break
-		}
-	}
-	if !hasStartEvent {
-		t.Errorf("missing stream.start event in %v", spans[0].Events())
-	}
-}
-
-func TestMarkStreamingNoRecordingSpan(t *testing.T) {
-	// Safely no-op when ctx carries no recording span.
-	sr := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
-	defer func() { _ = tp.Shutdown(context.Background()) }()
-
-	tracing.MarkStreaming(context.Background())
-
-	if len(sr.Ended()) != 0 {
-		t.Errorf("got %d ended spans, want 0", len(sr.Ended()))
-	}
-}
-
 func TestInjectHeaders(t *testing.T) {
 	// Enable W3C TraceContext propagation for the duration of the test.
 	prev := otel.GetTextMapPropagator()
@@ -370,4 +341,19 @@ func TestInjectHeaders(t *testing.T) {
 	if !strings.Contains(got, traceID) {
 		t.Errorf("got traceparent %q, expected it to contain trace ID %q", got, traceID)
 	}
+}
+
+// restoreOTelGlobals snapshots the global OpenTelemetry tracer provider and
+// propagator before a test runs, then restores both automatically via t.Cleanup.
+func restoreOTelGlobals(t *testing.T) {
+	// Attribute any failure inside the cleanup to the calling test, not this helper.
+	t.Helper()
+
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+	})
 }
