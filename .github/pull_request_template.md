@@ -20,10 +20,14 @@ We can't review without this, so please fill it in. -->
 - [ ] `go test -race ./...`, `go vet ./...` and `golangci-lint run` all pass, and I didn't edit existing tests just to make them pass
 - [ ] I read the code around my change and checked I didn't break anything nearby
 - [ ] I added or updated tests for my change (or explained above why none are needed)
-- [ ] If users will notice the change, I updated the docs and CHANGELOG
+- [ ] If users will notice the change, I updated the docs (README, `mcpx.yaml`) and `CHANGELOG.md`
 
 ## Security
 
-<!-- Only if your change touches auth, policy, TLS, input parsing,
-file access or subprocesses: say how it fails safely and which test covers it.
-See "Coding standards" in CONTRIBUTING.md. Otherwise write N/A. -->
+<!-- If your change touches auth, policy, TLS, input parsing, file access or
+subprocesses: say how it fails safely and which test covers it. Also confirm
+no secrets are logged, and explain any new dependency. See "Coding standards":
+https://github.com/rohitgollarahalli/mcpx/blob/main/CONTRIBUTING.md#coding-standards
+Otherwise leave N/A. -->
+
+N/A
