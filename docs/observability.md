@@ -56,7 +56,12 @@ Ready-made Prometheus rules ship in [`deploy/prometheus/alerts.yml`](../deploy/p
 
 The rules keep each gateway instance separate. DLP counters appear only after a finding; an increase needs at least two scraped samples, so the first finding in a new series can be missed.
 
-`mcpx_breaker_state` only updates when a request finishes. On an idle backend, it can remain at `1` (open) after the cooldown expires, so `McpxBackendBreakerOpen` can keep firing until the next request updates the metric.
+`mcpx_breaker_state` is read at scrape time. Once a breaker's cooldown has passed it reports `2` (half-open), even on an idle backend that has had no request since, because the next request is admitted as a probe; the scrape itself does not change the breaker. On an idle backend, `McpxBackendBreakerOpen` therefore stops firing when the cooldown ends.
+
+A backend that is really down but still gets requests flips between `1` and `2`: the gauge reads `2` from the end of each cooldown until the next request's probe fails. The shipped rule therefore alerts on `min_over_time(mcpx_breaker_state[1m]) == 1` for 2 minutes rather than on the raw value. Two things follow:
+
+- The window must be longer than the breaker cooldown (30s by default). If you raise `cooldown`, widen the window to match.
+- A down backend that gets much less than one request per window (here, one a minute) can still be missed, because most of each window is spent half-open waiting for a probe. Watch the backend's own health or error rate for such low-traffic servers.
 
 `mcpx_request_duration_ms` measures the whole request, including the lifetime of a Server-Sent Events (SSE) stream. Long-lived streams contribute their duration when the request finishes and can cause `McpxSlowRequests` to fire even when individual tool calls are fast. The histogram has no method label, so the alert cannot separate stream requests from tool calls.
 

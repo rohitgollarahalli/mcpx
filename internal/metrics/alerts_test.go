@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -201,4 +202,47 @@ func TestAlertSelectorValidation(t *testing.T) {
 	if errors := alertSelectorErrors(`up{job="mcpx"}`, alertSeries(t, []string{"gateway"})); len(errors) == 0 {
 		t.Error("old job matcher accepted after changing the configured job")
 	}
+}
+
+// TestBreakerOpenAlertSpansCooldown pins the #286 follow-up: the gauge reads 2
+// between a breaker's cooldown and the next failed probe, so the shipped
+// McpxBackendBreakerOpen rule must take the minimum over a window longer than
+// the default 30s cooldown, or a down backend with steady traffic never fires.
+func TestBreakerOpenAlertSpansCooldown(t *testing.T) {
+	raw, err := os.ReadFile(alertsPath)
+	if err != nil {
+		t.Fatalf("read alerts: %v", err)
+	}
+	var alerts struct {
+		Groups []struct {
+			Rules []struct {
+				Alert string `yaml:"alert"`
+				Expr  string `yaml:"expr"`
+			} `yaml:"rules"`
+		} `yaml:"groups"`
+	}
+	if err := yaml.Unmarshal(raw, &alerts); err != nil {
+		t.Fatalf("alerts file is not valid YAML: %v", err)
+	}
+	re := regexp.MustCompile(`^min_over_time\(mcpx_breaker_state\{[^}]*\}\[([0-9]+[smh])\]\)\s*==\s*1$`)
+	for _, group := range alerts.Groups {
+		for _, rule := range group.Rules {
+			if rule.Alert != "McpxBackendBreakerOpen" {
+				continue
+			}
+			m := re.FindStringSubmatch(strings.TrimSpace(rule.Expr))
+			if m == nil {
+				t.Fatalf("McpxBackendBreakerOpen expr = %q, want min_over_time(mcpx_breaker_state{...}[window]) == 1", rule.Expr)
+			}
+			window, err := time.ParseDuration(m[1])
+			if err != nil {
+				t.Fatalf("window %q: %v", m[1], err)
+			}
+			if window <= 30*time.Second {
+				t.Errorf("window %s must be longer than the default 30s breaker cooldown", window)
+			}
+			return
+		}
+	}
+	t.Fatal("McpxBackendBreakerOpen rule not found")
 }

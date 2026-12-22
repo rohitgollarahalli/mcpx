@@ -215,11 +215,16 @@ func (s *Spec) parseParams(v any) ([]param, error) {
 			p.required = true
 		}
 		p.description, _ = pm["description"].(string)
-		if ex, ok := pm["explode"].(bool); ok {
-			p.explode = ex
+		explode, explodeSet := pm["explode"].(bool)
+		if explodeSet {
+			p.explode = explode
 		}
 		if style, ok := pm["style"].(string); ok && style != "form" && in == "query" {
-			p.explode = false
+			// explode defaults to true only for style form; an explicit
+			// value in the spec wins for every style.
+			if !explodeSet {
+				p.explode = false
+			}
 			switch style {
 			case "pipeDelimited":
 				p.sep = "|"

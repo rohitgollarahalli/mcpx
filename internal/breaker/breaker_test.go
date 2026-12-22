@@ -224,3 +224,35 @@ func TestReleaseFreesHalfOpenProbeSlot(t *testing.T) {
 		t.Fatal("own ticket did not release")
 	}
 }
+
+// ReportedState reads an expired cooldown as half-open without moving the
+// breaker: State stays open and the next Admit still takes the probe (#286).
+func TestBreaker_ReportedStateAfterIdleCooldown(t *testing.T) {
+	b, clk := newTestBreaker(Config{FailureThreshold: 1, Cooldown: 30 * time.Second, HalfOpenMax: 1})
+	if got := b.ReportedState(); got != StateClosed {
+		t.Fatalf("fresh breaker reports %v, want closed", got)
+	}
+	b.RecordFailure()
+	if got := b.ReportedState(); got != StateOpen {
+		t.Fatalf("tripped breaker reports %v, want open", got)
+	}
+	clk.advance(29 * time.Second)
+	if got := b.ReportedState(); got != StateOpen {
+		t.Fatalf("before the cooldown ends it reports %v, want open", got)
+	}
+	clk.advance(time.Second)
+	for i := 0; i < 3; i++ {
+		if got := b.ReportedState(); got != StateHalfOpen {
+			t.Fatalf("after the cooldown it reports %v, want half-open", got)
+		}
+	}
+	if got := b.State(); got != StateOpen {
+		t.Fatalf("reading the state changed the breaker to %v", got)
+	}
+	if ok, tk := b.Admit(); !ok || tk.id == 0 {
+		t.Fatalf("next request should be admitted as the probe, got ok=%v ticket=%+v", ok, tk)
+	}
+	if ok, _ := b.Admit(); ok {
+		t.Fatalf("a second request must wait for the probe")
+	}
+}

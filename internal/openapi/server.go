@@ -470,7 +470,10 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 	}
 	u := *s.base
 	u.Path, u.RawPath = decoded, escaped
-	u.RawQuery = query.Encode()
+	// url.Values.Encode writes a space as '+' (a literal '+' becomes %2B).
+	// Use %20 instead, as the OpenAPI style examples do: strict servers do
+	// not read '+' as a space, and every server decodes %20.
+	u.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
 
 	req, err := http.NewRequestWithContext(ctx, op.method, u.String(), body)
 	if err != nil {
@@ -524,12 +527,16 @@ func addQuery(q url.Values, p param, arg string, v any) error {
 			}
 			vals = append(vals, sv)
 		}
-		if p.explode {
+		switch {
+		case p.explode:
 			for _, sv := range vals {
 				q.Add(p.name, sv)
 			}
-		} else {
+		case len(vals) > 0:
 			q.Set(p.name, strings.Join(vals, p.sep))
+		default:
+			// An empty array is omitted, as the exploded form sends no
+			// value either, rather than sent as "name=".
 		}
 	case map[string]any:
 		// Deep-object styles vary between APIs; send the object as JSON,

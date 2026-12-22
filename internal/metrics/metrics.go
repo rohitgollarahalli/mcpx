@@ -27,6 +27,7 @@ type Collector struct {
 	rateLimitHits   atomic.Int64
 	breakerTrips    atomic.Int64
 	breakerState    map[string]*atomic.Int64       // label: server; 0 closed, 1 open, 2 half-open
+	breakerStateFn  map[string]func() int64        // label: server; read at scrape time, wins over breakerState
 	cacheLookups    map[string]*atomic.Int64       // label: server,tool,result (hit/miss)
 	dlpFindings     map[string]*atomic.Int64       // label: server,direction,rule,action
 	toolLabels      map[string]map[string]struct{} // server -> tool names that own a label
@@ -58,6 +59,7 @@ func New() *Collector {
 		toolCallsTotal:  make(map[string]*atomic.Int64),
 		policyDecisions: make(map[string]*atomic.Int64),
 		breakerState:    make(map[string]*atomic.Int64),
+		breakerStateFn:  make(map[string]func() int64),
 		cacheLookups:    make(map[string]*atomic.Int64),
 		dlpFindings:     make(map[string]*atomic.Int64),
 		toolLabels:      make(map[string]map[string]struct{}),
@@ -194,6 +196,17 @@ func (c *Collector) RecordBreakerTrip() {
 func (c *Collector) SetBreakerState(server string, state int64) {
 	label := fmt.Sprintf("server=%q", server)
 	c.getOrCreateCounter(c.breakerState, label).Store(state)
+}
+
+// SetBreakerStateFunc makes the breaker state of server come from f, called
+// at scrape time, so the gauge follows changes that no request reports,
+// such as a cooldown that ends on an idle backend. f must be cheap and must
+// not change the breaker. A later call replaces f.
+func (c *Collector) SetBreakerStateFunc(server string, f func() int64) {
+	label := fmt.Sprintf("server=%q", server)
+	c.mu.Lock()
+	c.breakerStateFn[label] = f
+	c.mu.Unlock()
 }
 
 // RecordCacheLookup records a response-cache lookup for a tool. result is
@@ -342,7 +355,7 @@ func (c *Collector) Handler() http.HandlerFunc {
 
 		b.WriteString("# HELP mcpx_breaker_state Backend breaker state (0 closed, 1 open, 2 half-open).\n")
 		b.WriteString("# TYPE mcpx_breaker_state gauge\n")
-		c.writeCounterMap(&b, "mcpx_breaker_state", c.breakerState)
+		c.writeBreakerState(&b)
 		b.WriteString("\n")
 
 		// Response cache
@@ -413,6 +426,35 @@ func (c *Collector) getOrCreateCounter(m map[string]*atomic.Int64, key string) *
 	counter := &atomic.Int64{}
 	m[key] = counter
 	return counter
+}
+
+// writeBreakerState writes mcpx_breaker_state, reading each server's state
+// from its SetBreakerStateFunc when one is set and the stored value if not.
+func (c *Collector) writeBreakerState(b *strings.Builder) {
+	c.mu.RLock()
+	keys := make([]string, 0, len(c.breakerState)+len(c.breakerStateFn))
+	values := make(map[string]int64, cap(keys))
+	for k, v := range c.breakerState {
+		keys = append(keys, k)
+		values[k] = v.Load()
+	}
+	fns := make(map[string]func() int64, len(c.breakerStateFn))
+	for k, f := range c.breakerStateFn {
+		if _, ok := values[k]; !ok {
+			keys = append(keys, k)
+		}
+		fns[k] = f
+	}
+	c.mu.RUnlock()
+
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := values[k]
+		if f := fns[k]; f != nil {
+			v = f() // called without c.mu: f takes the breaker's own lock
+		}
+		fmt.Fprintf(b, "mcpx_breaker_state{%s} %d\n", k, v)
+	}
 }
 
 // writeCounterMap writes all entries in a counter map in sorted order.

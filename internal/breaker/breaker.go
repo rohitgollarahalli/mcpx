@@ -190,6 +190,18 @@ func (b *Breaker) State() State {
 	return b.state
 }
 
+// ReportedState is the state a metrics scrape should show: an open breaker
+// whose cooldown has passed reads as half-open, since the next request is
+// admitted as a probe. Unlike Admit it never changes the breaker.
+func (b *Breaker) ReportedState() State {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state == StateOpen && b.now().Sub(b.openedAt) >= b.cfg.Cooldown {
+		return StateHalfOpen
+	}
+	return b.state
+}
+
 // Manager hands out one breaker per backend server. A nil or disabled
 // manager returns nil breakers, which callers treat as "always allow".
 type Manager struct {

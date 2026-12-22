@@ -2,6 +2,7 @@ package scan
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"net/url"
 	"regexp"
 	"sort"
@@ -551,27 +553,38 @@ var (
 	chunkTextRe = regexp.MustCompile(`[\x20-\x7e]{64,}`)
 )
 
-const maxIconPixels = 16_000_000
+const (
+	maxIconPixels             = 16_000_000
+	maxIconMetadataText       = 512
+	minIconMetadataTextRun    = 8
+	maxIconMetadataDecompress = 64 << 10
+)
 
 // validRaster reports whether data decodes as a real PNG, JPEG or GIF (a full
 // decode, so chunk checksums and pixel data are checked), or is a well-formed
-// WebP container, and contains no printable-ASCII run of 200 or more
-// characters. The text-run rule is a heuristic: hidden data in pixel data or
-// metadata below that threshold is not detected.
+// WebP container, contains no printable-ASCII run of 200 or more characters,
+// and holds at most 512 bytes of printable ASCII (in runs of 8 or more
+// characters) across non-pixel metadata chunks. The text-run and metadata-cap
+// rules are heuristics: hidden data in pixel data, non-ASCII text, or metadata
+// below those thresholds is not detected.
 func validRaster(data []byte) bool {
+	var metaOK func([]byte) bool
 	switch {
 	case bytes.HasPrefix(data, pngSig):
 		if !bytes.HasSuffix(data, pngEnd) {
 			return false
 		}
+		metaOK = pngMetadataOK
 	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
 		if !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
 			return false
 		}
+		metaOK = jpegMetadataOK
 	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
 		if data[len(data)-1] != 0x3b {
 			return false
 		}
+		metaOK = gifMetadataOK
 	case len(data) >= 16 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
 		if !validWebP(data) {
 			return false
@@ -587,7 +600,322 @@ func validRaster(data []byte) bool {
 	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
 		return false
 	}
-	return !longTextRe.Match(data)
+	if longTextRe.Match(data) {
+		return false
+	}
+	return metaOK(data)
+}
+
+type printableRunCounter struct {
+	run   int
+	total int
+}
+
+func (c *printableRunCounter) Add(b []byte) {
+	for _, ch := range b {
+		if ch >= 0x20 && ch <= 0x7e {
+			c.run++
+			if c.run == minIconMetadataTextRun {
+				c.total += minIconMetadataTextRun
+			} else if c.run > minIconMetadataTextRun {
+				c.total++
+			}
+		} else {
+			c.run = 0
+		}
+	}
+}
+
+func (c *printableRunCounter) Break() {
+	c.run = 0
+}
+
+func (c *printableRunCounter) Exceeded() bool {
+	return c.total > maxIconMetadataText
+}
+
+func zlibPrintableASCII(src []byte, counter *printableRunCounter) bool {
+	br := bytes.NewReader(src)
+	zr, err := zlib.NewReader(br)
+	if err != nil {
+		return false
+	}
+	defer zr.Close()
+
+	lr := io.LimitReader(zr, maxIconMetadataDecompress+1)
+	var buf [512]byte
+	decompressed := 0
+	for {
+		n, err := lr.Read(buf[:])
+		if n > 0 {
+			decompressed += n
+			if decompressed > maxIconMetadataDecompress {
+				return false
+			}
+			counter.Add(buf[:n])
+			if counter.Exceeded() {
+				counter.Break()
+				return true
+			}
+		}
+		if err == io.EOF {
+			// Bytes after the zlib stream are still chunk payload: count them
+			// so scannable text cannot hide behind a valid stream.
+			if br.Len() > 0 {
+				tail := make([]byte, br.Len())
+				if _, err := io.ReadFull(br, tail); err != nil {
+					return false
+				}
+				counter.Add(tail)
+			}
+			counter.Break()
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
+}
+
+func pngMetadataOK(data []byte) bool {
+	pos := len(pngSig)
+	var counter printableRunCounter
+	for pos < len(data) {
+		if pos+12 > len(data) || data[pos]&0x80 != 0 {
+			return false
+		}
+		n := int(data[pos])<<24 | int(data[pos+1])<<16 | int(data[pos+2])<<8 | int(data[pos+3])
+		if n > len(data)-pos-12 {
+			return false
+		}
+		chunkType := string(data[pos+4 : pos+8])
+		payload := data[pos+8 : pos+8+n]
+		pos += 12 + n
+		switch chunkType {
+		case "IHDR", "PLTE", "IDAT", "fdAT":
+		case "zTXt":
+			nul := bytes.IndexByte(payload, 0)
+			if nul < 0 || nul+2 > len(payload) || payload[nul+1] != 0 {
+				return false
+			}
+			counter.Add(payload[:nul])
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+			if !zlibPrintableASCII(payload[nul+2:], &counter) {
+				return false
+			}
+		case "iTXt":
+			nul1 := bytes.IndexByte(payload, 0)
+			if nul1 < 0 || nul1+3 > len(payload) {
+				return false
+			}
+			compFlag := payload[nul1+1]
+			compMethod := payload[nul1+2]
+			rest := payload[nul1+3:]
+			nul2 := bytes.IndexByte(rest, 0)
+			if nul2 < 0 {
+				return false
+			}
+			langTag := rest[:nul2]
+			rest = rest[nul2+1:]
+			nul3 := bytes.IndexByte(rest, 0)
+			if nul3 < 0 {
+				return false
+			}
+			transKey := rest[:nul3]
+			text := rest[nul3+1:]
+			counter.Add(payload[:nul1])
+			counter.Break()
+			counter.Add(langTag)
+			counter.Break()
+			counter.Add(transKey)
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+			switch compFlag {
+			case 0:
+				counter.Add(text)
+				counter.Break()
+			case 1:
+				if compMethod != 0 {
+					return false
+				}
+				if !zlibPrintableASCII(text, &counter) {
+					return false
+				}
+			default:
+				return false
+			}
+		case "iCCP":
+			nul := bytes.IndexByte(payload, 0)
+			if nul < 0 || nul+2 > len(payload) || payload[nul+1] != 0 {
+				return false
+			}
+			counter.Add(payload[:nul])
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+			if !zlibPrintableASCII(payload[nul+2:], &counter) {
+				return false
+			}
+		case "IEND":
+			return pos == len(data) && n == 0 && !counter.Exceeded()
+		default:
+			counter.Add(payload)
+			counter.Break()
+		}
+		if counter.Exceeded() {
+			return false
+		}
+	}
+	return false
+}
+
+func jpegMetadataOK(data []byte) bool {
+	pos := 2
+	var counter printableRunCounter
+	for pos < len(data) {
+		if data[pos] != 0xff {
+			return false
+		}
+		for pos < len(data) && data[pos] == 0xff {
+			pos++
+		}
+		if pos >= len(data) {
+			return false
+		}
+		marker := data[pos]
+		pos++
+		if marker == 0xd9 {
+			return pos == len(data) && !counter.Exceeded()
+		}
+		if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7) || marker == 0xd8 {
+			continue
+		}
+		if pos+2 > len(data) {
+			return false
+		}
+		segLen := int(data[pos])<<8 | int(data[pos+1])
+		if segLen < 2 || segLen > len(data)-pos {
+			return false
+		}
+		payload := data[pos+2 : pos+segLen]
+		pos += segLen
+		if marker == 0xfe || (marker >= 0xe0 && marker <= 0xef) {
+			counter.Add(payload)
+			counter.Break()
+			if counter.Exceeded() {
+				return false
+			}
+		}
+		if marker == 0xda {
+			for pos < len(data) {
+				i := bytes.IndexByte(data[pos:], 0xff)
+				if i < 0 {
+					return false
+				}
+				ffPos := pos + i
+				pos = ffPos
+				for pos < len(data) && data[pos] == 0xff {
+					pos++
+				}
+				if pos >= len(data) {
+					return false
+				}
+				b := data[pos]
+				if b == 0x00 || (b >= 0xd0 && b <= 0xd7) {
+					pos++
+					continue
+				}
+				pos = ffPos
+				break
+			}
+		}
+	}
+	return false
+}
+
+func gifMetadataOK(data []byte) bool {
+	if len(data) < 13 {
+		return false
+	}
+	pos := 13
+	if data[10]&0x80 != 0 {
+		pos += 3 * (1 << ((data[10] & 0x07) + 1))
+		if pos > len(data) {
+			return false
+		}
+	}
+	var counter printableRunCounter
+	for pos < len(data) {
+		block := data[pos]
+		pos++
+		switch block {
+		case 0x3b:
+			return pos == len(data) && !counter.Exceeded()
+		case 0x2c:
+			if pos+9 > len(data) {
+				return false
+			}
+			imgPacked := data[pos+8]
+			pos += 9
+			if imgPacked&0x80 != 0 {
+				pos += 3 * (1 << ((imgPacked & 0x07) + 1))
+				if pos > len(data) {
+					return false
+				}
+			}
+			if pos >= len(data) {
+				return false
+			}
+			pos++ // LZW minimum code size
+			for {
+				if pos >= len(data) {
+					return false
+				}
+				n := int(data[pos])
+				pos++
+				if n == 0 {
+					break
+				}
+				if pos+n > len(data) {
+					return false
+				}
+				pos += n
+			}
+		case 0x21:
+			if pos >= len(data) {
+				return false
+			}
+			pos++ // extension label
+			for {
+				if pos >= len(data) {
+					return false
+				}
+				n := int(data[pos])
+				pos++
+				if n == 0 {
+					counter.Break()
+					break
+				}
+				if pos+n > len(data) {
+					return false
+				}
+				counter.Add(data[pos : pos+n])
+				if counter.Exceeded() {
+					return false
+				}
+				pos += n
+			}
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // validWebP walks the RIFF chunks: the sizes must tile the file exactly, the
@@ -599,6 +927,7 @@ func validWebP(data []byte) bool {
 	}
 	pos := 12
 	first := true
+	var counter printableRunCounter
 	for pos < len(data) {
 		if pos+8 > len(data) {
 			return false
@@ -628,8 +957,19 @@ func validWebP(data []byte) bool {
 			default:
 				return false
 			}
-		} else if chunkTextRe.Match(payload) {
-			return false
+		} else {
+			if chunkTextRe.Match(payload) {
+				return false
+			}
+			switch tag {
+			case "VP8 ", "VP8L", "VP8X", "ANIM", "ANMF", "ALPH":
+			default:
+				counter.Add(payload)
+				counter.Break()
+				if counter.Exceeded() {
+					return false
+				}
+			}
 		}
 		pos = end
 	}

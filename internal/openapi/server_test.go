@@ -213,21 +213,38 @@ func TestCallMapsPathQueryAndHeaders(t *testing.T) {
 }
 
 func TestQueryArrayStyles(t *testing.T) {
+	// explode is the JSON fragment for the parameter's "explode" field; ""
+	// leaves it out of the spec so the style's default applies.
 	cases := []struct {
 		name    string
 		style   string
-		explode bool
+		explode string
+		ids     []any
 		wantRaw string
 	}{
-		{name: "pipeDelimited", style: "pipeDelimited", explode: false, wantRaw: "ids=1%7C2"},
-		{name: "spaceDelimited", style: "spaceDelimited", explode: false, wantRaw: "ids=1+2"},
-		{name: "form explode true", style: "form", explode: true, wantRaw: "ids=1&ids=2"},
-		{name: "form explode false", style: "form", explode: false, wantRaw: "ids=1%2C2"},
+		{name: "pipeDelimited", style: "pipeDelimited", explode: "false", ids: []any{1, 2}, wantRaw: "ids=1%7C2"},
+		{name: "spaceDelimited", style: "spaceDelimited", explode: "false", ids: []any{1, 2}, wantRaw: "ids=1%202"},
+		{name: "pipeDelimited explode unset", style: "pipeDelimited", ids: []any{1, 2}, wantRaw: "ids=1%7C2"},
+		{name: "spaceDelimited explode unset", style: "spaceDelimited", ids: []any{1, 2}, wantRaw: "ids=1%202"},
+		{name: "pipeDelimited explode true", style: "pipeDelimited", explode: "true", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "spaceDelimited explode true", style: "spaceDelimited", explode: "true", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "spaceDelimited string with a space", style: "spaceDelimited", explode: "false", ids: []any{"a b", "c+d"}, wantRaw: "ids=a%20b%20c%2Bd"},
+		{name: "pipeDelimited empty array", style: "pipeDelimited", explode: "false", ids: []any{}, wantRaw: ""},
+		{name: "spaceDelimited empty array", style: "spaceDelimited", ids: []any{}, wantRaw: ""},
+		{name: "form explode false empty array", style: "form", explode: "false", ids: []any{}, wantRaw: ""},
+		{name: "form explode true empty array", style: "form", explode: "true", ids: []any{}, wantRaw: ""},
+		{name: "form explode true", style: "form", explode: "true", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "form explode unset", style: "form", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "form explode false", style: "form", explode: "false", ids: []any{1, 2}, wantRaw: "ids=1%2C2"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			doc := fmt.Sprintf(`{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/items":{"get":{"operationId":"listItems","parameters":[{"name":"ids","in":"query","style":%q,"explode":%t,"schema":{"type":"array","items":{"type":"integer"}}}],"responses":{"200":{"description":"ok"}}}}}}`, tc.style, tc.explode)
+			explode := ""
+			if tc.explode != "" {
+				explode = `"explode":` + tc.explode + `,`
+			}
+			doc := fmt.Sprintf(`{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/items":{"get":{"operationId":"listItems","parameters":[{"name":"ids","in":"query","style":%q,%s"schema":{"type":"array","items":{"type":"string"}}}],"responses":{"200":{"description":"ok"}}}}}}`, tc.style, explode)
 			spec, err := Parse([]byte(doc))
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
@@ -237,7 +254,7 @@ func TestQueryArrayStyles(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			code, r, res := callTool(t, s, "listItems", map[string]any{"ids": []any{1, 2}})
+			code, r, res := callTool(t, s, "listItems", map[string]any{"ids": tc.ids})
 			if code != 200 || r.Error != nil || res.IsError {
 				t.Fatalf("call failed: %d %+v %+v", code, r.Error, res)
 			}

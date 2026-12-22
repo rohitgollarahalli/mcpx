@@ -241,3 +241,49 @@ func TestGateway_BreakerIgnoresRequestShapingErrors(t *testing.T) {
 		}
 	})
 }
+
+// TestGateway_BreakerGaugeLeavesOpenOnIdleBackend: after the breaker trips
+// and the cooldown passes with no request, a scrape no longer reports 1
+// (open), and the scrape itself sends nothing to the backend (#286).
+func TestGateway_BreakerGaugeLeavesOpenOnIdleBackend(t *testing.T) {
+	var hits atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(backend.Close)
+
+	const cooldown = 200 * time.Millisecond
+	gw, mc := breakerGateway(t, backend.URL, breaker.Config{FailureThreshold: 1, Cooldown: cooldown})
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		mc.Handler()(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		return rec.Body.String()
+	}
+
+	callOnce(gw) // 500 trips the breaker
+	if out := scrape(); !strings.Contains(out, `mcpx_breaker_state{server="up"} 1`) {
+		t.Fatalf("expected open breaker right after the trip:\n%s", out)
+	}
+	time.Sleep(cooldown + 50*time.Millisecond)
+	before := hits.Load()
+	out := scrape()
+	if strings.Contains(out, `mcpx_breaker_state{server="up"} 1`) {
+		t.Fatalf("idle breaker still reported open after the cooldown:\n%s", out)
+	}
+	if !strings.Contains(out, `mcpx_breaker_state{server="up"} 2`) {
+		t.Errorf("expected half-open (2) after the cooldown:\n%s", out)
+	}
+	if hits.Load() != before {
+		t.Errorf("a scrape reached the backend")
+	}
+	// The scrape did not take the probe slot: the next request is still
+	// admitted as the probe and reaches the backend.
+	callOnce(gw)
+	if hits.Load() != before+1 {
+		t.Errorf("probe after the cooldown was not sent (hits %d, want %d)", hits.Load(), before+1)
+	}
+	if out := scrape(); !strings.Contains(out, `mcpx_breaker_state{server="up"} 1`) {
+		t.Errorf("failed probe should reopen the breaker:\n%s", out)
+	}
+}

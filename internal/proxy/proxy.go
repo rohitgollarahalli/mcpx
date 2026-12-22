@@ -429,6 +429,9 @@ func (g *Gateway) bodyFailed(info *reqInfo) {
 func (g *Gateway) setBreakerMetric(server string, br *breaker.Breaker) {
 	if g.metrics != nil {
 		g.metrics.SetBreakerState(server, int64(br.State()))
+		// Read the state again at scrape time, so a cooldown that ends with
+		// no request in flight still moves the gauge off open (#286).
+		g.metrics.SetBreakerStateFunc(server, func() int64 { return int64(br.ReportedState()) })
 	}
 }
 

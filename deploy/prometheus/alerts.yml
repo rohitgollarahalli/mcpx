@@ -14,9 +14,12 @@ groups:
           summary: "mcpx cannot be reached"
           description: "Prometheus has been unable to scrape mcpx at {{ $labels.instance }} for 2 minutes. Check the gateway and its network connection."
 
-      # Detect backend circuit breakers that remain open for 2 minutes.
+      # Detect backend circuit breakers that remain open for 2 minutes. The gauge
+      # reads 2 (half-open) from the end of the cooldown until the next probe
+      # fails, so the rule takes the minimum over a window longer than the
+      # breaker cooldown (30s by default) instead of the raw value.
       - alert: McpxBackendBreakerOpen
-        expr: mcpx_breaker_state{job="mcpx"} == 1
+        expr: min_over_time(mcpx_breaker_state{job="mcpx"}[1m]) == 1
         for: 2m
         labels:
           severity: critical
