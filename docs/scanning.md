@@ -83,6 +83,7 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 | `--baseline` | none | Baseline file of tool hashes. Created on the first run; later scans flag changed tools (rug pulls) |
 | `--update-baseline` | off | With `--baseline`: re-pin changed tools to their current definition |
 | `--emit-config` | off | Write an `mcpx.yaml` that fronts the scanned servers and denies tools with a high or critical finding, instead of a report |
+| `--demo` | off | Scan built-in example tools instead of local configs (no network or child processes) |
 | `--timeout` | `45s` | Per-request timeout for each server |
 | `--concurrency` | `4` | Servers to scan at once |
 | `-v`, `--verbose` | off | List every INFO finding on its own line, and show the stderr lines the scanned servers write, plus any non-JSON lines a server writes to stdout, as `[name] non-JSON on stdout: ...` (all hidden by default; text output only). These lines are sanitized: escape sequences are removed and bidi or zero-width characters show as `\u{XXXX}` |

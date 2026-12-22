@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mcpx scan --demo` runs the existing checks on three built-in tool definitions (one clean, one poisoned, one with hidden Unicode) without starting a process or touching the network, and the "no MCP client configs found" message mentions `--demo` while keeping exit code 2 (#345).
+
 - `mcpx scan`: MCPX001 now detects and decodes suspicious Unicode variation selector runs (`U+FE00–U+FE0F`, `U+E0100–U+E01EF`) and lone `U+E0100–U+E01EF` selectors spread across Han characters, checking the decoded text with the other scan rules, while leaving a single `U+FE00–U+FE0F` (such as emoji + `U+FE0F`) and normal CJK IVS unflagged. It also flags invisible math operators (`U+2061–U+2064`) and Hangul fillers (`U+115F`, `U+1160`, `U+3164`) (#325).
 - `mcpx suggest --audit <file> [--since 30d] [--config mcpx.yaml]` reads the audit log and ranks tools per server by calls, denials and errors, lists `allow_tools` entries that were never called, and prints a suggested `allow_tools` block per server. It only reads files and never edits the config. See `docs/suggest.md` (#312).
 
