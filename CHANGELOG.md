@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-21
+## [0.5.0] - 2026-12-22
 
 This release adds `mcpx suggest`, hidden-text checks for Unicode variation selectors in `mcpx scan`, an MCPX015 finding for plain-HTTP OpenAPI spec URLs, Prometheus alert rules, and a batch of fixes to OpenAPI loading, metrics, OAuth discovery and reloads. Read "Upgrading from 0.4.x" before you update a gateway that exports traces.
 
@@ -18,7 +18,7 @@ Two changes can stop a config that worked on 0.4.0 from loading.
 
 - **`auth.oauth.resource` must be an absolute URL with a host and no userinfo.** A value such as `urn:mcpx` or `https://user@example.com/mcp` now fails the load (#228).
 
-Scan results can change too: MCPX001 now catches variation-selector and other hidden-Unicode tricks (#325), and MCPX015 reports plain-HTTP OpenAPI spec URLs at medium (#231). A CI job running `mcpx scan --fail-on medium` that passed on 0.4.0 can fail on 0.5.0 for a real finding; check the new findings before you raise the threshold. Other behaviour changes are listed under Fixed.
+Scan results can change too: MCPX001 now catches variation-selector and other hidden-Unicode tricks (#325), and MCPX015 reports plain-HTTP OpenAPI spec URLs at medium (#231). A CI job running `mcpx scan --fail-on medium` that passed on 0.4.0 can fail on 0.5.0 for a real finding; check the new findings before you raise the threshold. Two things to check if you run mcpx in front of an OpenAPI backend or a Prometheus setup. Delimited query arrays (`pipeDelimited`, `spaceDelimited`) now repeat values when the spec sets `explode: true`, spaces in query values go upstream as `%20` instead of `+`, and an empty array is left out instead of sent as `ids=`; a backend that relied on the old form should be tested (#341). If you copied `deploy/prometheus/alerts.yml`, update `McpxBackendBreakerOpen` to use `min_over_time(mcpx_breaker_state[1m]) == 1`, since `mcpx_breaker_state` can now read `2` (half-open) on a scrape after the cooldown (#286). Other behaviour changes are listed under Fixed.
 
 ### Added
 
@@ -35,7 +35,6 @@ Scan results can change too: MCPX001 now catches variation-selector and other hi
 - `mcpx_breaker_state` is now computed at scrape time: an open breaker whose cooldown has passed reports `2` (half-open) even when no request has reached the backend since, so `McpxBackendBreakerOpen` no longer keeps firing on an idle backend. A scrape never changes the breaker. The shipped `McpxBackendBreakerOpen` rule now uses `min_over_time(mcpx_breaker_state[1m]) == 1`, so a down backend that keeps getting traffic still alerts even though scrapes between a cooldown and the next failed probe read `2`; update copies of the rule (#286).
 - OpenAPI query array parameters with `style: pipeDelimited` or `style: spaceDelimited` now join values with `|` or a space instead of a comma (#293).
 - OpenAPI `pipeDelimited` and `spaceDelimited` query arrays now keep an `explode: true` set in the spec (values are repeated, as for `form`); `explode` still defaults to `false` when the spec does not set it. Spaces in query values are sent as `%20` instead of `+`, so `spaceDelimited` gives `ids=1%202`. An empty array with a delimited or `form` `explode: false` style is now omitted, as the exploded form already was, instead of being sent as `ids=` (#341).
-
 
 - A `tracing.endpoint` that is not a plain `host:port`, such as `http://localhost:4318`, `localhost:4318/v1/traces` or a value with spaces or line breaks, now fails the config load with an error that shows the `host:port` form. Such a config started before, but every trace export failed. **Upgrade note:** remove any `http://` or `https://`, path, spaces or line breaks from `tracing.endpoint` (use `tracing.insecure: false` for HTTPS), or the gateway will not start; a rejected reload keeps the running config (#299).
 
