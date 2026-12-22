@@ -52,6 +52,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	baseline := fs.String("baseline", "", "baseline file of tool hashes; created on first run, later scans flag changed tools (rug pulls)")
 	updateBaseline := fs.Bool("update-baseline", false, "with --baseline: re-pin changed tools to their current definition")
 	emitConfig := fs.Bool("emit-config", false, "write an mcpx.yaml that fronts the scanned servers and denies high/critical tools, instead of a report")
+	demo := fs.Bool("demo", false, "scan built-in example tools instead of local configs (no network or child processes)")
 	timeout := fs.Duration("timeout", 45*time.Second, "per-request timeout for each server")
 	concurrency := fs.Int("concurrency", 4, "servers to scan at once")
 	cleanEnv := fs.Bool("clean-env", false, "start stdio servers with only PATH, HOME and their own env entries, not this shell's environment")
@@ -102,6 +103,23 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "mcpx scan: --timeout and --concurrency must be positive")
 		return scanExitError
 	}
+	if *demo && len(paths) > 0 {
+		fmt.Fprintln(stderr, "mcpx scan: --demo cannot be combined with config paths")
+		return scanExitError
+	}
+
+	outOpts := scanOutput{
+		format:        *format,
+		failThreshold: failThreshold,
+		failNever:     failNever,
+		minSeverity:   minSeverity,
+		emitConfig:    *emitConfig,
+		noColor:       *noColor,
+		verbose:       *verbose,
+	}
+	if *demo {
+		return writeScanReport(scan.Demo(version), stdout, stderr, outOpts)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -141,21 +159,36 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return scanExitError
 	}
 
+	return writeScanReport(rep, stdout, stderr, outOpts)
+}
+
+type scanOutput struct {
+	format        string
+	failThreshold scan.Severity
+	failNever     bool
+	minSeverity   scan.Severity
+	emitConfig    bool
+	noColor       bool
+	verbose       bool
+}
+
+func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) int {
 	// WriteText and WriteGatewayConfig do not return errors; record the
 	// first write failure so a truncated config or report is not exit 0.
 	out := &errWriter{w: stdout}
+	var err error
 	switch {
-	case *emitConfig:
+	case o.emitConfig:
 		rep.WriteGatewayConfig(out)
-	case *format == "json":
+	case o.format == "json":
 		err = rep.WriteJSON(out)
-	case *format == "sarif":
+	case o.format == "sarif":
 		err = rep.WriteSARIF(out)
 	default:
 		rep.WriteText(out, scan.TextOptions{
-			Color:       !*noColor && scan.ColorEnabled(stdout),
-			MinSeverity: minSeverity,
-			Verbose:     *verbose,
+			Color:       !o.noColor && scan.ColorEnabled(stdout),
+			MinSeverity: o.minSeverity,
+			Verbose:     o.verbose,
 		})
 	}
 	if err == nil {
@@ -171,7 +204,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	incomplete := ""
 	switch failed, checked := scanCoverage(rep); {
 	case len(rep.Configs) == 0:
-		incomplete = "no MCP client configs found"
+		incomplete = "no MCP client configs found (run mcpx scan --demo for a sample report)"
 	case brokenConfigs(rep) > 0:
 		incomplete = fmt.Sprintf("%d config file(s) could not be parsed", brokenConfigs(rep))
 	case failed > 0:
@@ -183,7 +216,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "mcpx scan: %s\n", incomplete)
 	}
 
-	if !failNever && rep.Worst() >= failThreshold { // Worst is -1 with no findings
+	if !o.failNever && rep.Worst() >= o.failThreshold { // Worst is -1 with no findings
 		return scanExitFindings
 	}
 	if incomplete != "" {

@@ -111,6 +111,8 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if len(r.Configs) == 0 {
 		fmt.Fprintln(w, "No MCP client configs found. Pass one explicitly:")
 		fmt.Fprintln(w, "  mcpx scan path/to/claude_desktop_config.json")
+		fmt.Fprintln(w, "Or try a built-in demo:")
+		fmt.Fprintln(w, "  mcpx scan --demo")
 		return
 	}
 	fmt.Fprintln(w, p.bold("Configs"))
