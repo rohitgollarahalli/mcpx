@@ -107,6 +107,14 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "mcpx scan: --demo cannot be combined with config paths")
 		return scanExitError
 	}
+	if *demo && *emitConfig {
+		fmt.Fprintln(stderr, "mcpx scan: --demo cannot be combined with --emit-config")
+		return scanExitError
+	}
+	if *demo && *baseline != "" {
+		fmt.Fprintln(stderr, "mcpx scan: --demo cannot be combined with --baseline")
+		return scanExitError
+	}
 
 	outOpts := scanOutput{
 		format:        *format,

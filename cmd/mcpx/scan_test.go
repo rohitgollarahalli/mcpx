@@ -112,6 +112,13 @@ func TestRunScanDemo(t *testing.T) {
 	if code, _, stderr := run("--demo", "mcp.json"); code != scanExitError {
 		t.Errorf("--demo mcp.json: exit %d, want %d (stderr: %s)", code, scanExitError, stderr)
 	}
+	if code, _, stderr := run("--demo", "--emit-config"); code != scanExitError || !strings.Contains(stderr, "--emit-config") {
+		t.Errorf("--demo --emit-config: exit %d, want %d (stderr: %q)", code, scanExitError, stderr)
+	}
+	bl := filepath.Join(t.TempDir(), "baseline.json")
+	if code, _, stderr := run("--demo", "--baseline", bl); code != scanExitError || !strings.Contains(stderr, "--baseline") {
+		t.Errorf("--demo --baseline: exit %d, want %d (stderr: %q)", code, scanExitError, stderr)
+	}
 }
 
 func TestRunScanNoConfigsMentionsDemo(t *testing.T) {
