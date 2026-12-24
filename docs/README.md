@@ -10,6 +10,7 @@ Start with the [README](../README.md) to scan your MCP servers, then [Install](i
 | [Configuration](configuration.md) | The config file, flags, reloading, auth, secrets, TLS, rate limits, CORS, circuit breaker, cache |
 | [Policy and tool integrity](policy.md) | Allow and deny lists, argument rules, per-client policies, tool pinning |
 | [Transports and size limits](transports.md) | Streaming, stdio servers, OpenAPI backends, request and reply limits |
+| [Reason codes](reason-codes.md) | HTTP status codes, JSON-RPC codes, trigger conditions, and example requests |
 | [Observability](observability.md) | Metrics, Grafana, tracing, health checks, audit log |
 | [Suggest allow_tools](suggest.md) | `mcpx suggest`: build an `allow_tools` list from the audit log |
 | [Scanning](scanning.md) | `mcpx scan` and its flags and the GitHub Action |
