@@ -86,7 +86,7 @@ func TestRunScanDemo(t *testing.T) {
 	if stderr != "" {
 		t.Errorf("--demo: unexpected stderr: %q", stderr)
 	}
-	for _, want := range []string{"hidden-unicode", "read_note", "get_weather"} {
+	for _, want := range []string{"hidden-unicode", "read_note", "get_weather", "1 critical, 3 high"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("--demo: output missing %q:\n%s", want, text)
 		}
@@ -103,10 +103,16 @@ func TestRunScanDemo(t *testing.T) {
 	var rep struct {
 		Findings []struct {
 			Rule string `json:"rule"`
+			Tool string `json:"tool"`
 		} `json:"findings"`
 	}
 	if err := json.Unmarshal([]byte(js), &rep); err != nil || len(rep.Findings) == 0 {
 		t.Errorf("--demo --format json: err=%v findings=%d\n%s", err, len(rep.Findings), js)
+	}
+	for _, f := range rep.Findings {
+		if f.Tool == "add" {
+			t.Errorf("--demo --format json: unexpected finding for add: %+v", f)
+		}
 	}
 
 	if code, _, stderr := run("--demo", "mcp.json"); code != scanExitError {
