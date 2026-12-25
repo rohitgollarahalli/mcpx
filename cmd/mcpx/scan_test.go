@@ -91,6 +91,9 @@ func TestRunScanDemo(t *testing.T) {
 			t.Errorf("--demo: output missing %q:\n%s", want, text)
 		}
 	}
+	if strings.Contains(text, "Next:") {
+		t.Errorf("--demo: output unexpectedly contains Next block:\n%s", text)
+	}
 
 	if code, _, stderr := run("--demo", "--fail-on", "none"); code != scanExitOK {
 		t.Errorf("--demo --fail-on none: exit %d, want %d (stderr: %s)", code, scanExitOK, stderr)

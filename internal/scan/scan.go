@@ -76,6 +76,7 @@ type Report struct {
 	Servers         []ServerResult `json:"servers"`
 	Findings        []Finding      `json:"findings"`
 	BaselineCreated bool           `json:"baselineCreated,omitempty"`
+	Demo            bool           `json:"-"`
 }
 
 // Run discovers servers, fetches their tools, and analyzes them.

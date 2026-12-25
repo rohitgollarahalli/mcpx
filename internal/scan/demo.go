@@ -73,6 +73,7 @@ func Demo(version string) *Report {
 		}},
 		Servers:  results,
 		Findings: Analyze(results),
+		Demo:     true,
 	}
 }
 
