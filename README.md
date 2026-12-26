@@ -24,6 +24,12 @@ curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install
 <summary>The same output as text (first server, plus the summary)</summary>
 
 ```
+Context cost
+  server                    tools      bytes    ~tokens
+  notes                         2        473        118
+  utils                         5       1075        268
+  2 servers, 7 tools: ~387 tokens of tool definitions per request
+
   notes  stdio · go run ./examples/poisoned-mcp -persona notes  2 tools
      4 issues
      HIGH     prompt-injection  serverInstructions
@@ -48,6 +54,7 @@ Summary  2 servers, 7 tools inspected — 1 critical, 4 high, 2 medium, 2 info
 - Connects to each one the way your client does and reads every tool definition: descriptions, parameter schemas and server instructions.
 - Checks them against 15 fixed rules and prints what is wrong and how to fix it.
 - Never calls a tool. A scan does start your stdio servers, as your client would, so only scan configs you would run anyway.
+- Reports the context cost of tool definitions: per-server tool count, the size of the `tools/list` result in bytes, a rough token estimate (`bytes / 4`), and the five longest descriptions across all servers.
 
 A clean scan is not proof that a server is safe ([limits](docs/limits.md)).
 

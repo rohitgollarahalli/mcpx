@@ -61,22 +61,42 @@ type Options struct {
 // ServerResult is the outcome of scanning one server.
 type ServerResult struct {
 	Server
-	ServerName   string            `json:"serverName,omitempty"`
-	Version      string            `json:"serverVersion,omitempty"`
-	Tools        []string          `json:"tools"`
-	Error        string            `json:"error,omitempty"`
-	Instructions string            `json:"-"`
-	rawTools     []json.RawMessage // tool definitions as advertised
+	ServerName      string            `json:"serverName,omitempty"`
+	Version         string            `json:"serverVersion,omitempty"`
+	Tools           []string          `json:"tools"`
+	Error           string            `json:"error,omitempty"`
+	Instructions    string            `json:"-"`
+	ContextBytes    int64             `json:"contextBytes"`
+	EstimatedTokens int               `json:"estimatedTokens"`
+	rawTools        []json.RawMessage // tool definitions as advertised
+}
+
+// ContextCost is the estimated context cost of all scanned servers.
+type ContextCost struct {
+	Servers         int   `json:"servers"`
+	Tools           int   `json:"tools"`
+	Bytes           int64 `json:"bytes"`
+	EstimatedTokens int   `json:"estimatedTokens"`
+	Unmeasured      int   `json:"unmeasured"`
+}
+
+// LongestDescription is one of the tools with the longest description.
+type LongestDescription struct {
+	Server           string `json:"server"`
+	Tool             string `json:"tool"`
+	DescriptionBytes int    `json:"descriptionBytes"`
 }
 
 // Report is the full result of a scan.
 type Report struct {
-	Version         string         `json:"version"`
-	Configs         []ConfigFile   `json:"configs"`
-	Servers         []ServerResult `json:"servers"`
-	Findings        []Finding      `json:"findings"`
-	BaselineCreated bool           `json:"baselineCreated,omitempty"`
-	Demo            bool           `json:"-"`
+	Version             string               `json:"version"`
+	Configs             []ConfigFile         `json:"configs"`
+	Servers             []ServerResult       `json:"servers"`
+	Findings            []Finding            `json:"findings"`
+	BaselineCreated     bool                 `json:"baselineCreated,omitempty"`
+	Demo                bool                 `json:"-"`
+	ContextCost         *ContextCost         `json:"contextCost,omitempty"`
+	LongestDescriptions []LongestDescription `json:"longestDescriptions,omitempty"`
 }
 
 // Run discovers servers, fetches their tools, and analyzes them.
@@ -126,12 +146,21 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				if inv != nil {
 					r.ServerName, r.Version, r.Instructions = inv.ServerName, inv.Version, inv.Instructions
 					r.rawTools = inv.Tools
+					if len(inv.Tools) > 0 {
+						r.ContextBytes = inv.ToolsBytes
+						r.EstimatedTokens = int(inv.ToolsBytes / 4)
+					} else {
+						r.ContextBytes = 0
+						r.EstimatedTokens = 0
+					}
 					for _, t := range inv.Tools {
 						r.Tools = append(r.Tools, mcp.ToolName(t))
 					}
 				}
 				if err != nil {
 					r.Error = s.redactError(err.Error())
+					r.ContextBytes = 0
+					r.EstimatedTokens = 0
 				}
 			}
 			results[i] = r
@@ -145,6 +174,33 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	wg.Wait()
 
 	rep := &Report{Version: opts.Version, Configs: configs, Servers: results}
+	var totalBytes int64
+	var totalTools int
+	var contextServers int
+	var unmeasured int
+	for _, s := range results {
+		if s.Skip != "" {
+			continue
+		}
+		if s.Error != "" {
+			unmeasured++
+			continue
+		}
+		if len(s.Tools) == 0 {
+			continue
+		}
+		totalBytes += s.ContextBytes
+		totalTools += len(s.Tools)
+		contextServers++
+	}
+	rep.ContextCost = &ContextCost{
+		Servers:         contextServers,
+		Tools:           totalTools,
+		Bytes:           totalBytes,
+		EstimatedTokens: int(totalBytes / 4),
+		Unmeasured:      unmeasured,
+	}
+	rep.LongestDescriptions = computeLongestDescriptions(results)
 	rep.Findings = Analyze(results)
 
 	// A cancelled scan has cut-off results; pinning them would corrupt the
@@ -196,6 +252,47 @@ func Analyze(results []ServerResult) []Finding {
 	out = append(out, cross...)
 	sortFindings(out)
 	return out
+}
+
+func computeLongestDescriptions(results []ServerResult) []LongestDescription {
+	var cands []LongestDescription
+	for _, s := range results {
+		if s.Error != "" {
+			continue
+		}
+		for _, raw := range s.rawTools {
+			var t struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			}
+			_ = json.Unmarshal(raw, &t)
+			tool := t.Name
+			if tool == "" {
+				tool = mcp.ToolName(raw)
+			}
+			cands = append(cands, LongestDescription{
+				Server:           s.Name,
+				Tool:             tool,
+				DescriptionBytes: len(t.Description),
+			})
+		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].DescriptionBytes != cands[j].DescriptionBytes {
+			return cands[i].DescriptionBytes > cands[j].DescriptionBytes
+		}
+		if cands[i].Server != cands[j].Server {
+			return cands[i].Server < cands[j].Server
+		}
+		return cands[i].Tool < cands[j].Tool
+	})
+	if len(cands) > 5 {
+		cands = cands[:5]
+	}
+	if cands == nil {
+		cands = []LongestDescription{}
+	}
+	return cands
 }
 
 func sortFindings(f []Finding) {
@@ -384,3 +481,6 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
+
+// estimateTokens is the rough token estimate for a byte count (bytes / 4).
+func estimateTokens(b int64) int { return int(b / 4) }

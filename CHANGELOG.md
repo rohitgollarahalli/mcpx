@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mcpx scan` reports the context cost of tool definitions: per server, tool count, the size of the `tools/list` result in bytes, and a rough token estimate (bytes / 4); it also lists the five longest descriptions across all servers. Text output adds a summary line and a per-server table, and JSON adds the same numbers as fields. Partial servers can now contribute findings. (#309).
+
 - `mcpx -validate` checks a config file and exits without starting the gateway. It loads the config, checks the listen address without binding it, then builds the gateway and opens the audit log as a reload does. The listen check runs before the audit log is opened, so a bad listen value leaves no audit file. It can't tell whether the address can actually be bound (#86).
 
 ### Security

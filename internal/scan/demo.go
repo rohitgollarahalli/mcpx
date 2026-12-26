@@ -46,6 +46,8 @@ func Demo(version string) *Report {
 		}),
 	}
 
+	toolsList, _ := json.Marshal(map[string]any{"tools": rawTools})
+	toolsBytes := compactResultSize(toolsList)
 	names := make([]string, len(rawTools))
 	for i, raw := range rawTools {
 		names[i] = mcp.ToolName(raw)
@@ -58,10 +60,12 @@ func Demo(version string) *Report {
 			Source:    "demo",
 			Transport: "stdio",
 		},
-		ServerName: "demo-mcp",
-		Version:    "0.0.1",
-		Tools:      names,
-		rawTools:   rawTools,
+		ServerName:      "demo-mcp",
+		Version:         "0.0.1",
+		Tools:           names,
+		rawTools:        rawTools,
+		ContextBytes:    toolsBytes,
+		EstimatedTokens: estimateTokens(toolsBytes),
 	}}
 
 	return &Report{
@@ -71,9 +75,11 @@ func Demo(version string) *Report {
 			Client:  "built-in",
 			Servers: 1,
 		}},
-		Servers:  results,
-		Findings: Analyze(results),
-		Demo:     true,
+		Servers:             results,
+		Findings:            Analyze(results),
+		Demo:                true,
+		ContextCost:         &ContextCost{Servers: 1, Tools: len(rawTools), Bytes: toolsBytes, EstimatedTokens: estimateTokens(toolsBytes)},
+		LongestDescriptions: computeLongestDescriptions(results),
 	}
 }
 

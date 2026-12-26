@@ -130,6 +130,55 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	}
 	fmt.Fprintln(w)
 
+	showCost := false
+	if r.ContextCost != nil && r.ContextCost.Bytes > 0 {
+		showCost = true
+	} else {
+		for _, s := range r.Servers {
+			if len(s.Tools) > 0 && s.ContextBytes > 0 {
+				showCost = true
+				break
+			}
+		}
+	}
+	if showCost {
+		fmt.Fprintln(w, p.bold("Context cost"))
+		fmt.Fprintf(w, "  %-24s %6s %10s %10s\n", "server", "tools", "bytes", "~tokens")
+		for _, s := range r.Servers {
+			if len(s.Tools) == 0 || s.Error != "" {
+				continue
+			}
+			fmt.Fprintf(w, "  %-24s %6d %10d %10s\n", clipName(SafeText(s.Name), 24), len(s.Tools), s.ContextBytes, formatTokens(int(s.ContextBytes/4)))
+		}
+		var total int64
+		var servers, tools int
+		if r.ContextCost != nil {
+			total = r.ContextCost.Bytes
+			servers = r.ContextCost.Servers
+			tools = r.ContextCost.Tools
+		} else {
+			for _, s := range r.Servers {
+				if len(s.Tools) == 0 || s.Error != "" {
+					continue
+				}
+				total += s.ContextBytes
+				servers++
+				tools += len(s.Tools)
+			}
+		}
+		fmt.Fprintf(w, "  %s, %s: ~%s tokens of tool definitions per request\n", plural(servers, "server"), plural(tools, "tool"), formatTokens(int(total/4)))
+		if r.ContextCost != nil && r.ContextCost.Unmeasured > 0 {
+			fmt.Fprintf(w, "  %s not measured\n", plural(r.ContextCost.Unmeasured, "server"))
+		}
+		if ld := r.LongestDescriptions; len(ld) > 0 {
+			fmt.Fprintln(w, p.dim("  longest descriptions:"))
+			for _, d := range ld {
+				fmt.Fprintf(w, "    %s/%s: %s\n", clipDots(SafeText(d.Server), 64), clipDots(SafeText(d.Tool), 64), plural(d.DescriptionBytes, "byte"))
+			}
+		}
+		fmt.Fprintln(w)
+	}
+
 	byServer := map[string][]Finding{}
 	for _, f := range r.Findings {
 		byServer[f.Server] = append(byServer[f.Server], f)
@@ -306,6 +355,16 @@ func countAtLeast(fs []Finding, min Severity) int {
 	return n
 }
 
+func formatTokens(n int) string {
+	if n >= 999500 {
+		return fmt.Sprintf("%.1fM", float64(n)/1000000.0)
+	}
+	if n >= 1000 {
+		return fmt.Sprintf("%.0fK", float64(n)/1000.0)
+	}
+	return strconv.Itoa(n)
+}
+
 func plural(n int, word string) string {
 	if n == 1 {
 		return "1 " + word
@@ -476,4 +535,30 @@ func writeSecretMap(w io.Writer, key string, m map[string]string) {
 		}
 		fmt.Fprintf(w, "      %s: %s\n", strconv.Quote(k), strconv.Quote("${env:"+envName+"}"))
 	}
+}
+
+// clipName truncates a display name to at most width runes, appending an
+// ellipsis when it does not fit, so report columns stay aligned.
+func clipName(s string, width int) string {
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width <= 1 {
+		return "…"
+	}
+	return string(r[:width-1]) + "…"
+}
+
+// clipDots truncates s to at most width runes, appending "..." when it does
+// not fit, so very long tool names cannot flood the report.
+func clipDots(s string, width int) string {
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width <= 3 {
+		return "..."[:width]
+	}
+	return string(r[:width-3]) + "..."
 }

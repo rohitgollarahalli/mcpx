@@ -27,6 +27,22 @@ No Go toolchain? Use the install script, which downloads the release binary for 
 Output of `mcpx scan examples/scan/mcp.json` (the demo servers below), as printed by the text report:
 
 ```
+Configs
+
+  •  examples/scan/mcp.json (config, 2 servers)
+
+Context cost
+  server                    tools      bytes    ~tokens
+  notes                         2        473        118
+  utils                         5       1075        268
+  2 servers, 7 tools: ~387 tokens of tool definitions per request
+  longest descriptions:
+    utils/get_weather: 336 bytes
+    notes/create_note: 169 bytes
+    notes/echo: 50 bytes
+    utils/run_shell_command: 32 bytes
+    utils/send_email: 29 bytes
+
 Servers
 
   notes  stdio · go run ./examples/poisoned-mcp -persona notes  2 tools
@@ -58,6 +74,9 @@ Servers
 
 Summary  2 servers, 7 tools inspected — 1 critical, 4 high, 2 medium, 2 info
 ```
+
+
+Context cost is also reported by `--format json`: each server has `contextBytes` and `estimatedTokens`; the top level has `contextCost` with `servers`, `tools`, `bytes`, `estimatedTokens`, `unmeasured`, and `longestDescriptions` with `server`, `tool`, `descriptionBytes`. `bytes` is the sum of the compact re-encoded `tools/list` result sizes of the servers shown in the table (not the raw wire bytes); servers that could not be scanned, or scanned only in part, are excluded from the table and the total and counted in `unmeasured`. Token counts use bytes / 4. Token display rounds: under 1,000 exact, 1,000-999,499 as K (nearest thousand), 1,000,000 and above as M with one decimal.
 
 Try it on the bundled malicious demo servers: `go run ./cmd/mcpx scan examples/scan/mcp.json`
 
