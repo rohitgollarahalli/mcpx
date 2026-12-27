@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `mcpx -validate` checks a config file and exits without starting the gateway. It loads the config, checks the listen address without binding it, then builds the gateway and opens the audit log as a reload does. The listen check runs before the audit log is opened, so a bad listen value leaves no audit file. It can't tell whether the address can actually be bound (#86).
 
+- A documentation site built with Zensical, with one page for each `mcpx scan` rule (#66).
+
 ### Security
 
 - Build the Docker image from source with Go 1.27.5, picking up security fixes in `net/http`, `mime/multipart` and `encoding/json`. Only images you build yourself from the Dockerfile in 0.5.0 and earlier are affected; the release binaries and the GHCR image were already built with 1.27.5 (#291).
