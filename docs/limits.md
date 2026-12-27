@@ -1,6 +1,6 @@
 # Status and limits
 
-mcpx is a 0.x project, and defaults can still change between releases: 0.4.0 tightened several (see the [CHANGELOG](../CHANGELOG.md) intro for 0.4.0 and "Upgrading from 0.3.x"). These are the limits to know before you rely on mcpx:
+mcpx is a 0.x project, and defaults can still change between releases: 0.4.0 tightened several (see the [CHANGELOG](https://github.com/rohitgollarahalli/mcpx/blob/main/CHANGELOG.md) intro for 0.4.0 and "Upgrading from 0.3.x"). These are the limits to know before you rely on mcpx:
 
 - **No sandboxing.** mcpx is a network gateway, not a runtime. It does not isolate or sandbox your MCP servers ([security model](security-model.md#non-goals-by-design)). A stdio server runs as a child process of mcpx and by default gets mcpx's whole environment; set `inherit_env: false` to change that ([configuration](configuration.md#stdio-child-environment)).
 - **A clean scan is not proof.** `mcpx scan` flags suspicious tool definitions with fixed rules, so a clean result does not mean a server is safe ([security model](security-model.md#non-goals-by-design)).

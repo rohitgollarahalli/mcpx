@@ -123,7 +123,7 @@ Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `
 ## Scan your MCP configs in CI
 
 Add `.github/workflows/mcpx-scan.yml` to your repository (also kept, and
-linted, as [examples/ci/mcpx-scan.yml](../examples/ci/mcpx-scan.yml)). Findings show
+linted, as [examples/ci/mcpx-scan.yml](https://github.com/rohitgollarahalli/mcpx/blob/main/examples/ci/mcpx-scan.yml)). Findings show
 up in the Security tab (code scanning), and the job fails when a finding is at
 or above `fail-on`.
 

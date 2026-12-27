@@ -54,7 +54,7 @@ Run `mcpx --help` (or `mcpx help`) to list the commands and gateway flags.
 
 On this first run the gateway logs a warning that auth is off and there is no Host check, so a web page could reach it through DNS rebinding. That is expected for a local demo; step 4 turns auth on, and [Host check](configuration.md#host-check-dns-rebinding) explains `allowed_hosts`.
 
-[`examples/demo.yaml`](../examples/demo.yaml) forwards `/mcp/demo` to the mock and denies `dangerous_delete`.
+[`examples/demo.yaml`](https://github.com/rohitgollarahalli/mcpx/blob/main/examples/demo.yaml) forwards `/mcp/demo` to the mock and denies `dangerous_delete`.
 
 **3. Talk to the mock through the gateway.** In a second terminal. A real client starts with `initialize`; the mock does not require it, but it works the same way:
 
@@ -185,7 +185,7 @@ inspection:
   tool_results: warn                 # off | warn | enforce: scan tools/call replies for hidden text and injection phrases
 ```
 
-`${env:NAME}` reads an environment variable, and mcpx refuses to start if it is unset, so export `MCPX_TOKEN` and `GITHUB_TOKEN` first. The full example, every setting and the `-c`, `-watch` and `SIGHUP` options are in [Configuration](configuration.md). The repository's [`mcpx.yaml`](../mcpx.yaml) is a commented reference, and [`examples/`](../examples/) has more configs.
+`${env:NAME}` reads an environment variable, and mcpx refuses to start if it is unset, so export `MCPX_TOKEN` and `GITHUB_TOKEN` first. The full example, every setting and the `-c`, `-watch` and `SIGHUP` options are in [Configuration](configuration.md). The repository's [`mcpx.yaml`](https://github.com/rohitgollarahalli/mcpx/blob/main/mcpx.yaml) is a commented reference, and [`examples/`](https://github.com/rohitgollarahalli/mcpx/tree/main/examples/) has more configs.
 
 The gateway serves these endpoints:
 
@@ -197,4 +197,4 @@ The gateway serves these endpoints:
 | `GET /metrics` | Prometheus metrics |
 | `GET /.well-known/oauth-protected-resource` | RFC 9728 metadata (only when `auth.type: oauth`) |
 
-By default only `/mcp/` requires credentials: `/health`, `/servers` and `/metrics` are open, so keep them off the public network or set `ops.require_auth: true` to put them behind the same auth (see [Configuration](configuration.md#protecting-health-servers-and-metrics)). The audit `client_ip` is the peer address without the port. Behind a load balancer, set `trusted_proxies` so it is read from `X-Forwarded-For` instead (see [Configuration](configuration.md#client-ip-behind-a-proxy)); the `Forwarded` header is not supported. To scrape `/metrics` with credentials, see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml).
+By default only `/mcp/` requires credentials: `/health`, `/servers` and `/metrics` are open, so keep them off the public network or set `ops.require_auth: true` to put them behind the same auth (see [Configuration](configuration.md#protecting-health-servers-and-metrics)). The audit `client_ip` is the peer address without the port. Behind a load balancer, set `trusted_proxies` so it is read from `X-Forwarded-For` instead (see [Configuration](configuration.md#client-ip-behind-a-proxy)); the `Forwarded` header is not supported. To scrape `/metrics` with credentials, see [`deploy/prometheus/prometheus.yml`](https://github.com/rohitgollarahalli/mcpx/blob/main/deploy/prometheus/prometheus.yml).

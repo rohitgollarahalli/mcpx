@@ -80,7 +80,7 @@ cache:
   default_ttl: 60s
 ```
 
-The repository's own [`mcpx.yaml`](../mcpx.yaml) is a longer, commented version. More examples are in [`examples/`](../examples/).
+The repository's own [`mcpx.yaml`](https://github.com/rohitgollarahalli/mcpx/blob/main/mcpx.yaml) is a longer, commented version. More examples are in [`examples/`](https://github.com/rohitgollarahalli/mcpx/tree/main/examples/).
 
 ## Running and reloading
 
@@ -159,7 +159,7 @@ ops:
   require_auth: true     # default false
 ```
 
-With it on, the three endpoints use the same check as `/mcp/` and work with `bearer`, `api_key` and `oauth`: no credentials gives `401`, valid credentials give `200`. The config is rejected unless `auth.enabled` is true and `auth.type` is not `none`. The Origin and Host checks still run first. The OAuth metadata endpoints, both `/.well-known/oauth-protected-resource` and the resource-specific path, remain accessible without credentials, because clients read them before they have a token. Failed attempts count in `mcpx_auth_failures_total`. `/health` needs the credential too, so a container or load balancer probe that cannot send a header will fail: keep it open, or probe a different way. Any named client in `auth.clients` can read the endpoints; there is no separate ops credential. The setting applies on reload. Scrape config for Prometheus is in [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml).
+With it on, the three endpoints use the same check as `/mcp/` and work with `bearer`, `api_key` and `oauth`: no credentials gives `401`, valid credentials give `200`. The config is rejected unless `auth.enabled` is true and `auth.type` is not `none`. The Origin and Host checks still run first. The OAuth metadata endpoints, both `/.well-known/oauth-protected-resource` and the resource-specific path, remain accessible without credentials, because clients read them before they have a token. Failed attempts count in `mcpx_auth_failures_total`. `/health` needs the credential too, so a container or load balancer probe that cannot send a header will fail: keep it open, or probe a different way. Any named client in `auth.clients` can read the endpoints; there is no separate ops credential. The setting applies on reload. Scrape config for Prometheus is in [`deploy/prometheus/prometheus.yml`](https://github.com/rohitgollarahalli/mcpx/blob/main/deploy/prometheus/prometheus.yml).
 
 ## Secret Injection
 

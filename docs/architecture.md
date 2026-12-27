@@ -54,4 +54,4 @@ internal/
 └── cors/                   CORS middleware for browser clients
 ```
 
-Package descriptions come from each package's doc comment. The policy rules are pinned by language-neutral vectors in [`testdata/conformance`](../testdata/conformance/README.md).
+Package descriptions come from each package's doc comment. The policy rules are pinned by language-neutral vectors in [`testdata/conformance`](https://github.com/rohitgollarahalli/mcpx/blob/main/testdata/conformance/README.md).

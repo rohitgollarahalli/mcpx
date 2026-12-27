@@ -4,7 +4,7 @@ mcpx exposes metrics, traces, health checks and an audit log.
 
 ## Prometheus Metrics
 
-`GET /metrics` exposes request counts, latencies, tool usage, policy decisions, auth failures and rate-limit hits in the Prometheus text format. Any Prometheus-compatible system can scrape it. The endpoint does not require credentials by default, so keep it off the public network, or set `ops.require_auth: true` to put it behind the gateway auth and have Prometheus send a bearer token (see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml)).
+`GET /metrics` exposes request counts, latencies, tool usage, policy decisions, auth failures and rate-limit hits in the Prometheus text format. Any Prometheus-compatible system can scrape it. The endpoint does not require credentials by default, so keep it off the public network, or set `ops.require_auth: true` to put it behind the gateway auth and have Prometheus send a bearer token (see [`deploy/prometheus/prometheus.yml`](https://github.com/rohitgollarahalli/mcpx/blob/main/deploy/prometheus/prometheus.yml)).
 
 ```
 mcpx_info{version="0.5.0",commit="abc1234"} 1
@@ -31,18 +31,18 @@ mcpx_dlp_findings_total{server="docs",direction="result",rule="aws_access_key_id
 
 Dashboards that list or filter by tool will now show `other` as one more entry. Calls refused as `tool_not_pinned` used to be missing from `mcpx_tool_calls_total`; they now appear as `tool="other",decision="deny"`, so deny-rate panels can rise when clients probe unknown names.
 
-**Grafana dashboard.** A ready-made dashboard ships in [`deploy/grafana/dashboards/mcpx.json`](../deploy/grafana/dashboards/mcpx.json): request rate, 5xx ratio, p50/p95/p99 latency, allow-vs-deny policy decisions, top and denied tools (per client), auth failures, rate-limit hits, circuit-breaker state, and cache hit ratio, all filterable by server. To see it running against the demo:
+**Grafana dashboard.** A ready-made dashboard ships in [`deploy/grafana/dashboards/mcpx.json`](https://github.com/rohitgollarahalli/mcpx/blob/main/deploy/grafana/dashboards/mcpx.json): request rate, 5xx ratio, p50/p95/p99 latency, allow-vs-deny policy decisions, top and denied tools (per client), auth failures, rate-limit hits, circuit-breaker state, and cache hit ratio, all filterable by server. To see it running against the demo:
 
 ```bash
 docker compose --profile observability up --build
 open http://localhost:3000        # Grafana, dashboard pre-loaded (admin/admin to edit)
 ```
 
-Already running Prometheus + Grafana? Point Prometheus at mcpx's `/metrics` (see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml)), then import the JSON via **Dashboards → New → Import** and pick your Prometheus datasource. A unit test fails if a panel queries a metric the gateway no longer exposes, so the dashboard can't silently rot.
+Already running Prometheus + Grafana? Point Prometheus at mcpx's `/metrics` (see [`deploy/prometheus/prometheus.yml`](https://github.com/rohitgollarahalli/mcpx/blob/main/deploy/prometheus/prometheus.yml)), then import the JSON via **Dashboards → New → Import** and pick your Prometheus datasource. A unit test fails if a panel queries a metric the gateway no longer exposes, so the dashboard can't silently rot.
 
 ## Alerts
 
-Ready-made Prometheus rules ship in [`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml). Thresholds are starting points; tune them for your traffic and latency expectations.
+Ready-made Prometheus rules ship in [`deploy/prometheus/alerts.yml`](https://github.com/rohitgollarahalli/mcpx/blob/main/deploy/prometheus/alerts.yml). Thresholds are starting points; tune them for your traffic and latency expectations.
 
 | Alert | Fires when | Severity |
 |---|---|---|
