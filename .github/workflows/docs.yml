@@ -18,7 +18,7 @@ concurrency:
 jobs:
   # Runs on pull requests too. It has read access only and no Pages token,
   # because building the site runs code named in mkdocs.yml.
-  build:
+  docs-build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -41,7 +41,7 @@ jobs:
   # Publishes only what was merged into main.
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: docs-build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

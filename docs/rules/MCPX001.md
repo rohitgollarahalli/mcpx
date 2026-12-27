@@ -42,7 +42,7 @@ Some invisible characters have honest uses, and these are flagged:
 
 - The zero-width joiner and non-joiner, used in some emoji and in languages such as Persian.
 - Flag emoji such as England's, which are built from tag characters.
-- - Directional isolates (`U+2066` to `U+2069`), such as those around Hebrew or Arabic text. These and the characters `U+202A` to `U+202E` are reported as bidirectional overrides.
+- Directional isolates (`U+2066` to `U+2069`), such as those around Hebrew or Arabic text. These and the characters `U+202A` to `U+202E` are reported as bidirectional overrides.
 
 These are not flagged:
 

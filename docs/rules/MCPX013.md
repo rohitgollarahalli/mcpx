@@ -8,7 +8,7 @@ A tool name that could confuse an app or a person:
 
 - `/` or `\`, or a name that is just `..`
 - control characters, such as a line break
-- Latin letters mixed with look-alike Cyrillic or Greek letters in one word, such as a Cyrillic `а` (`U+0430`) in place of the Latin `a`
+- Latin letters mixed with Cyrillic letters, or with look-alike Greek letters, in one word, such as a Cyrillic `а` (`U+0430`) in place of the Latin `a`
 - fullwidth letters or digits, such as `ａ` (`U+FF41`)
 
 A name written entirely in another script is not flagged.
