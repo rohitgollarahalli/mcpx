@@ -16,7 +16,7 @@ Other ways of starting a server are not checked, for example `npm exec`, `go run
 
 ## Why it matters
 
-Without a fixed version, you don't control which release runs. It may be whatever was newest when the package was first fetched, or the newest one today, and it runs with your user's permissions. A hijacked release would run before any tool is listed.
+Without a fixed version, you don't control which release runs. It may be whatever was newest when the package was first fetched, or the newest one today, and it runs with your user's permissions. A hijacked release could run before any tool is listed.
 
 ## Example
 

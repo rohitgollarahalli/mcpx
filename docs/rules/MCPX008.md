@@ -34,7 +34,7 @@ The relevant part of the output:
 
 Any long run of these characters is flagged, such as a SHA-512 checksum written in hex, or a long web address whose path has only letters, digits and `/`.
 
-A tool icon that is a real image is not flagged, unless it carries a long run of text, such as large metadata.
+A tool icon is not flagged if it decodes as a PNG, JPEG, GIF or WebP image under 1 MiB with little embedded text. PNG, JPEG and GIF images over 16 million pixels are also scanned. Other icons, such as ICO or BMP files, are scanned like any other text, and so is the text inside an SVG.
 
 A passing result is not proof of safety. Encoded text shorter than 120 characters is not flagged.
 
