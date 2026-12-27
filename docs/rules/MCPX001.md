@@ -6,7 +6,7 @@
 
 Invisible characters in a server's `instructions` and in its tool definitions, such as a tool's description. These include Unicode tag characters, variation selectors, bidirectional overrides (which change the direction text is read), and zero-width or filler characters. The server's name and version are not checked.
 
-The gateway can also run this rule on `tools/call` replies (`inspection.tool_results`). Replies may contain up to 8 zero-width joiners and non-joiners, so they are not treated the same as descriptions.
+The gateway can also run this rule on `tools/call` replies (`inspection.tool_results`). Each text in a reply may contain up to 8 zero-width joiners and non-joiners (counted together), so replies are not treated the same as descriptions.
 
 ## Why it matters
 
@@ -42,13 +42,13 @@ Some invisible characters have honest uses, and these are flagged:
 
 - The zero-width joiner and non-joiner, used in some emoji and in languages such as Persian.
 - Flag emoji such as England's, which are built from tag characters.
-- Right-to-left isolates around Hebrew or Arabic text, which are reported as bidirectional overrides.
+- - Directional isolates (`U+2066` to `U+2069`), such as those around Hebrew or Arabic text. These and the characters `U+202A` to `U+202E` are reported as bidirectional overrides.
 
 These are not flagged:
 
 - A single variation selector in the range `U+FE00` to `U+FE0F`, such as the one that follows some emoji.
 - A byte order mark (`U+FEFF`) at the very start of a field, if it is the only one.
-- A single variation selector in the range `U+E0100` to `U+E01EF` after an ideographic base (a Han character, such as a Chinese character or Japanese kanji), as long as the text hidden this way is under 8 printable characters in total.
+- A single variation selector in the range `U+E0100` to `U+E01EF` after an ideographic base (a Han character, such as a Chinese character or Japanese kanji), as long as the text hidden this way is under 8 printable characters in a single field.
 
 A single selector in that second range after hiragana, katakana or Hangul is flagged.
 
