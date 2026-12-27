@@ -6,7 +6,7 @@
 
 An unbroken run of 120 or more characters that looks like base64 or hex (letters, digits, `+` and `/`), in a server's `instructions` or in its tool definitions.
 
-The gateway can also run this rule on `tools/call` replies (`inspection.tool_results`).
+The gateway can also run this rule on `tools/call` replies (`inspection.tool_results`). In replies, base64 image and audio data, and binary file attachments, are not checked.
 
 ## Why it matters
 
@@ -34,7 +34,7 @@ The relevant part of the output:
 
 Any long run of these characters is flagged, such as a SHA-512 checksum written in hex, or a long web address whose path has only letters, digits and `/`.
 
-A tool icon is not flagged if it decodes as a PNG, JPEG, GIF or WebP image under 1 MiB with little embedded text. PNG, JPEG and GIF images over 16 million pixels are also scanned. Other icons, such as ICO or BMP files, are scanned like any other text, and so is the text inside an SVG.
+A tool icon is not flagged if its `src` value is at most 1 MiB and it is a PNG, JPEG or GIF image that decodes, or a well-formed WebP file, with little embedded text. PNG, JPEG and GIF images over 16 million pixels are still scanned. Other icons, such as ICO or BMP files, are scanned like any other text, and so is the text inside an SVG.
 
 A passing result is not proof of safety. Encoded text shorter than 120 characters is not flagged.
 
