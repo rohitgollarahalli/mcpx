@@ -34,6 +34,13 @@ make secrets                 # gitleaks over the git history
 make fuzz                    # short fuzz run of the JSON-RPC and config parsers
 ```
 
+### Building the docs locally
+
+```bash
+pip install -r requirements-docs.txt
+zensical serve
+```
+
 ## Project Structure
 
 `cmd/mcpx` holds the CLI and the middleware chain. Everything else is a package under `internal/`. [docs/architecture.md](docs/architecture.md) lists every package and the order a request passes through them. Documentation lives in `README.md` and `docs/`.
