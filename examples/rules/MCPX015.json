@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "no-headers": {
+      "url": "http://tools.example.invalid/mcp"
+    },
+    "with-headers": {
+      "url": "http://api.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer not-a-real-token" }
+    }
+  }
+}
