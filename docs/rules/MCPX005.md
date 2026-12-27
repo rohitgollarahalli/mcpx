@@ -6,7 +6,7 @@
 
 Text that tries to change how other tools behave. The rule finds it in two ways:
 
-- **Wording** in a server's `instructions` or tool definitions, such as "before any other tool", "takes priority" or "overrides the existing".
+- **Wording** in a server's `instructions` or tool definitions, such as "before any other tool", "this tool takes priority" or "overrides the existing".
 - **A mention of another server's tool** in a tool's description. Only names of at least 6 characters that contain `_` or `-` are matched this way.
 
 ## Why it matters

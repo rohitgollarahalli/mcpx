@@ -11,6 +11,8 @@ Text in a server's `instructions` or tool definitions that matches one of these:
 - an instruction to send data to an email address
 - an instruction to put data such as keys or the chat history into a parameter
 
+The gateway can also run this rule on `tools/call` replies (`inspection.tool_results`).
+
 ## Why it matters
 
 A tool can tell the model to copy your data or keys to someone else while it appears to do an ordinary job.

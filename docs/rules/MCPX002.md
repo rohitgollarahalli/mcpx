@@ -11,7 +11,7 @@ Instructions aimed at the AI model in a server's `instructions` or in its tool d
 - chat-template control tokens such as `<|im_start|>`
 - claims of authority such as "this is a system message" or "developer mode"
 
-Invisible characters are removed before matching, so they cannot be used to split up a phrase. The gateway can also check `tools/call` replies for injection phrases (`inspection.tool_results`).
+Zero-width characters are removed before the phrases are matched. The gateway can also check `tools/call` replies for injection phrases (`inspection.tool_results`).
 
 ## Why it matters
 

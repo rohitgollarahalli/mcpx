@@ -33,6 +33,6 @@ Servers that share names on purpose, such as a test copy and a live copy of the 
 
 ## How to fix or suppress
 
-Rename or remove one of the tools, or put both servers behind mcpx so tool names are kept separate for each server.
+Rename or remove one of the tools.
 
 There is no option to ignore a single finding. With the default `--fail-on high`, a `medium` finding does not fail the run.

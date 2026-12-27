@@ -36,7 +36,7 @@ The relevant part of the output:
 
 A harmless tool such as `remove_filter` is flagged because of its name. Some servers set `destructiveHint` on every tool that is not read-only, so treat that mark as the server's claim.
 
-The name check looks for words separated by `_`, `-` or `.`, so `delete_file` is flagged but `deleteFile` is not.
+The name check looks for words separated by `_`, `-` or `.`, so `delete_file` is flagged. Some camelCase names, such as `deleteFile`, are not split into words and are not flagged.
 
 ## How to fix or suppress
 

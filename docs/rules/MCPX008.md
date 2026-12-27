@@ -6,6 +6,8 @@
 
 An unbroken run of 120 or more characters that looks like base64 or hex (letters, digits, `+` and `/`), in a server's `instructions` or in its tool definitions.
 
+The gateway can also run this rule on `tools/call` replies (`inspection.tool_results`).
+
 ## Why it matters
 
 A person reviewing the tool can't read encoded text, but a model may be able to decode it.
