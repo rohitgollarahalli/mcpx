@@ -83,6 +83,9 @@ func TestValidateRejectsUnusableBackendURLs(t *testing.T) {
 		"SECRETU:SECRETPW@h/x",
 		"http://SECRETU:SECRETPW/x@h:1/",
 		"http:///SECRETU:SECRETPW@h/",
+		"SECRETPW@host",
+		"tok_SECRETPW",
+		"SECRETPW@host/x",
 		"ftp://SECRETU:SECRETPW@h/x?k=SECRETQ",
 	} {
 		for _, tr := range []string{"", "http", "sse"} {

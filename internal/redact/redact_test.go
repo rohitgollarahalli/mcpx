@@ -164,9 +164,12 @@ func TestConfigURL(t *testing.T) {
 		"http://u:p%40w@h/x#frag",
 		"http://user:pw@h:abc/x?token=x",
 		"http:///user:pw@h",
+		"SECRET@host",
+		"tok_SECRET",
+		"SECRET@host/x",
 	} {
 		got := redact.ConfigURL(raw)
-		for _, bad := range []string{"pw", "pa", "ss", "token", "frag", "user", "p%40w", `p"w`, "u:"} {
+		for _, bad := range []string{"SECRET", "pw", "pa", "ss", "token", "frag", "user", "p%40w", `p"w`, "u:"} {
 			if strings.Contains(got, bad) {
 				t.Errorf("ConfigURL(%q) = %q contains %q", raw, got, bad)
 			}
@@ -207,5 +210,20 @@ func TestParseErrorQuotesAndNil(t *testing.T) {
 	// An escaped quote inside the quoted text.
 	if got := redact.ParseError(errors.New(`bad "p\"wsecret" here`)); strings.Contains(got, "wsecret") {
 		t.Errorf("leaks: %q", got)
+	}
+}
+
+// The reason of a failed request does not quote a piece of the URL.
+func TestErrParseFailureQuotes(t *testing.T) {
+	for _, raw := range []string{"http://h:SECRET", "http://[SECRET]/", "SECRETU:SECRETPW@h/x"} {
+		_, perr := url.Parse(raw) //nolint:staticcheck // invalid on purpose
+		if perr == nil {
+			// A URL that parses but has an unusable scheme, as the client sees it.
+			perr = &url.Error{Op: "Get", URL: raw, Err: errors.New(`unsupported protocol scheme "SECRETU"`)}
+		}
+		got := redact.Err(perr)
+		if strings.Contains(got, "SECRET") {
+			t.Errorf("%q: Err = %q", raw, got)
+		}
 	}
 }

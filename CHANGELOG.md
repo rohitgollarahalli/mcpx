@@ -24,7 +24,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- A configured URL no longer leaks its password, query token or user in an error, on `/servers`, on `/health` or in `-validate`. A URL that does not parse, has no scheme, or has a scheme but no host (`//user:pw@host/x`, `user:pw@host/x`, `http:///u:pw@host`) is never printed: errors give the kind of failure or `<invalid URL>`. Any other URL is shown without userinfo, query and fragment. This covers the OpenAPI base URL, the spec's servers URL, the base URL checks of a fetched spec, the `tls` https check and the OAuth resource errors. A secret in the URL path is not recognised. Config validation now rejects an `http` or `sse` server whose `url` is not an absolute http(s) URL with a host; such a URL could never connect (#368).
+- A configured URL no longer leaks its password, query token or user in an error, on `/servers`, on `/health` or in `-validate`. A URL that does not parse, or has no scheme or no host (`//user:pw@host/x`, `user:pw@host/x`, `pw@host`, `http:///u:pw@host`) is never printed: errors give the kind of failure or `<invalid URL>`, and health errors from a failed request no longer quote text from the URL. Any other URL is shown without userinfo, query and fragment. This covers the OpenAPI base URL, the spec's servers URL, the base URL checks of a fetched spec, the `tls` https check and the OAuth resource errors. A secret in the URL path is not recognised. Config validation now rejects an `http` or `sse` server whose `url` is not an absolute http(s) URL with a host; such a URL could never connect (#368).
 
 ## [0.5.0] - 2026-12-22
 

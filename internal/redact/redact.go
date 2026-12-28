@@ -110,13 +110,22 @@ func InText(s string) string {
 func Err(err error) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		cleaned := &url.Error{Op: ue.Op, URL: safeURL(ue.URL), Err: errors.New(InText(ue.Err.Error()))}
+		cleaned := &url.Error{Op: ue.Op, URL: safeURL(ue.URL), Err: errors.New(strings.TrimSpace(quotedText.ReplaceAllString(InText(ue.Err.Error()), "")))}
 		return cleaned.Error()
 	}
 	return InText(err.Error())
 }
 
-func safeURL(raw string) string { return ConfigURL(raw) }
+// safeURL is the URL of a failed request: a relative redirect target such as
+// "/x?k=v" is allowed, anything that does not parse or is opaque is not.
+func safeURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || (u.Scheme != "" && u.Host == "") {
+		return "<invalid URL>"
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
 
 var quotedText = regexp.MustCompile(`\s*"(?:[^"\\]|\\.)*"`)
 
@@ -148,8 +157,8 @@ func ConfigURL(raw string) string {
 	if err != nil {
 		return "<invalid URL>"
 	}
-	if u.Opaque != "" || (u.Scheme != "" && u.Host == "") {
-		// "user:pw@host" parses with scheme "user"; the rest is kept as is.
+	if u.Opaque != "" || u.Scheme == "" || u.Host == "" {
+		// "user:pw@host" parses with scheme "user", "SECRET@host" as a bare path.
 		return "<invalid URL>"
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
