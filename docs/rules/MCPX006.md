@@ -47,10 +47,10 @@ The first scan trusts what it sees. Check those findings before you rely on the 
 
 ## How to fix or suppress
 
-Read the new definition. If the change is expected, record it as the new baseline and commit the file:
+Read the new definition. If the change is expected, scan the same config again with `--update-baseline`, which accepts every changed tool in that scan, and commit the file:
 
 ```bash
-mcpx scan --baseline FILE --update-baseline
+mcpx scan CONFIG --baseline FILE --update-baseline
 ```
 
 If the change is not expected, remove the server.
