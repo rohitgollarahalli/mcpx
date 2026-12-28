@@ -99,8 +99,8 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 | `--format` | `text` | Output format: `text`, `json` or `sarif` |
 | `--fail-on` | `high` | Exit 1 when a finding is at or above this severity: `info`, `low`, `medium`, `high`, `critical` or `none` |
 | `--min-severity` | `info` | Text output only: hide findings below this severity (they still count in the summary) |
-| `--baseline` | none | Baseline file of tool hashes. Created on the first run; later scans flag changed tools (rug pulls) |
-| `--update-baseline` | off | With `--baseline`: re-pin changed tools to their current definition |
+| `--baseline` | none | Baseline file of tool hashes and per-server sizes (`toolCount`, `bytes`). Created on the first run; later scans flag changed tools (rug pulls) and report size deltas |
+| `--update-baseline` | off | With `--baseline`: re-pin changed tools and update stored sizes to their current definitions |
 | `--emit-config` | off | Write an `mcpx.yaml` that fronts the scanned servers and denies tools with a high or critical finding, instead of a report |
 | `--demo` | off | Scan built-in example tools instead of local configs (no network or child processes) |
 | `--timeout` | `45s` | Per-request timeout for each server |

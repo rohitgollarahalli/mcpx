@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mcpx scan --baseline` stores optional per-server `toolCount` and `bytes` fields and reports size and tool-count deltas in text and JSON (`baselineDelta`) output. Old baselines without sizes still load and show a hint to run with `--update-baseline`. SARIF output is unchanged (#311).
+
 - `mcpx scan` reports the context cost of tool definitions: per server, tool count, the compact re-encoded size in bytes, and a rough token estimate (bytes / 4); it also lists the five longest descriptions across all servers. Text output adds a summary line and a per-server table, and JSON adds the same numbers as fields. SARIF output is unchanged (#309).
 
 - `mcpx -validate` checks a config file and exits without starting the gateway. It loads the config, checks the listen address without binding it, then builds the gateway and opens the audit log as a reload does. The listen check runs before the audit log is opened, so a bad listen value leaves no audit file. It can't tell whether the address can actually be bound (#86).
