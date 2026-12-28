@@ -28,7 +28,11 @@ const scanUsage = `Usage: mcpx scan [flags] [config ...]
 Find the MCP servers configured in Claude Desktop, Claude Code, Cursor,
 VS Code, Windsurf, Gemini CLI, Cline (or in the given config files), list
 their tools, and check every tool definition for poisoning, prompt
-injection, hidden Unicode, exfiltration, shadowing, and rug pulls.
+injection, hidden Unicode, exfiltration, shadowing, and rug pulls. It also
+checks the agent instruction files in the current directory, its parents up
+to the repo root, and your home directory (AGENTS.md, CLAUDE.md, GEMINI.md,
+Cursor rules, Copilot instructions) with the text rules; --no-agent-files
+turns that off.
 
 The scanner runs only the MCP handshake and tools/list; it never calls a
 tool. stdio servers are started the way your client starts them (with
@@ -56,6 +60,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 45*time.Second, "per-request timeout for each server")
 	concurrency := fs.Int("concurrency", 4, "servers to scan at once")
 	cleanEnv := fs.Bool("clean-env", false, "start stdio servers with only PATH, HOME and their own env entries, not this shell's environment")
+	noAgentFiles := fs.Bool("no-agent-files", false, "do not check agent instruction files (AGENTS.md, CLAUDE.md, GEMINI.md, .cursor/rules/*.mdc, .github/copilot-instructions.md, and the user-level ones)")
 	noColor := fs.Bool("no-color", false, "disable colored text output")
 	verbose := fs.Bool("verbose", false, "list every INFO finding and show the stderr lines the scanned servers write (hidden by default)")
 	fs.BoolVar(verbose, "v", false, "shorthand for --verbose")
@@ -143,6 +148,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		UpdateBaseline: *updateBaseline,
 		CleanEnv:       *cleanEnv,
 		Version:        version,
+		NoAgentFiles:   *noAgentFiles,
 	}
 	if *verbose && *format == "text" && !*emitConfig {
 		opts.ChildStderr = stderr

@@ -113,6 +113,10 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		fmt.Fprintln(w, "  mcpx scan path/to/claude_desktop_config.json")
 		fmt.Fprintln(w, "Or try a built-in demo:")
 		fmt.Fprintln(w, "  mcpx scan --demo")
+		if len(r.AgentFiles) > 0 {
+			fmt.Fprintln(w)
+			r.writeAgentFiles(w, p, o, map[string]bool{})
+		}
 		return
 	}
 	fmt.Fprintln(w, p.bold("Configs"))
@@ -181,6 +185,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 
 	byServer := map[string][]Finding{}
 	for _, f := range r.Findings {
+		if f.isAgentFile() {
+			continue // listed under "Agent instruction files"
+		}
 		byServer[f.Server] = append(byServer[f.Server], f)
 	}
 	hidden := 0
@@ -248,6 +255,11 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 			fmt.Fprintf(w, "     %s %s  %s\n", p.sev(SevInfo), p.bold(g.first.Rule), p.dim(where))
 			fmt.Fprintf(w, "              %s\n", SafeText(g.first.Message))
 		}
+	}
+
+	if len(r.AgentFiles) > 0 {
+		fmt.Fprintln(w)
+		hidden += r.writeAgentFiles(w, p, o, shown)
 	}
 
 	// One link per rule that has a finding on show, in rule ID order.
@@ -607,4 +619,44 @@ func clipDots(s string, width int) string {
 		return "..."[:width]
 	}
 	return string(r[:width-3]) + "..."
+}
+
+// isAgentFile reports whether the finding is about an agent instruction
+// file rather than an MCP server.
+func (f Finding) isAgentFile() bool { return f.Server == "" && f.Tool == "" && f.Source != "" }
+
+// writeAgentFiles prints the "Agent instruction files" section and returns
+// how many findings --min-severity hid.
+func (r *Report) writeAgentFiles(w io.Writer, p palette, o TextOptions, shown map[string]bool) (hidden int) {
+	byFile := map[string][]Finding{}
+	for _, f := range r.Findings {
+		if f.isAgentFile() {
+			byFile[f.Source] = append(byFile[f.Source], f)
+		}
+	}
+	fmt.Fprintln(w, p.bold("Agent instruction files"))
+	for _, af := range r.AgentFiles {
+		fs := byFile[af.Path]
+		status := p.green("✓ no issues")
+		switch {
+		case af.Skipped != "":
+			status = p.red("✗ " + SafeText(af.Skipped))
+		case len(fs) > 0:
+			status = p.red(plural(len(fs), "issue"))
+		}
+		fmt.Fprintf(w, "\n  %s  %s\n", p.bold(SafeText(tildify(af.Path))), status)
+		for _, f := range fs {
+			if f.Severity < o.MinSeverity {
+				hidden++
+				continue
+			}
+			shown[f.RuleID] = true
+			fmt.Fprintf(w, "     %s %s  %s\n", p.sev(f.Severity), p.bold(f.Rule), p.dim(SafeText(f.Location)))
+			fmt.Fprintf(w, "              %s\n", SafeText(f.Message))
+			if f.Evidence != "" {
+				fmt.Fprintf(w, "              %s\n", p.dim("“"+SafeText(f.Evidence)+"”"))
+			}
+		}
+	}
+	return hidden
 }

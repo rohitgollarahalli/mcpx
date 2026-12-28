@@ -67,6 +67,9 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 	results := []map[string]any{}
 	for _, f := range r.Findings {
 		text := fmt.Sprintf("[%s] server %q", f.Rule, f.Server)
+		if f.isAgentFile() {
+			text = fmt.Sprintf("[%s] agent instruction file", f.Rule)
+		}
 		if f.Tool != "" {
 			text += fmt.Sprintf(", tool %q", f.Tool)
 		}
@@ -90,12 +93,16 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 			}
 			loc["physicalLocation"] = phys
 		}
+		fp := f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location
+		if f.isAgentFile() {
+			fp += ":" + sarifArtifact(f.Source, root)["uri"] // the same line in two files differs
+		}
 		res := map[string]any{
 			"ruleId":              f.RuleID,
 			"level":               level(f.Severity),
 			"message":             msg{Text: text},
 			"locations":           []map[string]any{loc},
-			"partialFingerprints": map[string]string{"mcpx/v1": f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location},
+			"partialFingerprints": map[string]string{"mcpx/v1": fp},
 		}
 		if i, ok := index[f.RuleID]; ok {
 			res["ruleIndex"] = i

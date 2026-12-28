@@ -56,6 +56,13 @@ type Options struct {
 	ChildStderr io.Writer
 	// Progress, if set, is called as each server finishes.
 	Progress func(r ServerResult)
+	// NoAgentFiles turns off the check of agent instruction files
+	// (AGENTS.md, CLAUDE.md, ...).
+	NoAgentFiles bool
+	// WorkDir is where instruction files are looked up (default: the
+	// current directory) and HomeDir where the user-level ones are
+	// (default: the user's home directory). Tests set both.
+	WorkDir, HomeDir string
 }
 
 // ServerResult is the outcome of scanning one server.
@@ -106,6 +113,7 @@ type Report struct {
 	Demo                 bool                 `json:"-"`
 	ContextCost          *ContextCost         `json:"contextCost,omitempty"`
 	LongestDescriptions  []LongestDescription `json:"longestDescriptions,omitempty"`
+	AgentFiles           []AgentFile          `json:"agentFiles,omitempty"`
 }
 
 // Run discovers servers, fetches their tools, and analyzes them.
@@ -211,6 +219,19 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	}
 	rep.LongestDescriptions = computeLongestDescriptions(results)
 	rep.Findings = Analyze(results)
+
+	if !opts.NoAgentFiles {
+		work, home := opts.WorkDir, opts.HomeDir
+		if work == "" {
+			work, _ = os.Getwd()
+		}
+		if home == "" {
+			home, _ = os.UserHomeDir()
+		}
+		var found []Finding
+		rep.AgentFiles, found = ScanAgentFiles(work, home)
+		rep.Findings = append(rep.Findings, found...)
+	}
 
 	// A cancelled scan has cut-off results; pinning them would corrupt the
 	// baseline, so leave it untouched.

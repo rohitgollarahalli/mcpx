@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mcpx scan` also checks agent instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md` in the current directory and its parents up to the repo root, plus `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`) with the hidden-unicode, prompt-injection, sensitive-file-access, exfiltration, encoded-payload and hidden-padding rules. Findings point at the file and line. Directive-language is off for these files. `--no-agent-files` turns it off; the full path list is in docs/scanning.md (#385).
+
 - `mcpx scan --baseline` stores optional per-server `toolCount` and `bytes` fields and reports size and tool-count deltas in text and JSON (`baselineDelta`) output. Old baselines without sizes still load and show a hint to run with `--update-baseline`. SARIF output is unchanged (#311).
 
 - `mcpx scan` reports the context cost of tool definitions: per server, tool count, the compact re-encoded size in bytes, and a rough token estimate (bytes / 4); it also lists the five longest descriptions across all servers. Text output adds a summary line and a per-server table, and JSON adds the same numbers as fields. SARIF output is unchanged (#309).
