@@ -68,7 +68,15 @@ type ServerResult struct {
 	Instructions    string            `json:"-"`
 	ContextBytes    int64             `json:"contextBytes"`
 	EstimatedTokens int               `json:"estimatedTokens"`
+	BaselineDelta   *BaselineDelta    `json:"baselineDelta,omitempty"`
 	rawTools        []json.RawMessage // tool definitions as advertised
+}
+
+// BaselineDelta is the change in tool count and definition size against the baseline.
+type BaselineDelta struct {
+	Tools           int   `json:"tools"`
+	Bytes           int64 `json:"bytes"`
+	EstimatedTokens int   `json:"estimatedTokens"`
 }
 
 // ContextCost is the estimated context cost of all scanned servers.
@@ -89,14 +97,15 @@ type LongestDescription struct {
 
 // Report is the full result of a scan.
 type Report struct {
-	Version             string               `json:"version"`
-	Configs             []ConfigFile         `json:"configs"`
-	Servers             []ServerResult       `json:"servers"`
-	Findings            []Finding            `json:"findings"`
-	BaselineCreated     bool                 `json:"baselineCreated,omitempty"`
-	Demo                bool                 `json:"-"`
-	ContextCost         *ContextCost         `json:"contextCost,omitempty"`
-	LongestDescriptions []LongestDescription `json:"longestDescriptions,omitempty"`
+	Version              string               `json:"version"`
+	Configs              []ConfigFile         `json:"configs"`
+	Servers              []ServerResult       `json:"servers"`
+	Findings             []Finding            `json:"findings"`
+	BaselineCreated      bool                 `json:"baselineCreated,omitempty"`
+	BaselineMissingSizes bool                 `json:"-"`
+	Demo                 bool                 `json:"-"`
+	ContextCost          *ContextCost         `json:"contextCost,omitempty"`
+	LongestDescriptions  []LongestDescription `json:"longestDescriptions,omitempty"`
 }
 
 // Run discovers servers, fetches their tools, and analyzes them.
@@ -206,11 +215,12 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	// A cancelled scan has cut-off results; pinning them would corrupt the
 	// baseline, so leave it untouched.
 	if opts.Baseline != "" && ctx.Err() == nil {
-		created, changed, err := applyBaseline(opts.Baseline, results, opts.UpdateBaseline)
+		created, missingSizes, changed, err := applyBaselineReport(opts.Baseline, results, opts.UpdateBaseline)
 		if err != nil {
 			return nil, err
 		}
 		rep.BaselineCreated = created
+		rep.BaselineMissingSizes = missingSizes
 		rep.Findings = append(rep.Findings, changed...)
 	}
 	sortFindings(rep.Findings)
@@ -342,24 +352,31 @@ type baselineFile struct {
 }
 
 type baselineServer struct {
-	Target string            `json:"target"`
-	Tools  map[string]string `json:"tools"` // tool name -> canonical SHA-256
+	Target    string            `json:"target"`
+	Tools     map[string]string `json:"tools"` // tool name -> canonical SHA-256
+	ToolCount *int              `json:"toolCount,omitempty"`
+	Bytes     *int64            `json:"bytes,omitempty"`
 }
 
 // applyBaseline compares each scanned tool against the pinned hash. New
 // servers and tools are pinned on first sight (trust on first use); changed
 // tools become findings and keep their original pin unless update is set.
 func applyBaseline(path string, results []ServerResult, update bool) (created bool, findings []Finding, err error) {
+	created, _, findings, err = applyBaselineReport(path, results, update)
+	return created, findings, err
+}
+
+func applyBaselineReport(path string, results []ServerResult, update bool) (created bool, missingSizes bool, findings []Finding, err error) {
 	bl := baselineFile{Version: 1, Servers: map[string]baselineServer{}}
 	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied baseline path
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		created = true
 	case err != nil:
-		return false, nil, fmt.Errorf("reading baseline: %w", err)
+		return false, false, nil, fmt.Errorf("reading baseline: %w", err)
 	default:
 		if err := json.Unmarshal(data, &bl); err != nil {
-			return false, nil, fmt.Errorf("parsing baseline %s: %w", path, err)
+			return false, false, nil, fmt.Errorf("parsing baseline %s: %w", path, err)
 		}
 		if bl.Servers == nil {
 			bl.Servers = map[string]baselineServer{}
@@ -367,19 +384,58 @@ func applyBaseline(path string, results []ServerResult, update bool) (created bo
 	}
 
 	dirty := created
-	for _, r := range results {
+	for i := range results {
+		r := &results[i]
 		if r.Error != "" && len(r.rawTools) == 0 {
 			continue // do not forget pins for a server that is just down
 		}
+		measured := r.Error == "" && r.Skip == ""
 		bs, ok := bl.Servers[r.Name]
 		if !ok {
 			bs = baselineServer{Target: r.Target(), Tools: map[string]string{}}
+			if measured {
+				tc := len(r.rawTools)
+				b := r.ContextBytes
+				bs.ToolCount = &tc
+				bs.Bytes = &b
+			}
 			dirty = true
-		} else if t := r.Target(); bs.Target != t {
-			// The target is only a label (never compared): rewrite an old
-			// file that stored the raw args or URL.
-			bs.Target = t
-			dirty = true
+		} else {
+			if t := r.Target(); bs.Target != t {
+				// The target is only a label (never compared): rewrite an old
+				// file that stored the raw args or URL.
+				bs.Target = t
+				dirty = true
+			}
+			if measured {
+				if bs.ToolCount == nil || bs.Bytes == nil {
+					if update {
+						tc := len(r.rawTools)
+						b := r.ContextBytes
+						bs.ToolCount = &tc
+						bs.Bytes = &b
+						dirty = true
+					} else {
+						missingSizes = true
+					}
+				} else {
+					byteDelta := r.ContextBytes - *bs.Bytes
+					r.BaselineDelta = &BaselineDelta{
+						Tools:           len(r.rawTools) - *bs.ToolCount,
+						Bytes:           byteDelta,
+						EstimatedTokens: estimateTokens(byteDelta),
+					}
+					if update {
+						tc := len(r.rawTools)
+						b := r.ContextBytes
+						if *bs.ToolCount != tc || *bs.Bytes != b {
+							bs.ToolCount = &tc
+							bs.Bytes = &b
+							dirty = true
+						}
+					}
+				}
+			}
 		}
 		if bs.Tools == nil {
 			bs.Tools = map[string]string{}
@@ -410,13 +466,13 @@ func applyBaseline(path string, results []ServerResult, update bool) (created bo
 	if dirty {
 		out, err := json.MarshalIndent(bl, "", "  ")
 		if err != nil {
-			return created, findings, err
+			return created, missingSizes, findings, err
 		}
 		if err := writeFileAtomic(path, append(out, '\n'), 0o644); err != nil {
-			return created, findings, fmt.Errorf("writing baseline: %w", err)
+			return created, missingSizes, findings, fmt.Errorf("writing baseline: %w", err)
 		}
 	}
-	return created, findings, nil
+	return created, missingSizes, findings, nil
 }
 
 // writeFileAtomic replaces path with data via a temporary file in the same

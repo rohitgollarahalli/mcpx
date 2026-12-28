@@ -206,6 +206,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		if s.Error != "" && len(s.Tools) > 0 {
 			fmt.Fprintf(w, "     %s\n", p.red("! "+SafeText(s.Error)))
 		}
+		if d := s.BaselineDelta; d != nil && (d.Tools != 0 || d.Bytes != 0) {
+			fmt.Fprintf(w, "     %s\n", p.dim(formatBaselineDelta(d)))
+		}
 		grouped := map[string]*infoGroup{}
 		var order []string
 		for _, f := range fs {
@@ -313,6 +316,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if r.BaselineCreated {
 		fmt.Fprintln(w, p.dim("         Baseline recorded. Re-run with the same --baseline to detect rug pulls."))
 	}
+	if r.BaselineMissingSizes {
+		fmt.Fprintln(w, p.dim("         baseline has no sizes yet; run with --update-baseline"))
+	}
 	if !r.Demo && (r.Worst() >= SevMedium || c[SevInfo] > 0) {
 		fmt.Fprintf(w, "\n%s Put mcpx in front of these servers to block flagged tools, pin tool\n", p.bold("Next:"))
 		fmt.Fprintln(w, "      definitions, and audit every call:")
@@ -363,6 +369,31 @@ func formatTokens(n int) string {
 		return fmt.Sprintf("%.0fK", float64(n)/1000.0)
 	}
 	return strconv.Itoa(n)
+}
+
+func formatBaselineDelta(d *BaselineDelta) string {
+	var parts []string
+	if d.Tools != 0 {
+		word := "tools"
+		if d.Tools == 1 || d.Tools == -1 {
+			word = "tool"
+		}
+		parts = append(parts, fmt.Sprintf("%+d %s", d.Tools, word))
+	}
+	if d.Bytes != 0 {
+		if d.EstimatedTokens == 0 {
+			parts = append(parts, fmt.Sprintf("tool definitions %+d bytes", d.Bytes))
+		} else {
+			sign := "+"
+			tok := d.EstimatedTokens
+			if tok < 0 {
+				sign = "-"
+				tok = -tok
+			}
+			parts = append(parts, fmt.Sprintf("tool definitions %s%s tokens (~)", sign, formatTokens(tok)))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func plural(n int, word string) string {
