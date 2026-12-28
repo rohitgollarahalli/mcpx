@@ -35,7 +35,7 @@ runs and shows the hidden text in the finding. A single `U+FE00–U+FE0F` (such
 as emoji + `U+FE0F`) and a single `U+E0100–U+E01EF` after an ideographic base
 (CJK IVS) are not flagged. A zero-width joiner between two emoji (such as
 👨‍👩‍👧) and a joiner or non-joiner between two letters of Arabic-script or an
-Indic script (such as Persian می‌خواهم) are not flagged either, up to 32 per text;
+Indic script (such as Persian می‌خواهم) are not flagged either, up to 32 per tool definition (or per server-instructions text), counted across all its fields, and Arabic harakat and tatweel before the joiner are accepted;
 the same characters inside a Latin word, in a run, at the start or end, or next
 to another hidden character are. Remove the server, or ask its author to remove the
 characters. Do not approve a tool whose description contains hidden text.

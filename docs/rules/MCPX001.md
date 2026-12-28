@@ -45,7 +45,7 @@ Some invisible characters have honest uses, and these are flagged:
 
 These are not flagged:
 
-- A zero-width joiner (`U+200D`) between two emoji, such as in the family emoji, optionally after `U+FE0F`. A joiner or non-joiner (`U+200C`) between two letters of Arabic-script or an Indic script, such as Persian or Hindi. A text may hold up to 32 of these. A joiner inside a Latin word, in a run of joiners, at the start or end of a text, or next to any other hidden character (including tag characters) is still flagged.
+- A zero-width joiner (`U+200D`) between two emoji, such as in the family emoji, optionally after `U+FE0F`. A joiner or non-joiner (`U+200C`) between two letters of Arabic-script or an Indic script, such as Persian or Hindi. A tool definition may hold up to 32 of these across all its fields (server instructions: 32 in total). A joiner inside a Latin word, in a run of joiners, at the start or end of a text, or next to any other hidden character (including tag characters) is still flagged.
 - A single variation selector in the range `U+FE00` to `U+FE0F`, such as the one that follows some emoji.
 - A byte order mark (`U+FEFF`) at the very start of a field, if it is the only one.
 - A single variation selector in the range `U+E0100` to `U+E01EF` after an ideographic base (a Han character, such as a Chinese character or Japanese kanji), as long as the text hidden this way is under 8 printable characters in a single field.

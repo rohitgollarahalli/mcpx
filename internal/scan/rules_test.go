@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -431,12 +432,17 @@ func TestJoinersInDefinitions(t *testing.T) {
 	zwj, zwnj := "\u200d", "\u200c"
 	family := "👨" + zwj + "👩" + zwj + "👧"
 	clean := map[string]string{
-		"family emoji":      "Posts a family " + family + " reaction.",
-		"skin tone ZWJ":     "Waves 🧑🏽" + zwj + "💻 at users.",
-		"VS16 before ZWJ":   "Couple 👩" + zwj + "❤\uFE0F" + zwj + "👨 emoji.",
-		"persian ZWNJ":      "Says می" + zwnj + "خواهم in Persian.",
-		"devanagari ZWNJ":   "Hindi क" + "\u094D" + zwnj + "ष word.",
-		"arabic-script ZWJ": "Word ب" + zwj + "ا here.",
+		"family emoji":        "Posts a family " + family + " reaction.",
+		"skin tone ZWJ":       "Waves 🧑🏽" + zwj + "💻 at users.",
+		"VS16 before ZWJ":     "Couple 👩" + zwj + "❤\uFE0F" + zwj + "👨 emoji.",
+		"persian ZWNJ":        "Says می" + zwnj + "خواهم in Persian.",
+		"devanagari ZWNJ":     "Hindi क" + "\u094D" + zwnj + "ष word.",
+		"harakat before ZWNJ": "Word مَ" + zwnj + "خ here.",
+		"tatweel before ZWNJ": "Word مـ" + zwnj + "خ here.",
+		"heart on fire":       "Fire ❤\uFE0F" + zwj + "🔥 emoji.",
+		"rainbow flag":        "Flag 🏳\uFE0F" + zwj + "🌈 emoji.",
+		"black cat":           "Cat 🐈" + zwj + "⬛ emoji.",
+		"arabic-script ZWJ":   "Word ب" + zwj + "ا here.",
 	}
 	for name, desc := range clean {
 		t.Run("clean/"+name, func(t *testing.T) {
@@ -458,6 +464,9 @@ func TestJoinersInDefinitions(t *testing.T) {
 		"joiner next to ZWSP":  "Smile 😀" + zwj + "\u200b" + "😀",
 		"latin beside persian": "a" + zwnj + "می",
 		"VS16 after ZWJ":       "😀" + zwj + "\uFE0F😀",
+		"regional indicators":  "🇦" + zwj + "🇧",
+		"arrows":               "a →" + zwj + "← b",
+		"mark on latin":        "a\u0301" + zwnj + "می",
 		"too many joiners":     strings.Repeat("😀"+zwj, 40) + "😀",
 	}
 	for name, desc := range flagged {
@@ -466,5 +475,23 @@ func TestJoinersInDefinitions(t *testing.T) {
 				t.Fatalf("not flagged: %q", desc)
 			}
 		})
+	}
+}
+
+func TestJoinerCapIsPerDefinition(t *testing.T) {
+	zwj := "\u200d"
+	field := "x " + strings.Repeat("😀"+zwj, 10) + "😀"
+	props := map[string]any{}
+	for i := 0; i < 5; i++ {
+		props[fmt.Sprintf("p%d", i)] = map[string]any{"type": "string", "description": field}
+	}
+	one := map[string]any{"name": "t", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"p0": props["p0"]}}}
+	many := map[string]any{"name": "t", "inputSchema": map[string]any{"type": "object", "properties": props}}
+	enc := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+	if fs := AnalyzeTool("srv", enc(one)); len(fs) != 0 {
+		t.Fatalf("one field under the cap flagged: %+v", fs)
+	}
+	if _, ok := rulesOf(AnalyzeTool("srv", enc(many)))["hidden-unicode"]; !ok {
+		t.Fatal("joiners spread over fields should exceed the per-tool cap")
 	}
 }
