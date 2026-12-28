@@ -159,12 +159,12 @@ zero-width characters and bidirectional override characters.
 
 A stdio server is started through a launcher that downloads its package or
 image on demand (`npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`,
-`pipx run` or `docker run`), and the entry does not name an exact version.
-You then don't control which release runs: it may be whatever was newest when
-the launcher first fetched it, or the newest one today, and it runs with your
-user's rights. A hijacked or typo-squatted release could run before any tool
-is listed; `--baseline` only notices changed tool definitions after the new
-code has already run. The rule reads only the config entry, so
+`pipx run`, `docker run` or `podman run`), and the entry does not name an
+exact version. You then don't control which release runs: it may be whatever
+was newest when the launcher first fetched it, or the newest one today, and it
+runs with your user's rights. A hijacked or typo-squatted release could run
+before any tool is listed; `--baseline` only notices changed tool definitions
+after the new code has already run. The rule reads only the config entry, so
 it also fires for a server that failed to start or was skipped.
 
 Pin an exact version:
