@@ -55,7 +55,9 @@ func New(cfg config.AuditConfig) (*Logger, error) {
 		if cfg.Path == "" {
 			return nil, fmt.Errorf("audit: file output requires a path")
 		}
-		f, err := os.OpenFile(cfg.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		// 0600: the log holds client identities and IPs. The mode applies
+		// only when the file is created; an existing file keeps its mode.
+		f, err := os.OpenFile(cfg.Path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return nil, fmt.Errorf("audit: opening log file: %w", err)
 		}
