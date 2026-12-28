@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a joiner/non-joiner between letters of Arabic-script and Indic scripts (up to 32 per text). Joiners in Latin words, runs, at the ends, or next to other hidden characters are still flagged (#374).
+
 ### Added
 
 - `mcpx scan --baseline` stores optional per-server `toolCount` and `bytes` fields and reports size and tool-count deltas in text and JSON (`baselineDelta`) output. Old baselines without sizes still load and show a hint to run with `--update-baseline`. SARIF output is unchanged (#311).

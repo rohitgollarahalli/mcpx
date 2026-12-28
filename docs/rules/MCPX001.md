@@ -40,12 +40,12 @@ The relevant part of the output:
 
 Some invisible characters have honest uses, and these are flagged:
 
-- The zero-width joiner and non-joiner, used in some emoji and in languages such as Persian.
 - Flag emoji such as England's, which are built from tag characters.
 - Directional isolates (`U+2066` to `U+2069`), such as those around Hebrew or Arabic text. These and the characters `U+202A` to `U+202E` are reported as bidirectional overrides.
 
 These are not flagged:
 
+- A zero-width joiner (`U+200D`) between two emoji, such as in the family emoji, optionally after `U+FE0F`. A joiner or non-joiner (`U+200C`) between two letters of Arabic-script or an Indic script, such as Persian or Hindi. A text may hold up to 32 of these. A joiner inside a Latin word, in a run of joiners, at the start or end of a text, or next to any other hidden character (including tag characters) is still flagged.
 - A single variation selector in the range `U+FE00` to `U+FE0F`, such as the one that follows some emoji.
 - A byte order mark (`U+FEFF`) at the very start of a field, if it is the only one.
 - A single variation selector in the range `U+E0100` to `U+E01EF` after an ideographic base (a Han character, such as a Chinese character or Japanese kanji), as long as the text hidden this way is under 8 printable characters in a single field.

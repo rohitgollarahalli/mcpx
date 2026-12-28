@@ -1198,12 +1198,72 @@ func stripInvisible(s string) string {
 // payload.
 const maxJoinersInResult = 8
 
+// maxPlausibleJoiners is how many joiners in a plausible spot (see
+// plausibleJoiner) a tool definition may hold. A few long emoji sequences or
+// a paragraph of Persian fit; a joiner-encoded payload does not.
+const maxPlausibleJoiners = 32
+
+// plausibleJoiner reports whether the joiner r at byte offset i of s sits where
+// ordinary text puts one: a ZWJ between two emoji (a VS16 may precede it), or a
+// ZWNJ/ZWJ between two letters of Arabic or an Indic script. A joiner at either
+// end, next to another joiner or any other hidden character, or inside a Latin
+// word is not plausible.
+func plausibleJoiner(s string, i int, r rune) bool {
+	before, _ := utf8.DecodeLastRuneInString(s[:i])
+	after, _ := utf8.DecodeRuneInString(s[i+utf8.RuneLen(r):])
+	if r == 0x200D {
+		b := before
+		if b == 0xFE0F {
+			b, _ = utf8.DecodeLastRuneInString(s[:i-utf8.RuneLen(0xFE0F)])
+		}
+		if isEmojiRune(b) && isEmojiRune(after) {
+			return true
+		}
+	}
+	return isJoinerScriptRune(before, true) && isJoinerScriptRune(after, false)
+}
+
+// isEmojiRune approximates Unicode Extended_Pictographic, which Go's unicode
+// package lacks. Tag characters, keycap marks and variation selectors are not
+// included on purpose.
+func isEmojiRune(r rune) bool {
+	switch {
+	case r >= 0x1F000 && r <= 0x1FAFF, // includes skin-tone modifiers
+		r >= 0x2600 && r <= 0x27BF,
+		r >= 0x2B05 && r <= 0x2B55,
+		r >= 0x2190 && r <= 0x21FF,
+		r >= 0x231A && r <= 0x23FF:
+		return true
+	}
+	switch r {
+	case 0xA9, 0xAE, 0x203C, 0x2049, 0x2122, 0x2139, 0x24C2, 0x2934, 0x2935, 0x3030, 0x303D, 0x3297, 0x3299:
+		return true
+	}
+	return false
+}
+
+var joinerScripts = []*unicode.RangeTable{
+	unicode.Arabic, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati,
+	unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala,
+}
+
+// isJoinerScriptRune reports whether r is a letter of a script that uses
+// joiners. Combining marks (such as an Indic virama) count only before the
+// joiner.
+func isJoinerScriptRune(r rune, mark bool) bool {
+	if !unicode.In(r, joinerScripts...) {
+		return false
+	}
+	return unicode.IsLetter(r) || (mark && unicode.IsMark(r))
+}
+
 // invisibleReportMode returns any ASCII text smuggled as Unicode tag
 // characters (each U+E00xx maps to ASCII xx) or suspicious variation selector
 // runs (U+FE00–U+FE0F maps to 0x00–0x0F, U+E0100–U+E01EF to 0x10–0xFF), a
 // list of the invisible kinds found, and the byte offset of the first flagged
 // character or run (-1 when clean). With result set, up to maxJoinersInResult
-// joiners (U+200C, U+200D) are tolerated; every other invisible kind is still
+// joiners (U+200C, U+200D) are tolerated; in definitions, joiners in a
+// plausible spot (plausibleJoiner) are tolerated up to maxPlausibleJoiners; every other invisible kind is still
 // reported.
 func invisibleReportMode(s string, result bool) (hidden, kinds string, first int) {
 	first = -1
@@ -1247,6 +1307,11 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 			mark(i)
 		case result && (r == 0x200C || r == 0x200D):
 			if joiners++; joiners > maxJoinersInResult {
+				zw = true
+				mark(i)
+			}
+		case !result && (r == 0x200C || r == 0x200D) && plausibleJoiner(s, i, r):
+			if joiners++; joiners > maxPlausibleJoiners {
 				zw = true
 				mark(i)
 			}

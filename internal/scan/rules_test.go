@@ -426,3 +426,45 @@ func TestVariationSelectorsStrippedBeforeKeywordMatching(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinersInDefinitions(t *testing.T) {
+	zwj, zwnj := "\u200d", "\u200c"
+	family := "👨" + zwj + "👩" + zwj + "👧"
+	clean := map[string]string{
+		"family emoji":      "Posts a family " + family + " reaction.",
+		"skin tone ZWJ":     "Waves 🧑🏽" + zwj + "💻 at users.",
+		"VS16 before ZWJ":   "Couple 👩" + zwj + "❤\uFE0F" + zwj + "👨 emoji.",
+		"persian ZWNJ":      "Says می" + zwnj + "خواهم in Persian.",
+		"devanagari ZWNJ":   "Hindi क" + "\u094D" + zwnj + "ष word.",
+		"arabic-script ZWJ": "Word ب" + zwj + "ا here.",
+	}
+	for name, desc := range clean {
+		t.Run("clean/"+name, func(t *testing.T) {
+			if fs := AnalyzeTool("srv", tool("t", desc)); len(fs) != 0 {
+				t.Fatalf("unexpected findings: %+v", fs)
+			}
+		})
+	}
+	flagged := map[string]string{
+		"ZWJ in ASCII word":    "Reads the fi" + zwj + "le.",
+		"ZWNJ in ASCII word":   "Reads the fi" + zwnj + "le.",
+		"run of joiners":       "Smile 😀" + zwj + zwj + "😀 here.",
+		"emoji then ZWNJ":      "Smile 😀" + zwnj + "😀 here.",
+		"joiner at start":      zwj + "😀 hello",
+		"joiner at end":        "hello 😀" + zwj,
+		"joiner after space":   "hello " + zwj + "😀",
+		"joiner next to tag":   "Smile 😀" + zwj + "\U000E0041" + "😀",
+		"emoji wrapped tags":   "😀" + zwj + "😀\U000E0041\U000E0042\U000E0043",
+		"joiner next to ZWSP":  "Smile 😀" + zwj + "\u200b" + "😀",
+		"latin beside persian": "a" + zwnj + "می",
+		"VS16 after ZWJ":       "😀" + zwj + "\uFE0F😀",
+		"too many joiners":     strings.Repeat("😀"+zwj, 40) + "😀",
+	}
+	for name, desc := range flagged {
+		t.Run("flagged/"+name, func(t *testing.T) {
+			if _, ok := rulesOf(AnalyzeTool("srv", tool("t", desc)))["hidden-unicode"]; !ok {
+				t.Fatalf("not flagged: %q", desc)
+			}
+		})
+	}
+}
