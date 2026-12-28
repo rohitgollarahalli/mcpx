@@ -454,3 +454,20 @@ func TestUptimeCountsFromStart(t *testing.T) {
 		t.Errorf("uptime = %q, want %q", got, "1m 30s")
 	}
 }
+
+func TestHealthURLHidesOddURLSecrets(t *testing.T) {
+	for _, raw := range []string{
+		"//SECRETU:SECRETPW@h/x?k=SECRETQ",
+		"SECRETU:SECRETPW@h/x",
+		"http://SECRETU:SECRETPW/x@h:1/",
+		"http:///SECRETU:SECRETPW@h/",
+	} {
+		rep := NewChecker([]ServerInfo{{Name: "s", URL: raw}}, "0", time.Now()).Check(context.Background())
+		b, _ := json.Marshal(rep)
+		for _, s := range []string{"SECRETU", "SECRETPW", "SECRETQ"} {
+			if strings.Contains(string(b), s) {
+				t.Errorf("%q: report leaks %s: %s", raw, s, b)
+			}
+		}
+	}
+}

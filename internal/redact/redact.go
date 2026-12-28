@@ -116,9 +116,40 @@ func Err(err error) string {
 	return InText(err.Error())
 }
 
-func safeURL(raw string) string {
+func safeURL(raw string) string { return ConfigURL(raw) }
+
+var quotedText = regexp.MustCompile(`\s*"(?:[^"\\]|\\.)*"`)
+
+// ParseError is why url.Parse failed, without any URL text. A *url.Error holds
+// the whole URL, and its reason can quote a piece of it (an invalid escape, a
+// bad port), so the URL is dropped and quoted text is removed from the reason.
+// Nothing is printed of a URL that does not parse: no redaction can tell where
+// its userinfo ends.
+func ParseError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return strings.TrimSpace(quotedText.ReplaceAllString(err.Error(), ""))
+}
+
+// ConfigURL is a configured or fetched URL as it may be printed in an error or
+// a log: parsed, without userinfo, query and fragment. A URL that does not parse
+// is not printed at all, because no cut of the raw text is reliable for it
+// (no "://", an unescaped "/" or quote in the password). Empty stays empty.
+func ConfigURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
+		return "<invalid URL>"
+	}
+	if u.Opaque != "" || (u.Scheme != "" && u.Host == "") {
+		// "user:pw@host" parses with scheme "user"; the rest is kept as is.
 		return "<invalid URL>"
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""

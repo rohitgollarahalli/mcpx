@@ -162,7 +162,7 @@ func (c *Checker) probe(ctx context.Context, srv ServerInfo) Status {
 	start := time.Now()
 	status := Status{
 		Name:      srv.Name,
-		URL:       redact.URL(srv.URL),
+		URL:       redact.ConfigURL(srv.URL),
 		CheckedAt: time.Now().UTC(),
 		Policy:    srv.Policy,
 	}

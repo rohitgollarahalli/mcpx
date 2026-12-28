@@ -224,7 +224,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			} else {
 				target, err := url.Parse(sc.URL)
 				if err != nil {
-					return nil, fmt.Errorf("parsing URL for server %q: %w", sc.Name, err)
+					return nil, fmt.Errorf("parsing URL for server %q: %s", sc.Name, redact.ParseError(err))
 				}
 				p = httputil.NewSingleHostReverseProxy(target)
 				t, err := BackendTransport(sc)
@@ -333,7 +333,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		var s []info
 		for _, b := range g.servers {
 			readOnly := b.Config.Policy != nil && b.Config.Policy.ReadOnly
-			s = append(s, info{b.Name, redact.URL(b.URL), b.Config.Transport, readOnly})
+			s = append(s, info{b.Name, redact.ConfigURL(b.URL), b.Config.Transport, readOnly})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(s)

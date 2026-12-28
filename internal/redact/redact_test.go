@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/redact"
@@ -122,5 +123,89 @@ func TestErr(t *testing.T) {
 				t.Errorf("Err = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestParseError(t *testing.T) {
+	for _, raw := range []string{
+		"//user:pw12345@h:abc",
+		"http://u:pa/ss@host:1",
+		"http://u:p%zzw@host/x?token=abc",
+		"http://u:pw@[::1/x",
+		"http://u:pw@h\x7f/x",
+	} {
+		_, err := url.Parse(raw)
+		if err == nil {
+			t.Fatalf("%q parsed", raw)
+		}
+		got := redact.ParseError(err)
+		if got == "" {
+			t.Errorf("%q: empty reason", raw)
+		}
+		for _, bad := range []string{"pw12345", "pa/ss", "%zz", "token", "abc", "@", "http:", "x?"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("%q: reason %q contains %q", raw, got, bad)
+			}
+		}
+	}
+	if got := redact.ParseError(errors.New("plain failure")); got != "plain failure" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestConfigURL(t *testing.T) {
+	for _, raw := range []string{
+		"//user:pw@h/x",
+		"user:pw@host",
+		"http://u:pa/ss@h",
+		`http://u:p"w@h`,
+		"http://u:pw@[::1]:8080/x",
+		"http://h/x?token=x",
+		"http://u:p%40w@h/x#frag",
+		"http://user:pw@h:abc/x?token=x",
+		"http:///user:pw@h",
+	} {
+		got := redact.ConfigURL(raw)
+		for _, bad := range []string{"pw", "pa", "ss", "token", "frag", "user", "p%40w", `p"w`, "u:"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("ConfigURL(%q) = %q contains %q", raw, got, bad)
+			}
+		}
+	}
+	if got := redact.ConfigURL(""); got != "" {
+		t.Errorf("empty = %q", got)
+	}
+	if got := redact.ConfigURL("http://u:pw@[::1]:8080/x"); got != "http://[::1]:8080/x" {
+		t.Errorf("ipv6 = %q", got)
+	}
+	if got := redact.ConfigURL("https://h.example/mcp?k=v"); got != "https://h.example/mcp" {
+		t.Errorf("plain = %q", got)
+	}
+}
+
+func TestParseErrorQuotesAndNil(t *testing.T) {
+	if got := redact.ParseError(nil); got != "" {
+		t.Errorf("nil = %q", got)
+	}
+	for _, raw := range []string{
+		"http://h/%\"SECRET",
+		"http://user:p\"wsecret/rest@h:x",
+		"http://u:p\"w@h:SECRETPORT/x",
+		"http://u:%\"SECRETPW@h",
+	} {
+		_, err := url.Parse(raw) //nolint:staticcheck // invalid on purpose
+		if err == nil {
+			t.Fatalf("%q parsed", raw)
+		}
+		got := redact.ParseError(err)
+		for _, bad := range []string{"SECRET", "secret", "S\"", "\"", "wsecret"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("%q: reason %q contains %q", raw, got, bad)
+			}
+		}
+	}
+	// An escaped quote inside the quoted text.
+	if got := redact.ParseError(errors.New(`bad "p\"wsecret" here`)); strings.Contains(got, "wsecret") {
+		t.Errorf("leaks: %q", got)
 	}
 }

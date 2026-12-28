@@ -912,7 +912,7 @@ func serversHandler(w http.ResponseWriter, _ *http.Request, cfg *config.Config) 
 		if i > 0 {
 			w.Write([]byte(","))
 		}
-		url := redact.URL(srv.URL)
+		url := redact.ConfigURL(srv.URL)
 		if srv.Transport == "stdio" {
 			url = "stdio:" + srv.Command
 		}

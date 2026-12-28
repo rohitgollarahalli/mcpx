@@ -1037,6 +1037,13 @@ func (c *Config) Validate() error {
 			if srv.URL == "" {
 				return fmt.Errorf("server %q: url is required", srv.Name)
 			}
+			// A url that is not an absolute http(s) URL with a host could never
+			// connect, and the gateway prints urls on /servers and /health.
+			if u, err := url.Parse(srv.URL); err != nil {
+				return fmt.Errorf("server %q: parsing URL: %s", srv.Name, redact.ParseError(err))
+			} else if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("server %q: url must be an absolute http or https URL with a host (got %q)", srv.Name, redact.ConfigURL(srv.URL))
+			}
 			if srv.Command != "" {
 				return fmt.Errorf("server %q: command is only valid with transport \"stdio\"", srv.Name)
 			}
@@ -1048,7 +1055,7 @@ func (c *Config) Validate() error {
 			}
 			if srv.TLS != nil {
 				if !strings.HasPrefix(strings.ToLower(srv.URL), "https://") {
-					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
+					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.ConfigURL(srv.URL))
 				}
 				// Building loads the CA and key pair, so a missing file or
 				// mismatched cert/key fails the load (or reload), not the
@@ -1357,13 +1364,16 @@ func (c *Config) validateOpenAPIServer(i int) error {
 			// spec is hosted, often a docs site or CDN rather than the API.
 			// Credentials are never sent to a host the spec only implies.
 			if len(srv.Headers) > 0 && !isAbsoluteURL(spec.ServerURL) {
-				return fmt.Errorf("server %q: headers are injected but the fetched spec has no absolute servers url (got %q); set url explicitly", srv.Name, spec.ServerURL)
+				return fmt.Errorf("server %q: headers are injected but the fetched spec has no absolute servers url (got %q); set url explicitly", srv.Name, redact.ConfigURL(spec.ServerURL))
 			}
 		}
 	}
 	u, err := url.Parse(srv.URL)
-	if srv.URL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("server %q: url must be the API's absolute http(s) base URL (the spec's servers entry is %q)", srv.Name, spec.ServerURL)
+	if err != nil {
+		return fmt.Errorf("server %q: url must be the API's absolute http(s) base URL (it did not parse: %s)", srv.Name, redact.ParseError(err))
+	}
+	if srv.URL == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("server %q: url must be the API's absolute http(s) base URL (the spec's servers entry is %q)", srv.Name, redact.ConfigURL(spec.ServerURL))
 	}
 	if fromSpec && IsSpecURL(o.Spec) {
 		if err := checkRemoteBaseURL(o.Spec, u, len(srv.Headers) > 0); err != nil {
@@ -1376,7 +1386,7 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	}
 	if srv.TLS != nil {
 		if u.Scheme != "https" {
-			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
+			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.ConfigURL(srv.URL))
 		}
 		if _, err := srv.TLS.ClientConfig(); err != nil {
 			return fmt.Errorf("server %q: tls: %w", srv.Name, err)
@@ -1457,10 +1467,10 @@ func checkRemoteBaseURL(specURL string, base *url.URL, credentials bool) error {
 		return err
 	}
 	if !strings.EqualFold(hostPort(su), hostPort(base)) {
-		return fmt.Errorf("the fetched spec's base URL %q is on another host than the spec", base.Redacted())
+		return fmt.Errorf("the fetched spec's base URL %q is on another host than the spec", redact.ConfigURL(base.String()))
 	}
 	if strings.EqualFold(su.Scheme, "https") && base.Scheme != "https" {
-		return fmt.Errorf("the fetched spec's base URL %q downgrades https to http", base.Redacted())
+		return fmt.Errorf("the fetched spec's base URL %q downgrades https to http", redact.ConfigURL(base.String()))
 	}
 	if credentials && !strings.EqualFold(su.Scheme, "https") {
 		return errors.New("headers are injected but the base URL would come from a spec fetched over plain http")

@@ -13,6 +13,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 )
 
 // OAuthValidator validates signed JWT access tokens (RSA, ECDSA, or Ed25519) for an MCP resource server.
@@ -198,7 +199,7 @@ const MetadataPath = "/.well-known/oauth-protected-resource"
 func ProtectedResourceMetadataURL(resource string) (*url.URL, error) {
 	u, err := url.Parse(resource)
 	if err != nil {
-		return nil, fmt.Errorf("parsing OAuth resource URL: %w", err)
+		return nil, fmt.Errorf("parsing OAuth resource URL: %s", redact.ParseError(err))
 	}
 	escapedPath := u.EscapedPath()
 	if u.Path == "/" && escapedPath == "/" {
