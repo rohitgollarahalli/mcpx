@@ -110,10 +110,27 @@ func InText(s string) string {
 func Err(err error) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		cleaned := &url.Error{Op: ue.Op, URL: safeURL(ue.URL), Err: errors.New(strings.TrimSpace(quotedText.ReplaceAllString(InText(ue.Err.Error()), "")))}
+		cleaned := &url.Error{Op: ue.Op, URL: safeURL(ue.URL), Err: errors.New(dropURLQuotes(InText(ue.Err.Error()), ue))}
 		return cleaned.Error()
 	}
 	return InText(err.Error())
+}
+
+// dropURLQuotes removes the quoted segments of a request error's reason that
+// repeat a piece of the URL (an invalid port, a bad scheme) and, for a parse
+// error, every quoted segment. Other quotes, such as the names in a
+// certificate error or a header name, are real diagnostics and stay.
+func dropURLQuotes(reason string, ue *url.Error) string {
+	out := quotedText.ReplaceAllStringFunc(reason, func(q string) string {
+		inner := strings.TrimSpace(q)
+		inner = inner[1 : len(inner)-1]
+		inner = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(inner)
+		if ue.Op == "parse" || (inner != "" && strings.Contains(ue.URL, inner)) {
+			return ""
+		}
+		return q
+	})
+	return strings.TrimSpace(out)
 }
 
 // safeURL is the URL of a failed request: a relative redirect target such as
@@ -121,6 +138,10 @@ func Err(err error) string {
 func safeURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Opaque != "" || (u.Scheme != "" && u.Host == "") {
+		return "<invalid URL>"
+	}
+	if u.Scheme == "" && u.Host == "" && !strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "?") {
+		// Not a relative redirect target: "SECRET@host/x", "tok_SECRET".
 		return "<invalid URL>"
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""

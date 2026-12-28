@@ -115,6 +115,10 @@ func TestErr(t *testing.T) {
 		"wrapped":        {fmt.Errorf("probe: %w", ue("/x?k=SECRET")), `Get "/x": stopped after 10 redirects`},
 		"unparsable":     {ue("http://h/a b%zz?k=SECRET"), `Get "<invalid URL>": stopped after 10 redirects`},
 		"url in cause":   {&url.Error{Op: "Get", URL: "http://h/", Err: errors.New("see http://u:p@o/x?k=SECRET now")}, `Get "http://h/": see http://o/x now`},
+		"bare userinfo":  {ue("SECRET@host/x"), `Get "<invalid URL>": stopped after 10 redirects`},
+		"bare token":     {ue("tok_SECRET"), `Get "<invalid URL>": stopped after 10 redirects`},
+		"relative frag":  {ue("/x?k=v#f"), `Get "/x": stopped after 10 redirects`},
+		"network path":   {ue("//h/x?k=v"), `Get "//h/x": stopped after 10 redirects`},
 		"plain text":     {errors.New("dial tcp 127.0.0.1:1: refused"), "dial tcp 127.0.0.1:1: refused"},
 		"plain with url": {errors.New("fetch http://u:p@h/x?k=SECRET failed"), "fetch http://h/x failed"},
 	} {
@@ -224,6 +228,19 @@ func TestErrParseFailureQuotes(t *testing.T) {
 		got := redact.Err(perr)
 		if strings.Contains(got, "SECRET") {
 			t.Errorf("%q: Err = %q", raw, got)
+		}
+	}
+}
+
+// Quotes that are not a piece of the URL are real diagnostics and stay.
+func TestErrKeepsDiagnosticQuotes(t *testing.T) {
+	for _, reason := range []string{
+		`tls: failed to verify certificate: x509: certificate signed by unknown authority (possibly because of "crypto/rsa: verification error" while trying to verify candidate authority certificate "Root CA")`,
+		`net/http: invalid header field value for "Authorization"`,
+	} {
+		err := &url.Error{Op: "Get", URL: "https://h.example/x?k=SECRET", Err: errors.New(reason)}
+		if got, want := redact.Err(err), `Get "https://h.example/x": `+reason; got != want {
+			t.Errorf("Err = %q, want %q", got, want)
 		}
 	}
 }
