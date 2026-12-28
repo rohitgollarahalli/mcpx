@@ -97,6 +97,10 @@ func ScanAgentFiles(workDir, homeDir string) ([]AgentFile, []Finding) {
 		if abs, err := filepath.Abs(workDir); err == nil {
 			workDir = abs
 		}
+		// Resolve a symlinked cwd so the walk up finds the real repo root.
+		if r, err := filepath.EvalSymlinks(workDir); err == nil {
+			workDir = r
+		}
 		dirs, root := agentDirs(workDir)
 		boundary := root
 		if r, err := filepath.EvalSymlinks(root); err == nil {
@@ -162,6 +166,9 @@ func resolveAgentFile(path, boundary string) (real, skipped string, ok bool) {
 		real = r
 		if boundary != "" && !within(real, boundary) {
 			return real, "symlink points outside the repository, not read", true
+		}
+		if boundary != "" && within(real, filepath.Join(boundary, ".git")) {
+			return real, "symlink points into .git, not read", true
 		}
 	}
 	st, err := os.Stat(real)

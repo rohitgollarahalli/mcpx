@@ -146,7 +146,7 @@ And in your home directory: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gem
 Choices worth knowing:
 
 - `directive-language` (MCPX007) is off for these files. They exist to give orders ("always run the tests"), so it would fire on almost every one. `oversized-description` (MCPX011) is off too, since long files are normal.
-- A symlink in the project, whether the file or a folder on its path (`.cursor`, `.github`), is followed only when its target stays inside the repository; one that points elsewhere is listed as skipped and not read, so a cloned repo cannot make the scan read and quote another file. The user-level files may be symlinks (dotfile managers do this). A file reached by two paths is read once.
+- A symlink in the project, whether the file or a folder on its path (`.cursor`, `.github`), is followed only when its target stays inside the repository; one that points elsewhere is listed as skipped and not read, so a cloned repo cannot make the scan read and quote another file. The user-level files may be symlinks (dotfile managers do this). A symlink to another file inside the repository is read and quoted like any other file. Hard links cannot be detected by path, but a cloned repo cannot ship a hard link to a file outside it. A symlink into `.git/` is skipped. A file reached by two paths is read once.
 - A file over 1 MiB is not read; it is listed as skipped. An unreadable file is listed as skipped too and does not stop the scan.
 - At most 5 lines are reported per rule per file.
 
