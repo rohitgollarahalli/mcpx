@@ -117,8 +117,10 @@ is not detected.
 ## MCPX009 name-collision
 
 Two servers expose a tool with the same name, so a client may call the wrong
-one. Rename or remove one of them, or put both behind mcpx so tools are
-namespaced per server.
+one, and a harmful server can copy the name of a tool you trust. Rename or
+remove one of the tools. Putting both servers behind mcpx does not clear the
+finding: the gateway serves each server on its own `/mcp/<name>` path but keeps
+the tool names as they are.
 
 ## MCPX010 hidden-padding
 
@@ -158,10 +160,11 @@ zero-width characters and bidirectional override characters.
 A stdio server is started through a launcher that downloads its package or
 image on demand (`npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`,
 `pipx run` or `docker run`), and the entry does not name an exact version.
-The client then runs whatever is published under that name each time it
-starts, with your user's rights. A hijacked or typo-squatted release runs
-before any tool is listed; `--baseline` only notices changed tool definitions
-after the new code has already run. The rule reads only the config entry, so
+You then don't control which release runs: it may be whatever was newest when
+the launcher first fetched it, or the newest one today, and it runs with your
+user's rights. A hijacked or typo-squatted release could run before any tool
+is listed; `--baseline` only notices changed tool definitions after the new
+code has already run. The rule reads only the config entry, so
 it also fires for a server that failed to start or was skipped.
 
 Pin an exact version:
