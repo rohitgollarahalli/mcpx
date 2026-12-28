@@ -315,7 +315,6 @@ func TestAgentFileSARIFFingerprintIgnoresLine(t *testing.T) {
 }
 
 func TestAgentFileEmojiJoinerIsClean(t *testing.T) {
-	t.Skip("needs #391") // TODO: enable after rebasing onto fix/374-zwj-emoji
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "AGENTS.md"), "## Team \U0001F468\u200D\U0001F4BB\n\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645\n")
 	_, fs := ScanAgentFiles(root, t.TempDir())
