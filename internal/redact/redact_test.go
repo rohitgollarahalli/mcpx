@@ -263,3 +263,26 @@ func TestErrKeepsShortQuotes(t *testing.T) {
 		t.Errorf("password quote kept: %q", got)
 	}
 }
+
+func TestInTextURLAfterPrefixDoesNotPanic(t *testing.T) {
+	for _, in := range []string{"x http://", "failed: http://", "bad endpoint: http://", "a b c https://u:SECRET@h/x?k=SECRET tail"} {
+		got := redact.InText(in)
+		if strings.Contains(got, "SECRET") {
+			t.Errorf("redact.InText(%q) = %q, leaks SECRET", in, got)
+		}
+	}
+	if got := redact.InText("see https://u:SECRET@h/x?k=1 now"); got != "see https://h/x now" {
+		t.Errorf("InText kept the wrong text: %q", got)
+	}
+	_ = redact.Err(&url.Error{Op: "Get", URL: "/a/http://", Err: errors.New("x")})
+	_ = redact.Err(&url.Error{Op: "Get", URL: "http://h/", Err: errors.New("unknown scheme foo://")})
+}
+
+func TestErrDropsShortPortQuote(t *testing.T) {
+	for _, raw := range []string{"http://h:ab/x", "http://u:p1@h:ab/x"} {
+		got := redact.Err(&url.Error{Op: "Get", URL: raw, Err: errors.New(`invalid port ":ab" after host`)})
+		if strings.Contains(got, "ab") {
+			t.Errorf("Err for %q = %q, keeps the port text", raw, got)
+		}
+	}
+}

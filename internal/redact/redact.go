@@ -81,7 +81,7 @@ func InText(s string) string {
 			break
 		}
 		start := pos + loc[0]
-		end := start + loc[1]
+		end := pos + loc[1]
 		if start > 0 && s[start-1] == '"' {
 			for end < len(s) && s[end] != '"' {
 				if s[end] == '\\' && end+1 < len(s) {
@@ -149,7 +149,9 @@ func dropURLQuotes(reason string, ue *url.Error) string {
 			return q
 		}
 		if !parsed {
-			if len(inner) >= 4 && strings.Contains(ue.URL, inner) {
+			// A quoted port (Go prints `invalid port ":ab"`) is dropped at any
+			// length; other text taken from the URL only from 4 characters up.
+			if (len(inner) >= 4 || strings.HasPrefix(inner, ":")) && strings.Contains(ue.URL, inner) {
 				return ""
 			}
 			return q
