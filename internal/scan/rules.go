@@ -1217,16 +1217,26 @@ const maxPlausibleJoiners = 32
 
 // plausibleJoiner reports whether the joiner r at byte offset i of s sits where
 // ordinary text puts one:
+//
 //   - a ZWJ between two emoji (a VS16 may precede it; U+2194 and U+2195 may
 //     follow it, as in the head-shake emoji);
+//
 //   - a ZWNJ between two Arabic-script letters (harakat and tatweel may sit
 //     before it);
+//
 //   - in an Indic script, a ZWNJ between two letters, or a ZWJ right after a
 //     virama.
 //
-// A joiner at either end, next to another joiner or any other hidden
-// character, or inside a Latin word is not plausible. Allowing only one joiner
-// per spot also stops the choice between ZWJ and ZWNJ from carrying a bit.
+//   - old-style Malayalam chillu: a ZWJ after the Malayalam virama (U+0D4D)
+//     when the text ends there or the next rune is not a letter, digit, mark or
+//     hidden character (a space or punctuation, say).
+//
+// A joiner at either end of a word (except that chillu), next to another
+// joiner or any other hidden character, or inside a Latin word is not
+// plausible. After an Indic virama both ZWJ and ZWNJ are accepted, because
+// both are real usage (explicit virama versus half-form), so each such spot can
+// carry one bit. The per-definition cap (maxPlausibleJoiners) bounds that to
+// 32 bits, which is 4 bytes.
 func plausibleJoiner(s string, i int, r rune) bool {
 	before, _ := utf8.DecodeLastRuneInString(s[:i])
 	after, _ := utf8.DecodeRuneInString(s[i+utf8.RuneLen(r):])
@@ -1262,6 +1272,9 @@ func plausibleJoiner(s string, i int, r rune) bool {
 	if base == 0 {
 		return false
 	}
+	if r == 0x200D && before == 0x0D4D && chilluEnd(after) {
+		return true
+	}
 	sc := joinerScript(base)
 	if joinerScript(after) != sc || !unicode.IsLetter(after) {
 		return false
@@ -1270,6 +1283,14 @@ func plausibleJoiner(s string, i int, r rune) bool {
 		return r == 0x200C
 	}
 	return r == 0x200C || isVirama(before)
+}
+
+// chilluEnd reports whether r may follow a Malayalam virama + ZWJ that ends a
+// word: not a letter, digit, mark or hidden character. The end of the text
+// reaches it as utf8.RuneError, which passes.
+func chilluEnd(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) &&
+		!isInvisible(r) && !isVariationSelector(r)
 }
 
 func isVirama(r rune) bool {

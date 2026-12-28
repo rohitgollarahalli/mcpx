@@ -36,7 +36,7 @@ as emoji + `U+FE0F`) and a single `U+E0100–U+E01EF` after an ideographic base
 (CJK IVS) are not flagged. A zero-width joiner between two emoji (such as
 👨‍👩‍👧) and a non-joiner between two Arabic-script letters (such as Persian می‌خواهم;
 harakat and tatweel may come before it), and in an Indic script a non-joiner
-between letters or a joiner right after a virama (क्‍ष) are not flagged either, up to 32 per tool definition (or per server-instructions text), counted across all its fields;
+between letters, or a joiner or non-joiner right after a virama (क्‍ष), are not flagged either (so is a Malayalam chillu, a joiner after the Malayalam virama before a space, punctuation or the end of the text), up to 32 per tool definition (or per server-instructions text), counted across all its fields;
 the same characters inside a Latin word, in a run, at the start or end, or next
 to another hidden character are. Remove the server, or ask its author to remove the
 characters. Do not approve a tool whose description contains hidden text.
