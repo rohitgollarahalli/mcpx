@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -391,4 +392,119 @@ func TestWatch_RetriesConfigThatFailsToApply(t *testing.T) {
 	applyErr = nil         // whatever was missing is back
 	step(8*time.Second, 5) // applied
 	step(time.Hour, 5)     // and left alone from then on
+}
+
+const tokenYAMLFmt = `
+listen: ":8080"
+auth:
+  enabled: true
+  type: bearer
+  token: %s
+servers:
+  - name: filesystem
+    url: http://localhost:3001
+`
+
+// A rotated token of the same length, written inside the same mtime tick
+// (coarse-timestamp filesystems, cached NFS attributes), must still be
+// applied (#196).
+func TestWatch_SeesSameSizeEditWithSameMtime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, "old-token-0000000000"))
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mtime := fi.ModTime()
+
+	now := time.Unix(0, 0)
+	var got []*Config
+	poll := configPoller(path, time.Second, func() time.Time { return now }, Load, func(c *Config) error {
+		got = append(got, c)
+		return nil
+	}, func(err error) { t.Errorf("unexpected watcher error: %v", err) })
+
+	writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, "new-token-1111111111"))
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	if fi2, _ := os.Stat(path); !fi2.ModTime().Equal(mtime) || fi2.Size() != fi.Size() {
+		t.Fatalf("test setup: mtime/size not identical")
+	}
+
+	poll() // first sight of the new content
+	if len(got) != 0 {
+		t.Fatalf("applied on the first poll that saw it")
+	}
+	now = now.Add(time.Second)
+	poll()
+	if len(got) != 1 {
+		t.Fatalf("reloads=%d after a same-size, same-mtime edit settled, want 1", len(got))
+	}
+	if tok := got[0].Auth.Token; tok != "new-token-1111111111" {
+		t.Fatalf("applied token %q, want the rotated one", tok)
+	}
+	// Nothing further changes: no second reload.
+	now = now.Add(5 * time.Second)
+	poll()
+	if len(got) != 1 {
+		t.Fatalf("reloads=%d, want it to stay 1", len(got))
+	}
+}
+
+// Same size and same mtime but changing content is still "changing":
+// it is not applied until the content stays the same for an interval.
+func TestWatch_SameSizeSameMtimeEditsStillSettle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, "old-token-0000000000"))
+	fi, _ := os.Stat(path)
+	mtime := fi.ModTime()
+	write := func(tok string) {
+		writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, tok))
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Unix(0, 0)
+	var got []*Config
+	poll := configPoller(path, time.Second, func() time.Time { return now }, Load, func(c *Config) error {
+		got = append(got, c)
+		return nil
+	}, func(err error) { t.Errorf("unexpected watcher error: %v", err) })
+
+	write("mid-token-aaaaaaaaaa")
+	poll()
+	now = now.Add(time.Second)
+	write("new-token-1111111111") // changed again before it settled
+	poll()
+	if len(got) != 0 {
+		t.Fatalf("applied a version that was still changing (%q)", got[0].Auth.Token)
+	}
+	now = now.Add(time.Second)
+	poll()
+	if len(got) != 1 || got[0].Auth.Token != "new-token-1111111111" {
+		t.Fatalf("got %d reloads, want 1 with the final token", len(got))
+	}
+}
+
+// A file that cannot be read is treated as unchanged: no reload, no error.
+func TestWatch_UnreadableFileIsNotAReload(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read any file")
+	}
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, minimalYAML)
+	now := time.Unix(0, 0)
+	poll := configPoller(path, time.Second, func() time.Time { return now }, Load, func(*Config) error {
+		t.Errorf("reload of an unreadable file")
+		return nil
+	}, func(err error) { t.Errorf("unexpected watcher error: %v", err) })
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		poll()
+		now = now.Add(time.Second)
+	}
 }
