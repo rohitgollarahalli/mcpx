@@ -53,6 +53,8 @@ Read the new definition. If the change is expected, scan the same config again w
 mcpx scan CONFIG --baseline FILE --update-baseline
 ```
 
+That run still reports each re-pinned tool, with "(baseline updated)" in the message, so it exits 1 under the default `--fail-on high`. The next scan against the updated file no longer flags those tools.
+
 If the change is not expected, remove the server.
 
 There is no option to ignore a single finding. `--fail-on critical` stops this finding from failing the run, but it does the same for every other `high` finding.

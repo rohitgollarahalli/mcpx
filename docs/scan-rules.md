@@ -64,7 +64,9 @@ server; the instruction applies even though the tool is never called.
 
 A tool's definition changed since the baseline file was recorded (a "rug
 pull"). Review the new definition. If the change is expected, re-pin it with
-`mcpx scan --baseline FILE --update-baseline` and commit the baseline.
+`mcpx scan CONFIG --baseline FILE --update-baseline` and commit the baseline.
+That run still reports each re-pinned tool, marked "(baseline updated)", so it
+exits 1 under the default `--fail-on high`; the next scan no longer flags it.
 
 ## MCPX007 directive-language
 
