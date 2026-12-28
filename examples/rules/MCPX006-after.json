@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "utils": {
+      "command": "go",
+      "args": ["run", "./examples/poisoned-mcp", "-rugpull"]
+    }
+  }
+}

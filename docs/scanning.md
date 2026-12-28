@@ -78,6 +78,8 @@ Summary  2 servers, 7 tools inspected — 1 critical, 4 high, 2 medium, 2 info
 
 Context cost is also reported by `--format json`: each server has `contextBytes` and `estimatedTokens`; the top level has `contextCost` with `servers`, `tools`, `bytes`, `estimatedTokens`, `unmeasured`, and `longestDescriptions` with `server`, `tool`, `descriptionBytes`. `bytes` is the sum of the compact re-encoded `tools/list` result sizes of the servers shown in the table (not the raw wire bytes); servers that could not be scanned, or scanned only in part, are excluded from the table and the total and counted in `unmeasured`. Token counts use bytes / 4. Token display rounds: under 1,000 exact, 1,000-999,499 as K (nearest thousand), 999,500 and above as M with one decimal.
 
+When scanning with `--baseline`, each server in `--format json` can also include `baselineDelta` (`tools`, `bytes`, `estimatedTokens`). It is omitted when there is no baseline entry, when the entry has no stored sizes yet, or when the server errored or was only partly scanned. `estimatedTokens` is calculated as `bytes / 4` on the delta, so it can differ by 1 from the difference between the two per-server `estimatedTokens` values. In text output, servers with a non-zero delta print one line under the server (and keep showing it on plain runs until you run with `--update-baseline`). For an old baseline without sizes, text output prints `baseline has no sizes yet; run with --update-baseline` once.
+
 Try it on the bundled malicious demo servers: `go run ./cmd/mcpx scan examples/scan/mcp.json`
 
 ```bash
@@ -100,7 +102,7 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 | `--fail-on` | `high` | Exit 1 when a finding is at or above this severity: `info`, `low`, `medium`, `high`, `critical` or `none` |
 | `--min-severity` | `info` | Text output only: hide findings below this severity (they still count in the summary) |
 | `--baseline` | none | Baseline file of tool hashes and per-server sizes (`toolCount`, `bytes`). Created on the first run; later scans flag changed tools (rug pulls) and report size deltas |
-| `--update-baseline` | off | With `--baseline`: re-pin changed tools and update stored sizes to their current definitions |
+| `--update-baseline` | off | With `--baseline`: re-pin changed tools and update stored sizes to their current definitions. The run still reports changed tools (marked "baseline updated"), so it can still exit 1 |
 | `--emit-config` | off | Write an `mcpx.yaml` that fronts the scanned servers and denies tools with a high or critical finding, instead of a report |
 | `--demo` | off | Scan built-in example tools instead of local configs (no network or child processes) |
 | `--timeout` | `45s` | Per-request timeout for each server |
@@ -123,7 +125,7 @@ Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `
 ## Scan your MCP configs in CI
 
 Add `.github/workflows/mcpx-scan.yml` to your repository (also kept, and
-linted, as [examples/ci/mcpx-scan.yml](../examples/ci/mcpx-scan.yml)). Findings show
+linted, as [examples/ci/mcpx-scan.yml](https://github.com/rohitgollarahalli/mcpx/blob/main/examples/ci/mcpx-scan.yml)). Findings show
 up in the Security tab (code scanning), and the job fails when a finding is at
 or above `fail-on`.
 

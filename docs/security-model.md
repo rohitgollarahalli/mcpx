@@ -1,6 +1,6 @@
 # Security model
 
-mcpx is a security gateway, so it should say plainly what it defends, how, and what it does not. This page maps known MCP attacks to mcpx's controls, with sources, and states the limits of a deterministic proxy. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+mcpx is a security gateway, so it should say plainly what it defends, how, and what it does not. This page maps known MCP attacks to mcpx's controls, with sources, and states the limits of a deterministic proxy. To report a vulnerability, see [SECURITY.md](https://github.com/rohitgollarahalli/mcpx/blob/main/SECURITY.md).
 
 ## Design stance
 

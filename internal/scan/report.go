@@ -382,7 +382,11 @@ func formatBaselineDelta(d *BaselineDelta) string {
 	}
 	if d.Bytes != 0 {
 		if d.EstimatedTokens == 0 {
-			parts = append(parts, fmt.Sprintf("tool definitions %+d bytes", d.Bytes))
+			word := "bytes"
+			if d.Bytes == 1 || d.Bytes == -1 {
+				word = "byte"
+			}
+			parts = append(parts, fmt.Sprintf("tool definitions %+d %s since baseline", d.Bytes, word))
 		} else {
 			sign := "+"
 			tok := d.EstimatedTokens
@@ -390,7 +394,7 @@ func formatBaselineDelta(d *BaselineDelta) string {
 				sign = "-"
 				tok = -tok
 			}
-			parts = append(parts, fmt.Sprintf("tool definitions %s%s tokens (~)", sign, formatTokens(tok)))
+			parts = append(parts, fmt.Sprintf("tool definitions %s%s tokens (~) since baseline", sign, formatTokens(tok)))
 		}
 	}
 	return strings.Join(parts, "; ")
