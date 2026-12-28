@@ -299,3 +299,15 @@ func TestURLNestedSchemeAndOpenQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestURLNestedUserinfoWithQueryOrAt(t *testing.T) {
+	for _, in := range []string{
+		"https://h//SECRETU:SECRETP?x@h2/",
+		"https://h//SECRETU:SECRETP#x@h2/",
+		"https://h//SECRETU:SECRETP@SECRETP@h2/",
+	} {
+		if got := redact.InText(in); strings.Contains(got, "SECRET") {
+			t.Errorf("InText(%q) = %q, leaks", in, got)
+		}
+	}
+}
