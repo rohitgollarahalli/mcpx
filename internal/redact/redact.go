@@ -41,8 +41,13 @@ func URL(s string) string {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
+	// A second authority inside the path ("http://http://u:pw@h/x", or a URL
+	// swallowed by an unterminated quote) still carries userinfo: cut it too.
+	path = pathUserinfo.ReplaceAllString(path, "//")
 	return head + authority + path
 }
+
+var pathUserinfo = regexp.MustCompile(`//[^/?#@\s]*@`)
 
 // HasSecret reports whether s is a URL that carries userinfo or a query:
 // the two places a key is usually put, which URL removes.

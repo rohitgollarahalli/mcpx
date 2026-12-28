@@ -286,3 +286,16 @@ func TestErrDropsShortPortQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestURLNestedSchemeAndOpenQuote(t *testing.T) {
+	for _, in := range []string{
+		"http://http://u:SECRET@h/x",
+		`Get "http://http://u:SECRET@h/x": boom`,
+		"x://y://u:SECRET@h/?q=1",
+		`x "A:// http://SECRETUSER:SECRET@h/p?k=SECRETQ#SECRETF`,
+	} {
+		if got := redact.InText(in); strings.Contains(got, "SECRET") {
+			t.Errorf("InText(%q) = %q, leaks", in, got)
+		}
+	}
+}
