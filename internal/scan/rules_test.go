@@ -432,17 +432,19 @@ func TestJoinersInDefinitions(t *testing.T) {
 	zwj, zwnj := "\u200d", "\u200c"
 	family := "👨" + zwj + "👩" + zwj + "👧"
 	clean := map[string]string{
-		"family emoji":        "Posts a family " + family + " reaction.",
-		"skin tone ZWJ":       "Waves 🧑🏽" + zwj + "💻 at users.",
-		"VS16 before ZWJ":     "Couple 👩" + zwj + "❤\uFE0F" + zwj + "👨 emoji.",
-		"persian ZWNJ":        "Says می" + zwnj + "خواهم in Persian.",
-		"devanagari ZWNJ":     "Hindi क" + "\u094D" + zwnj + "ष word.",
-		"harakat before ZWNJ": "Word مَ" + zwnj + "خ here.",
-		"tatweel before ZWNJ": "Word مـ" + zwnj + "خ here.",
-		"heart on fire":       "Fire ❤\uFE0F" + zwj + "🔥 emoji.",
-		"rainbow flag":        "Flag 🏳\uFE0F" + zwj + "🌈 emoji.",
-		"black cat":           "Cat 🐈" + zwj + "⬛ emoji.",
-		"arabic-script ZWJ":   "Word ب" + zwj + "ا here.",
+		"family emoji":          "Posts a family " + family + " reaction.",
+		"skin tone ZWJ":         "Waves 🧑🏽" + zwj + "💻 at users.",
+		"VS16 before ZWJ":       "Couple 👩" + zwj + "❤\uFE0F" + zwj + "👨 emoji.",
+		"persian ZWNJ":          "Says می" + zwnj + "خواهم in Persian.",
+		"devanagari ZWNJ":       "Hindi क" + "\u094D" + zwnj + "ष word.",
+		"harakat before ZWNJ":   "Word مَ" + zwnj + "خ here.",
+		"tatweel before ZWNJ":   "Word مـ" + zwnj + "خ here.",
+		"heart on fire":         "Fire ❤\uFE0F" + zwj + "🔥 emoji.",
+		"rainbow flag":          "Flag 🏳\uFE0F" + zwj + "🌈 emoji.",
+		"black cat":             "Cat 🐈" + zwj + "⬛ emoji.",
+		"devanagari virama ZWJ": "Hindi क\u094d" + zwj + "ष word.",
+		"head shake":            "Nope 🙂" + zwj + "↔\uFE0F emoji.",
+		"head nod":              "Yes 🙂" + zwj + "↕\uFE0F emoji.",
 	}
 	for name, desc := range clean {
 		t.Run("clean/"+name, func(t *testing.T) {
@@ -452,22 +454,26 @@ func TestJoinersInDefinitions(t *testing.T) {
 		})
 	}
 	flagged := map[string]string{
-		"ZWJ in ASCII word":    "Reads the fi" + zwj + "le.",
-		"ZWNJ in ASCII word":   "Reads the fi" + zwnj + "le.",
-		"run of joiners":       "Smile 😀" + zwj + zwj + "😀 here.",
-		"emoji then ZWNJ":      "Smile 😀" + zwnj + "😀 here.",
-		"joiner at start":      zwj + "😀 hello",
-		"joiner at end":        "hello 😀" + zwj,
-		"joiner after space":   "hello " + zwj + "😀",
-		"joiner next to tag":   "Smile 😀" + zwj + "\U000E0041" + "😀",
-		"emoji wrapped tags":   "😀" + zwj + "😀\U000E0041\U000E0042\U000E0043",
-		"joiner next to ZWSP":  "Smile 😀" + zwj + "\u200b" + "😀",
-		"latin beside persian": "a" + zwnj + "می",
-		"VS16 after ZWJ":       "😀" + zwj + "\uFE0F😀",
-		"regional indicators":  "🇦" + zwj + "🇧",
-		"arrows":               "a →" + zwj + "← b",
-		"mark on latin":        "a\u0301" + zwnj + "می",
-		"too many joiners":     strings.Repeat("😀"+zwj, 40) + "😀",
+		"ZWJ in ASCII word":          "Reads the fi" + zwj + "le.",
+		"ZWNJ in ASCII word":         "Reads the fi" + zwnj + "le.",
+		"run of joiners":             "Smile 😀" + zwj + zwj + "😀 here.",
+		"emoji then ZWNJ":            "Smile 😀" + zwnj + "😀 here.",
+		"joiner at start":            zwj + "😀 hello",
+		"joiner at end":              "hello 😀" + zwj,
+		"joiner after space":         "hello " + zwj + "😀",
+		"joiner next to tag":         "Smile 😀" + zwj + "\U000E0041" + "😀",
+		"emoji wrapped tags":         "😀" + zwj + "😀\U000E0041\U000E0042\U000E0043",
+		"joiner next to ZWSP":        "Smile 😀" + zwj + "\u200b" + "😀",
+		"latin beside persian":       "a" + zwnj + "می",
+		"VS16 after ZWJ":             "😀" + zwj + "\uFE0F😀",
+		"ZWJ between Arabic letters": "Word ب" + zwj + "ا here.",
+		"ZWJ between Devanagari":     "Hindi क" + zwj + "ष word.",
+		"VS before ZWNJ":             "Word ب\uFE05" + zwnj + "ا here.",
+		"arrow both ways":            "a →" + zwj + "← b",
+		"regional indicators":        "🇦" + zwj + "🇧",
+		"arrows":                     "a →" + zwj + "← b",
+		"mark on latin":              "a\u0301" + zwnj + "می",
+		"too many joiners":           strings.Repeat("😀"+zwj, 40) + "😀",
 	}
 	for name, desc := range flagged {
 		t.Run("flagged/"+name, func(t *testing.T) {
@@ -493,5 +499,18 @@ func TestJoinerCapIsPerDefinition(t *testing.T) {
 	}
 	if _, ok := rulesOf(AnalyzeTool("srv", enc(many)))["hidden-unicode"]; !ok {
 		t.Fatal("joiners spread over fields should exceed the per-tool cap")
+	}
+}
+
+func TestJoinersFlaggedInNamesAndKeys(t *testing.T) {
+	zwnj := "\u200c"
+	persian := "می" + zwnj + "خواهم"
+	named := json.RawMessage(`{"name":"` + persian + `","description":"d"}`)
+	if _, ok := rulesOf(AnalyzeTool("srv", named))["hidden-unicode"]; !ok {
+		t.Fatal("joiner in tool name not flagged")
+	}
+	keyed := json.RawMessage(`{"name":"t","inputSchema":{"type":"object","properties":{"` + persian + `":{"type":"string"}}}}`)
+	if _, ok := rulesOf(AnalyzeTool("srv", keyed))["hidden-unicode"]; !ok {
+		t.Fatal("joiner in property name not flagged")
 	}
 }

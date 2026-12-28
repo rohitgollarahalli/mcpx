@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a joiner/non-joiner between letters of Arabic-script and Indic scripts (up to 32 per tool definition across all its fields). Joiners in Latin words, runs, at the ends, or next to other hidden characters are still flagged (#374).
+- `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a non-joiner between Arabic-script letters, or a non-joiner (or a joiner after a virama) in Indic scripts (up to 32 per tool definition across all its fields). Joiners in Latin words, runs, at the ends, or next to other hidden characters are still flagged, and so is every joiner in a tool name or property name (#374).
 
 ### Added
 

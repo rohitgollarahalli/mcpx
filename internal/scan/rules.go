@@ -431,7 +431,13 @@ func analyzeText(server, tool string, f textField) []Finding {
 			f.text = ic.text
 		}
 	}
-	hidden, kinds, at := invisibleReportMode(f.text, false, f.joiners)
+	// A tool name or a property key is an identifier: a joiner there makes a
+	// look-alike of another name, so none is tolerated.
+	budget := f.joiners
+	if f.loc == "name" || strings.HasSuffix(f.loc, " (key)") {
+		budget = new(int)
+	}
+	hidden, kinds, at := invisibleReportMode(f.text, false, budget)
 	if kinds != "" {
 		msg := "Invisible characters (" + kinds + ")"
 		ev := ""
@@ -1205,15 +1211,22 @@ const maxJoinersInResult = 8
 
 // maxPlausibleJoiners is how many joiners in a plausible spot (see
 // plausibleJoiner) a whole tool definition, or the server instructions, may
-// hold across all its fields. A few long emoji sequences or
-// a paragraph of Persian fit; a joiner-encoded payload does not.
+// hold across all its fields. A few long emoji sequences or a paragraph of
+// Persian fit; a joiner-encoded payload does not.
 const maxPlausibleJoiners = 32
 
 // plausibleJoiner reports whether the joiner r at byte offset i of s sits where
-// ordinary text puts one: a ZWJ between two emoji (a VS16 may precede it), or a
-// ZWNJ/ZWJ between two letters of Arabic or an Indic script. A joiner at either
-// end, next to another joiner or any other hidden character, or inside a Latin
-// word is not plausible.
+// ordinary text puts one:
+//   - a ZWJ between two emoji (a VS16 may precede it; U+2194 and U+2195 may
+//     follow it, as in the head-shake emoji);
+//   - a ZWNJ between two Arabic-script letters (harakat and tatweel may sit
+//     before it);
+//   - in an Indic script, a ZWNJ between two letters, or a ZWJ right after a
+//     virama.
+//
+// A joiner at either end, next to another joiner or any other hidden
+// character, or inside a Latin word is not plausible. Allowing only one joiner
+// per spot also stops the choice between ZWJ and ZWNJ from carrying a bit.
 func plausibleJoiner(s string, i int, r rune) bool {
 	before, _ := utf8.DecodeLastRuneInString(s[:i])
 	after, _ := utf8.DecodeRuneInString(s[i+utf8.RuneLen(r):])
@@ -1222,24 +1235,47 @@ func plausibleJoiner(s string, i int, r rune) bool {
 		if b == 0xFE0F {
 			b, _ = utf8.DecodeLastRuneInString(s[:i-utf8.RuneLen(0xFE0F)])
 		}
-		if isEmojiRune(b) && isEmojiRune(after) {
+		if isEmojiRune(b) && (isEmojiRune(after) || after == 0x2194 || after == 0x2195) {
 			return true
 		}
 	}
-	if !isJoinerScriptRune(after, false) {
-		return false
-	}
 	// Walk back over harakat and tatweel (not in a joiner script by Unicode)
-	// to the letter or mark they belong to.
+	// to the letter or mark they belong to. Hidden characters end the walk.
+	var base rune
 	for j := i; j > 0; {
 		c, n := utf8.DecodeLastRuneInString(s[:j])
 		j -= n
-		if isJoinerScriptRune(c, true) {
-			return true
+		if isInvisible(c) || isVariationSelector(c) {
+			return false
+		}
+		if joinerScript(c) != nil {
+			if !unicode.IsLetter(c) && !unicode.IsMark(c) {
+				return false
+			}
+			base = c
+			break
 		}
 		if !unicode.Is(unicode.Mn, c) && c != 0x0640 {
 			return false
 		}
+	}
+	if base == 0 {
+		return false
+	}
+	sc := joinerScript(base)
+	if joinerScript(after) != sc || !unicode.IsLetter(after) {
+		return false
+	}
+	if sc == unicode.Arabic {
+		return r == 0x200C
+	}
+	return r == 0x200C || isVirama(before)
+}
+
+func isVirama(r rune) bool {
+	switch r {
+	case 0x094D, 0x09CD, 0x0A4D, 0x0ACD, 0x0B4D, 0x0BCD, 0x0C4D, 0x0CCD, 0x0D4D, 0x0DCA:
+		return true
 	}
 	return false
 }
@@ -1259,11 +1295,14 @@ var joinerScripts = []*unicode.RangeTable{
 	unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala,
 }
 
-// isJoinerScriptRune reports whether r is a letter of a script that uses
-// joiners. Before the joiner (before true) its combining marks, such as an
-// Indic virama, count too.
-func isJoinerScriptRune(r rune, before bool) bool {
-	return unicode.In(r, joinerScripts...) && (unicode.IsLetter(r) || (before && unicode.IsMark(r)))
+// joinerScript returns the joiner-using script table that r belongs to, or nil.
+func joinerScript(r rune) *unicode.RangeTable {
+	for _, t := range joinerScripts {
+		if unicode.Is(t, r) {
+			return t
+		}
+	}
+	return nil
 }
 
 // invisibleReportMode returns any ASCII text smuggled as Unicode tag
