@@ -239,6 +239,9 @@ func main() {
 	if w := authIgnoredWarning(cfg); w != "" {
 		slog.Warn(w)
 	}
+	if w := corsIgnoredWarning(cfg); w != "" {
+		slog.Warn(w)
+	}
 
 	go func() {
 		slog.Info("mcpx gateway starting",
@@ -760,6 +763,17 @@ func authIgnoredWarning(cfg *config.Config) string {
 		"; otherwise remove the unused keys"
 }
 
+// corsIgnoredWarning returns a warning when cors.allowed_origins is set while
+// cors.enabled is not true. It is a warning so disabled blocks keep loading,
+// and names the key without printing its values.
+func corsIgnoredWarning(cfg *config.Config) string {
+	c := cfg.CORS
+	if c == nil || c.Enabled || len(c.AllowedOrigins) == 0 {
+		return ""
+	}
+	return "cors block sets allowed_origins but cors.enabled is not true, so it is ignored. To turn CORS on, set cors.enabled: true; otherwise remove allowed_origins"
+}
+
 // rebindingWarning returns a warning when a web page can reach an
 // unauthenticated gateway through DNS rebinding: auth is off, the Host check
 // is not active, and the gateway listens on loopback (allowed_hosts has "*")
@@ -1067,6 +1081,9 @@ func (r *reloader) apply(newCfg *config.Config) error {
 		slog.Warn(w)
 	}
 	if w := authIgnoredWarning(newCfg); w != "" {
+		slog.Warn(w)
+	}
+	if w := corsIgnoredWarning(newCfg); w != "" {
 		slog.Warn(w)
 	}
 	if newCfg.Cache != nil && newCfg.Cache.PurgeOnReload {
