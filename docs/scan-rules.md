@@ -24,6 +24,10 @@ scanning, each alert links here. Severity decides the exit code: `--fail-on`
 | MCPX016 | read-only-hint-mismatch | medium |
 | MCPX017 | invalid-input-schema-root | low |
 | MCPX018 | missing-tool-annotations | info |
+| MCPX019 | approval-bypass | high |
+| MCPX020 | unrestricted-bash | medium |
+| MCPX021 | project-hook | info, high for download-and-execute |
+| MCPX022 | codex-full-access | high |
 
 The first thing to check for any finding is whether you trust the server. If
 you do not, remove it from the config. The notes below cover what to do when
@@ -290,3 +294,29 @@ therefore count as present. An object containing only unknown extension fields,
 or standard fields with invalid types, does not count as a valid annotation
 object for this rule. Add accurate annotations where they help clients
 understand the tool, but do not treat annotations as a security boundary.
+
+## MCPX019 approval-bypass
+
+Claude Code's user or managed settings bypass permission prompts through
+`permissions.defaultMode` set to `bypassPermissions`. Use a permission mode
+that requires approval for risky actions.
+
+## MCPX020 unrestricted-bash
+
+Claude Code's `permissions.allow` includes `Bash` or `Bash(*)`, allowing
+unrestricted Bash commands. Remove the broad rule and allow only specific
+commands.
+
+## MCPX021 project-hook
+
+A project-level Claude Code hook runs a command. This is informational unless
+it appears to download and execute code, which is high severity. Review
+unfamiliar hooks before trusting a repository. The scanner never executes
+hooks.
+
+## MCPX022 codex-full-access
+
+Codex combines `approval_policy = "never"` with
+`sandbox_mode = "danger-full-access"`, disabling approvals while granting
+unrestricted filesystem and network access. Use a restrictive approval
+policy and sandbox mode.

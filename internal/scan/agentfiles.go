@@ -151,7 +151,7 @@ func agentDirs(workDir string) (dirs []string, root string) {
 // ok is false for a missing path or a non-file (silently ignored). skipped
 // is set when the file exists but must not be read.
 func resolveAgentFile(path, boundary string) (real, skipped string, ok bool) {
-	li, err := os.Lstat(path)
+	li, err := os.Lstat(path) //nolint:gosec // candidate paths are built from fixed filenames and checked against the repository boundary below
 	if err != nil {
 		return "", "", false
 	}
@@ -171,7 +171,7 @@ func resolveAgentFile(path, boundary string) (real, skipped string, ok bool) {
 			return real, "symlink points into .git, not read", true
 		}
 	}
-	st, err := os.Stat(real)
+	st, err := os.Stat(real) //nolint:gosec // real is symlink-resolved and boundary-checked above
 	if err != nil || !st.Mode().IsRegular() {
 		return "", "", false
 	}

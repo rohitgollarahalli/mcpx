@@ -23,6 +23,10 @@ No Go toolchain? Use the install script, which downloads the release binary for 
 | `high-risk-capability`, `missing-tool-annotations` | info | Tools whose name says they run commands, delete data, or move money, or that the server marks `destructiveHint`; tools without valid standard annotations |
 | `unsafe-tool-name` | high | Path traversal, path separators, control characters, mixed-script look-alikes and fullwidth characters in tool names. |
 | `unpinned-package` | medium | A stdio server started through `npx`, `uvx`, `pipx run`, `docker run` or a similar launcher with no exact version, so the latest release runs on every start. Read from the config, so it also covers servers that failed to start |
+| `approval-bypass` | high | Claude Code configured to bypass permission prompts (`bypassPermissions`). |
+| `unrestricted-bash` | medium | Claude Code allows bare `Bash` or `Bash(*)`. |
+| `project-hook` | info / high | Project hooks that run commands; high when download-and-execute behavior is detected. |
+| `codex-full-access` | high | Codex disables approvals while granting unrestricted sandbox access. |
 | `insecure-transport` | medium / high | A remote backend reached over plain `http://` to a non-loopback host (high when the entry also sends `headers`), or a remote OpenAPI spec URL over plain `http://` (always medium) |
 
 Output of `mcpx scan examples/scan/mcp.json` (the demo servers below), as printed by the text report:

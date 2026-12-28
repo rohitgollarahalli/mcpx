@@ -108,15 +108,11 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	p := palette{on: o.Color}
 	fmt.Fprintf(w, "%s %s\n\n", p.bold("mcpx scan"), p.dim("· MCP tool poisoning & security scanner"))
 
-	if len(r.Configs) == 0 {
-		fmt.Fprintln(w, "No MCP client configs found. Pass one explicitly:")
+	if len(r.Configs) == 0 && len(r.AgentSettingsFiles) == 0 && len(r.AgentFiles) == 0 {
+		fmt.Fprintln(w, "No MCP client configs or supported agent settings found. Pass an MCP config explicitly:")
 		fmt.Fprintln(w, "  mcpx scan path/to/claude_desktop_config.json")
 		fmt.Fprintln(w, "Or try a built-in demo:")
 		fmt.Fprintln(w, "  mcpx scan --demo")
-		if len(r.AgentFiles) > 0 {
-			fmt.Fprintln(w)
-			r.writeAgentFiles(w, p, o, map[string]bool{})
-		}
 		return
 	}
 	fmt.Fprintln(w, p.bold("Configs"))
@@ -260,6 +256,35 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if len(r.AgentFiles) > 0 {
 		fmt.Fprintln(w)
 		hidden += r.writeAgentFiles(w, p, o, shown)
+	}
+
+	// Agent settings are reported separately from MCP servers.
+	if len(r.AgentSettingsFiles) > 0 {
+		fmt.Fprintln(w, "\n"+p.bold("Agent settings"))
+		for _, file := range r.AgentSettingsFiles {
+			label := SafeText(file.Client) + " · " + SafeText(file.Path)
+			if file.Error != "" {
+				fmt.Fprintf(w, "  %s\n", p.red("✗ "+label+": "+SafeText(file.Error)))
+				continue
+			}
+			fmt.Fprintf(w, "  %s\n", label)
+
+			for _, f := range r.Findings {
+				if f.Source != file.Path {
+					continue
+				}
+				if f.Severity < o.MinSeverity {
+					hidden++
+					continue
+				}
+				shown[f.RuleID] = true
+				fmt.Fprintf(w, "     %s %s  %s\n", p.sev(f.Severity), p.bold(f.Rule), SafeText(f.Location))
+				fmt.Fprintf(w, "              %s\n", SafeText(f.Message))
+				if f.Evidence != "" {
+					fmt.Fprintf(w, "              %s\n", p.dim(SafeText(f.Evidence)))
+				}
+			}
+		}
 	}
 
 	// One link per rule that has a finding on show, in rule ID order.

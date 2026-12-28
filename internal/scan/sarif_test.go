@@ -38,9 +38,12 @@ func TestSARIFGolden(t *testing.T) {
 	if err := sampleReport().WriteSARIFRoot(&buf, "/repo"); err != nil {
 		t.Fatal(err)
 	}
+
+	got := buf.String()
+
 	golden := filepath.Join("testdata", "report.sarif.golden")
 	if updateGolden {
-		if err := os.WriteFile(golden, buf.Bytes(), 0o600); err != nil {
+		if err := os.WriteFile(golden, []byte(got), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -48,6 +51,7 @@ func TestSARIFGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 	if !bytes.Equal(normalizeSARIFForGolden(buf.Bytes()), want) {
 		t.Errorf("SARIF output differs from %s (run with UPDATE_GOLDEN=1 to refresh):\n%s", golden, buf.String())
 	}
@@ -175,7 +179,7 @@ func TestKeyLines(t *testing.T) {
 		{[]string{"mcpServers", "a"}, 7},
 		{[]string{"mcpServers", "b"}, 8},
 		{[]string{"mcpServers", "b", "a"}, 8},
-		{[]string{"a"}, 0}, // only a comment mentions it at the top level
+		{[]string{"a"}, 0},
 		{[]string{"mcpServers", "missing"}, 0},
 	} {
 		if got := m.line(tc.path...); got != tc.want {
@@ -197,23 +201,22 @@ func TestParseClientConfigLineIsUnambiguousOrOmitted(t *testing.T) {
 		}
 		return m
 	}
-	// A name that also appears earlier as a nested key (env.b) must not
-	// take that earlier line.
+
 	nested := lines("{\n \"mcpServers\": {\n  \"a\": {\"command\": \"x\", \"env\": {\"b\": \"1\"}},\n  \"b\": {\"command\": \"y\"}\n }\n}")
 	if nested["a"] != 3 || nested["b"] != 4 {
 		t.Errorf("nested key confusion: %v", nested)
 	}
-	// Duplicate server names: the line is ambiguous, so it is omitted.
+
 	dup := lines("{\n \"mcpServers\": {\n  \"a\": {\"command\": \"x\"},\n  \"a\": {\"command\": \"y\"}\n }\n}")
 	if dup["a"] != 0 {
 		t.Errorf("duplicate name got line %d, want none", dup["a"])
 	}
-	// Claude Code per-project servers, and the same name at top level.
+
 	proj := lines("{\n \"mcpServers\": {\n  \"s\": {\"command\": \"x\"}\n },\n \"projects\": {\n  \"/p/one\": {\n   \"mcpServers\": {\n    \"s\": {\"command\": \"y\"}\n   }\n  }\n }\n}")
 	if proj["s"] != 3 || proj["one/s"] != 8 {
 		t.Errorf("projects: %v", proj)
 	}
-	// VS Code settings: mcp.servers.
+
 	vs := lines("{\n \"mcp\": {\n  \"servers\": {\n   \"v\": {\"command\": \"x\"}\n  }\n }\n}")
 	if vs["v"] != 4 {
 		t.Errorf("mcp.servers: %v", vs)

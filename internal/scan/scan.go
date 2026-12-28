@@ -102,10 +102,18 @@ type LongestDescription struct {
 	DescriptionBytes int    `json:"descriptionBytes"`
 }
 
+// AgentSettingsFile records an agent settings file inspected by the scanner.
+type AgentSettingsFile struct {
+	Path   string `json:"path"`
+	Client string `json:"client"`
+	Error  string `json:"error,omitempty"`
+}
+
 // Report is the full result of a scan.
 type Report struct {
 	Version              string               `json:"version"`
 	Configs              []ConfigFile         `json:"configs"`
+	AgentSettingsFiles   []AgentSettingsFile  `json:"agentSettingsFiles,omitempty"`
 	Servers              []ServerResult       `json:"servers"`
 	Findings             []Finding            `json:"findings"`
 	BaselineCreated      bool                 `json:"baselineCreated,omitempty"`
@@ -228,9 +236,14 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if home == "" {
 			home, _ = os.UserHomeDir()
 		}
+
 		var found []Finding
 		rep.AgentFiles, found = ScanAgentFiles(work, home)
 		rep.Findings = append(rep.Findings, found...)
+
+		settingsFiles, settingsFindings := auditAgentSettings(work, home)
+		rep.AgentSettingsFiles = settingsFiles
+		rep.Findings = append(rep.Findings, settingsFindings...)
 	}
 
 	// A cancelled scan has cut-off results; pinning them would corrupt the

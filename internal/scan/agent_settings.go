@@ -1,0 +1,613 @@
+package scan
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+type agentSettingsTarget struct {
+	path     string
+	realPath string
+	skipped  string
+	client   string
+	scope    string
+}
+
+type claudePermissions struct {
+	DefaultMode string   `json:"defaultMode"`
+	Allow       []string `json:"allow"`
+}
+
+type claudeHook struct {
+	Type    string   `json:"type"`
+	Command string   `json:"command"`
+	Args    []string `json:"args"`
+}
+
+type claudeHookGroup struct {
+	Hooks []claudeHook `json:"hooks"`
+}
+
+func discoverAgentSettings(workDir, homeDir string) []agentSettingsTarget {
+	var targets []agentSettingsTarget
+	seen := make(map[string]bool)
+
+	add := func(client, scope, path, boundary string) {
+		real, skipped, ok := resolveAgentFile(path, boundary)
+		if !ok {
+			return
+		}
+
+		key := real
+		if resolved, err := filepath.Abs(real); err == nil {
+			key = filepath.Clean(resolved)
+		}
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+
+		targets = append(targets, agentSettingsTarget{
+			path:     path,
+			realPath: real,
+			skipped:  skipped,
+			client:   client,
+			scope:    scope,
+		})
+	}
+
+	if workDir != "" {
+		if abs, err := filepath.Abs(workDir); err == nil {
+			workDir = abs
+		}
+		if real, err := filepath.EvalSymlinks(workDir); err == nil {
+			workDir = real
+		}
+
+		dirs, root := agentDirs(workDir)
+		boundary := root
+		if real, err := filepath.EvalSymlinks(root); err == nil {
+			boundary = real
+		}
+
+		for _, dir := range dirs {
+			add(
+				"Claude Code",
+				"project",
+				filepath.Join(dir, ".claude", "settings.json"),
+				boundary,
+			)
+			add(
+				"Claude Code",
+				"project",
+				filepath.Join(dir, ".claude", "settings.local.json"),
+				boundary,
+			)
+		}
+	}
+
+	if homeDir != "" {
+		add(
+			"Claude Code",
+			"user",
+			filepath.Join(homeDir, ".claude", "settings.json"),
+			"",
+		)
+		add(
+			"Codex",
+			"user",
+			filepath.Join(homeDir, ".codex", "config.toml"),
+			"",
+		)
+	}
+
+	var managedPath string
+	switch runtime.GOOS {
+	case "windows":
+		if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
+			managedPath = filepath.Join(
+				programFiles,
+				"ClaudeCode",
+				"managed-settings.json",
+			)
+		}
+	case "darwin":
+		managedPath = filepath.Join(
+			string(filepath.Separator),
+			"Library",
+			"Application Support",
+			"ClaudeCode",
+			"managed-settings.json",
+		)
+	default:
+		managedPath = filepath.Join(
+			string(filepath.Separator),
+			"etc",
+			"claude-code",
+			"managed-settings.json",
+		)
+	}
+
+	if managedPath != "" {
+		add("Claude Code", "managed", managedPath, "")
+	}
+
+	return targets
+}
+
+func auditAgentSettings(workDir, homeDir string) ([]AgentSettingsFile, []Finding) {
+	var files []AgentSettingsFile
+	var findings []Finding
+
+	for _, target := range discoverAgentSettings(workDir, homeDir) {
+		entry := AgentSettingsFile{
+			Path:   target.path,
+			Client: target.client,
+		}
+
+		if target.skipped != "" {
+			entry.Error = target.skipped
+			files = append(files, entry)
+			continue
+		}
+
+		data, err := readCapped(target.realPath)
+		if err != nil {
+			entry.Error = err.Error()
+			files = append(files, entry)
+			continue
+		}
+
+		switch target.client {
+		case "Claude Code":
+			var settings map[string]json.RawMessage
+			if err := json.Unmarshal(data, &settings); err != nil {
+				entry.Error = err.Error()
+				break
+			}
+
+			if settings == nil {
+				entry.Error = "settings must contain a JSON object"
+				break
+			}
+
+			if err := validateClaudeSettings(settings); err != nil {
+				entry.Error = err.Error()
+				break
+			}
+
+			findings = append(findings, auditClaudeSettings(target, settings)...)
+
+		case "Codex":
+			// Decode into a generic map because approval_policy can be
+			// either a string or a TOML table in valid configurations.
+			var config map[string]any
+
+			if _, err := toml.Decode(string(data), &config); err != nil {
+				entry.Error = err.Error()
+				break
+			}
+
+			approvalPolicy, approvalIsString :=
+				config["approval_policy"].(string)
+			sandboxMode, sandboxIsString :=
+				config["sandbox_mode"].(string)
+
+			if approvalIsString &&
+				sandboxIsString &&
+				approvalPolicy == "never" &&
+				sandboxMode == "danger-full-access" {
+				findings = append(findings, settingsFinding(
+					"codex-full-access",
+					target,
+					"approval_policy + sandbox_mode",
+					"Codex disables approvals while allowing unrestricted filesystem and network access.",
+					"Use a restrictive approval policy and sandbox mode.",
+				))
+			}
+		}
+
+		files = append(files, entry)
+	}
+
+	return files, findings
+}
+
+func validateClaudeSettings(settings map[string]json.RawMessage) error {
+	if raw := settings["permissions"]; len(raw) > 0 {
+		var permissions claudePermissions
+		if err := json.Unmarshal(raw, &permissions); err != nil {
+			return fmt.Errorf("invalid permissions settings: %w", err)
+		}
+	}
+
+	if raw := settings["hooks"]; len(raw) > 0 {
+		var hooks map[string][]claudeHookGroup
+		if err := json.Unmarshal(raw, &hooks); err != nil {
+			return fmt.Errorf("invalid hooks settings: %w", err)
+		}
+	}
+
+	return nil
+}
+
+func auditClaudeSettings(
+	target agentSettingsTarget,
+	settings map[string]json.RawMessage,
+) []Finding {
+	var findings []Finding
+
+	var permissions claudePermissions
+	if raw := settings["permissions"]; len(raw) > 0 {
+		_ = json.Unmarshal(raw, &permissions)
+
+		if target.scope != "project" &&
+			permissions.DefaultMode == "bypassPermissions" {
+			findings = append(findings, settingsFinding(
+				"approval-bypass",
+				target,
+				"permissions.defaultMode",
+				"Claude Code is configured to bypass permission prompts.",
+				"Use a permission mode that requires approval for risky actions.",
+			))
+		}
+
+		for _, rule := range permissions.Allow {
+			normalized := strings.Join(strings.Fields(rule), "")
+			if strings.EqualFold(normalized, "Bash") ||
+				strings.EqualFold(normalized, "Bash(*)") ||
+				strings.EqualFold(normalized, "Bash(*:*)") ||
+				strings.EqualFold(normalized, "Bash(**)") {
+				findings = append(findings, settingsFinding(
+					"unrestricted-bash",
+					target,
+					"permissions.allow",
+					"Claude Code allows unrestricted Bash commands.",
+					"Remove the broad Bash allow rule and allow only specific commands.",
+				))
+				break
+			}
+		}
+	}
+
+	if target.scope == "project" {
+		var hooks map[string][]claudeHookGroup
+		if raw := settings["hooks"]; len(raw) > 0 {
+			_ = json.Unmarshal(raw, &hooks)
+		}
+
+		for event, groups := range hooks {
+			for groupIndex, group := range groups {
+				for hookIndex, hook := range group.Hooks {
+					hookType := strings.ToLower(strings.TrimSpace(hook.Type))
+					command := strings.TrimSpace(hook.Command)
+
+					if len(hook.Args) > 0 {
+						command += " " + strings.Join(hook.Args, " ")
+					}
+
+					severity := SevInfo
+					message := fmt.Sprintf(
+						"Project-level Claude Code hook of type %q is configured.",
+						hookType,
+					)
+
+					if hookType == "command" {
+						message = "Project-level Claude Code hook runs a command."
+						if riskyHookCommand(command) {
+							severity = SevHigh
+							message = "Project-level Claude Code hook appears to download and execute code."
+						}
+					}
+
+					location := fmt.Sprintf(
+						"hooks.%s[%d].hooks[%d]",
+						event,
+						groupIndex,
+						hookIndex,
+					)
+
+					if hookType == "command" {
+						location += ".command"
+					} else {
+						location += ".type"
+					}
+
+					finding := settingsFinding(
+						"project-hook",
+						target,
+						location,
+						message,
+						"Review the hook configuration before trusting this project.",
+					)
+					finding.Severity = severity
+					findings = append(findings, finding)
+				}
+			}
+		}
+	}
+
+	return findings
+}
+
+func riskyHookCommand(command string) bool {
+	lower := strings.ToLower(command)
+
+	// Detect command substitution inside quoted shell arguments.
+	if strings.Contains(lower, "$(") &&
+		containsAny(lower,
+			"eval ",
+			"sh -c",
+			"bash -c",
+			"zsh -c",
+		) &&
+		containsAny(lower,
+			"curl ",
+			"wget ",
+			"iwr ",
+			"irm ",
+		) {
+		return true
+	}
+
+	tokens := tokenizeCommand(command)
+
+	isFetcher := func(token string) bool {
+		switch commandName(token) {
+		case "curl", "wget", "iwr", "irm", "invoke-webrequest",
+			"invoke-restmethod", "downloadstring", "downloadfile":
+			return true
+		default:
+			return false
+		}
+	}
+
+	isInterpreter := func(token string) bool {
+		switch commandName(token) {
+		case "sh", "bash", "zsh", "dash",
+			"python", "python2", "python3",
+			"node", "perl", "ruby",
+			"iex", "invoke-expression",
+			"powershell", "pwsh":
+			return true
+		default:
+			return false
+		}
+	}
+
+	// Detect download piped directly into an interpreter.
+	for i, token := range tokens {
+		if token != "|" {
+			continue
+		}
+
+		segmentStart := i - 1
+		for segmentStart >= 0 &&
+			tokens[segmentStart] != ";" &&
+			tokens[segmentStart] != "&&" &&
+			tokens[segmentStart] != "||" &&
+			tokens[segmentStart] != "|" {
+			segmentStart--
+		}
+
+		hasFetcher := false
+		for j := segmentStart + 1; j < i; j++ {
+			if isFetcher(tokens[j]) {
+				hasFetcher = true
+				break
+			}
+		}
+		if !hasFetcher {
+			continue
+		}
+
+		start := i + 1
+		if start < len(tokens) && commandName(tokens[start]) == "sudo" {
+			start++
+			for start < len(tokens) && strings.HasPrefix(tokens[start], "-") {
+				option := tokens[start]
+				start++
+				if option == "-u" || option == "-g" ||
+					option == "-h" || option == "-p" {
+					start++
+				}
+			}
+		}
+
+		for start < len(tokens) &&
+			(tokens[start] == "env" ||
+				tokens[start] == "command" ||
+				tokens[start] == "exec") {
+			start++
+		}
+
+		if start < len(tokens) && isInterpreter(tokens[start]) {
+			return true
+		}
+	}
+
+	// Detect process substitution: bash <(curl ...) or similar.
+	for i, token := range tokens {
+		if token == "<" && i+1 < len(tokens) && tokens[i+1] == "(" {
+			for j := i + 2; j < len(tokens) && tokens[j] != ")"; j++ {
+				if isFetcher(tokens[j]) {
+					return true
+				}
+			}
+		}
+	}
+
+	// Detect command substitution used by an execution command.
+	for i, token := range tokens {
+		if token != "$" || i+1 >= len(tokens) || tokens[i+1] != "(" {
+			continue
+		}
+
+		hasFetcher := false
+		for j := i + 2; j < len(tokens) && tokens[j] != ")"; j++ {
+			if isFetcher(tokens[j]) {
+				hasFetcher = true
+				break
+			}
+		}
+		if !hasFetcher {
+			continue
+		}
+
+		for _, candidate := range tokens {
+			switch commandName(candidate) {
+			case "eval", "sh", "bash", "zsh", "dash",
+				"powershell", "pwsh", "iex", "invoke-expression":
+				return true
+			}
+		}
+	}
+
+	// Detect downloading a file and executing that same file later.
+	for i, token := range tokens {
+		if !isFetcher(token) {
+			continue
+		}
+
+		var outputFile string
+		for j := i + 1; j+1 < len(tokens); j++ {
+			if tokens[j] == "-o" || tokens[j] == "--output" {
+				outputFile = tokens[j+1]
+				break
+			}
+		}
+
+		if outputFile == "" {
+			continue
+		}
+
+		for j := i + 1; j+1 < len(tokens); j++ {
+			if tokens[j] != "&&" && tokens[j] != ";" {
+				continue
+			}
+
+			if !isInterpreter(tokens[j+1]) {
+				continue
+			}
+
+			for k := j + 2; k < len(tokens); k++ {
+				if tokens[k] == outputFile {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}
+
+func commandName(token string) string {
+	token = strings.TrimSpace(token)
+	token = strings.Trim(token, `"'`)
+	token = strings.TrimRight(token, ",;)")
+	token = strings.ReplaceAll(token, `\`, "/")
+
+	if index := strings.LastIndex(token, "/"); index >= 0 {
+		token = token[index+1:]
+	}
+
+	return strings.ToLower(token)
+}
+
+func tokenizeCommand(command string) []string {
+	var tokens []string
+	var current strings.Builder
+	var quote rune
+	var parenDepth int
+
+	flush := func() {
+		if current.Len() > 0 {
+			tokens = append(tokens, current.String())
+			current.Reset()
+		}
+	}
+
+	runes := []rune(command)
+
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+
+		if quote != 0 {
+			if r == '\\' && i+1 < len(runes) {
+				i++
+				current.WriteRune(runes[i])
+				continue
+			}
+			if r == quote {
+				quote = 0
+				continue
+			}
+			current.WriteRune(r)
+			continue
+		}
+
+		switch r {
+		case '\'', '"', '`':
+			quote = r
+		case '(':
+			flush()
+			parenDepth++
+			tokens = append(tokens, "(")
+		case ')':
+			flush()
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			tokens = append(tokens, ")")
+		case ' ', '\t', '\n', '\r':
+			flush()
+		case '|', ';', '&', '<', '>':
+			flush()
+			operator := string(r)
+			if i+1 < len(runes) && runes[i+1] == r {
+				operator += operator
+				i++
+			}
+			tokens = append(tokens, operator)
+		default:
+			current.WriteRune(r)
+		}
+	}
+
+	flush()
+	return tokens
+}
+
+func containsAny(value string, patterns ...string) bool {
+	for _, pattern := range patterns {
+		if strings.Contains(value, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func settingsFinding(
+	name string,
+	target agentSettingsTarget,
+	location string,
+	message string,
+	safer string,
+) Finding {
+	f := newFinding(
+		rule(name),
+		target.client+" settings",
+		"",
+		location,
+		message,
+		safer,
+	)
+	f.Source = target.path
+	return f
+}
