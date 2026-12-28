@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -107,10 +106,12 @@ func ScanAgentFiles(workDir, homeDir string) ([]AgentFile, []Finding) {
 			for _, name := range projectAgentFiles {
 				read(filepath.Join(d, name), boundary)
 			}
-			if mdc, err := filepath.Glob(filepath.Join(d, ".cursor", "rules", "*.mdc")); err == nil {
-				sort.Strings(mdc)
-				for _, p := range mdc {
-					read(p, boundary)
+			// ReadDir, not Glob: a repo path with [ or * in it would break a pattern.
+			if ents, err := os.ReadDir(filepath.Join(d, ".cursor", "rules")); err == nil {
+				for _, e := range ents { // sorted by name
+					if ok, _ := filepath.Match("*.mdc", e.Name()); ok {
+						read(filepath.Join(d, ".cursor", "rules", e.Name()), boundary)
+					}
 				}
 			}
 			read(filepath.Join(d, ".github", "copilot-instructions.md"), boundary)

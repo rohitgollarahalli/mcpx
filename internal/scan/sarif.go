@@ -1,6 +1,8 @@
 package scan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -95,7 +97,10 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 		}
 		fp := f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location
 		if f.isAgentFile() {
-			fp += ":" + sarifArtifact(f.Source, root)["uri"] // the same line in two files differs
+			// No line number: an edit above the finding must not reopen a
+			// dismissed alert. The file and the matched text identify it.
+			sum := sha256.Sum256([]byte(strings.Join(strings.Fields(f.Evidence), " ")))
+			fp = f.RuleID + ":" + sarifArtifact(f.Source, root)["uri"] + ":" + hex.EncodeToString(sum[:8])
 		}
 		res := map[string]any{
 			"ruleId":              f.RuleID,
