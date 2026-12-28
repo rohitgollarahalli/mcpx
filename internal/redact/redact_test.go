@@ -118,6 +118,7 @@ func TestErr(t *testing.T) {
 		"bare userinfo":  {ue("SECRET@host/x"), `Get "<invalid URL>": stopped after 10 redirects`},
 		"bare token":     {ue("tok_SECRET"), `Get "<invalid URL>": stopped after 10 redirects`},
 		"relative frag":  {ue("/x?k=v#f"), `Get "/x": stopped after 10 redirects`},
+		"embedded url":   {ue("/https://u:SECRET@h/x?q=SECRET#SECRET"), `Get "/https://h/x": stopped after 10 redirects`},
 		"network path":   {ue("//h/x?k=v"), `Get "//h/x": stopped after 10 redirects`},
 		"plain text":     {errors.New("dial tcp 127.0.0.1:1: refused"), "dial tcp 127.0.0.1:1: refused"},
 		"plain with url": {errors.New("fetch http://u:p@h/x?k=SECRET failed"), "fetch http://h/x failed"},
@@ -242,5 +243,23 @@ func TestErrKeepsDiagnosticQuotes(t *testing.T) {
 		if got, want := redact.Err(err), `Get "https://h.example/x": `+reason; got != want {
 			t.Errorf("Err = %q, want %q", got, want)
 		}
+	}
+}
+
+// Short quotes that merely occur inside the URL are diagnostics, not leaks.
+func TestErrKeepsShortQuotes(t *testing.T) {
+	for _, c := range []struct{ url, reason string }{
+		{"https://h.example/x", `unsupported protocol scheme "h"`},
+		{"https://h.example/x", `invalid header field name "/"`},
+		{"ftp://u:p@h/x", `unsupported protocol scheme "ftp"`},
+	} {
+		got := redact.Err(&url.Error{Op: "Get", URL: c.url, Err: errors.New(c.reason)})
+		if want := `Get "` + redact.ConfigURL(c.url) + `": ` + c.reason; got != want {
+			t.Errorf("Err = %q, want %q", got, want)
+		}
+	}
+	got := redact.Err(&url.Error{Op: "Get", URL: "ftp://u:p@h/x", Err: errors.New(`bad userinfo "p"`)})
+	if strings.Contains(got, `"p"`) {
+		t.Errorf("password quote kept: %q", got)
 	}
 }

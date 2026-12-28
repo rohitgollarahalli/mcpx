@@ -117,16 +117,50 @@ func Err(err error) string {
 }
 
 // dropURLQuotes removes the quoted segments of a request error's reason that
-// repeat a piece of the URL (an invalid port, a bad scheme) and, for a parse
-// error, every quoted segment. Other quotes, such as the names in a
-// certificate error or a header name, are real diagnostics and stay.
+// could repeat a secret of the URL (an invalid port, a bad scheme). When the
+// URL parses, that is a segment holding the userinfo, the password, the query,
+// the fragment or the whole URL (a piece of fewer than 4 characters counts
+// only when the segment is exactly that piece), or any segment with "://".
+// When it does not parse, any segment of 4 or more characters that occurs in
+// the URL goes, and for a parse error every segment does. Other quotes, such
+// as the names in a certificate error or a header name, are real diagnostics
+// and stay.
 func dropURLQuotes(reason string, ue *url.Error) string {
+	var pieces []string
+	u, perr := url.Parse(ue.URL)
+	parsed := perr == nil && u.Opaque == "" && (u.Scheme == "" || u.Host != "")
+	if parsed {
+		pieces = append(pieces, ue.URL, u.RawQuery, u.Fragment)
+		if u.User != nil {
+			pieces = append(pieces, u.User.String(), u.User.Username())
+			if pw, ok := u.User.Password(); ok {
+				pieces = append(pieces, pw)
+			}
+		}
+	}
 	out := quotedText.ReplaceAllStringFunc(reason, func(q string) string {
 		inner := strings.TrimSpace(q)
 		inner = inner[1 : len(inner)-1]
 		inner = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(inner)
-		if ue.Op == "parse" || (inner != "" && strings.Contains(ue.URL, inner)) {
+		if ue.Op == "parse" {
 			return ""
+		}
+		if inner == "" {
+			return q
+		}
+		if !parsed {
+			if len(inner) >= 4 && strings.Contains(ue.URL, inner) {
+				return ""
+			}
+			return q
+		}
+		if strings.Contains(inner, "://") {
+			return ""
+		}
+		for _, p := range pieces {
+			if p != "" && (inner == p || (len(p) >= 4 && strings.Contains(inner, p))) {
+				return ""
+			}
 		}
 		return q
 	})
@@ -145,7 +179,8 @@ func safeURL(raw string) string {
 		return "<invalid URL>"
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
+	// A path can hold a whole URL ("/https://u:pw@h/x"): clean that too.
+	return InText(u.String())
 }
 
 var quotedText = regexp.MustCompile(`\s*"(?:[^"\\]|\\.)*"`)
