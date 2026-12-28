@@ -133,7 +133,7 @@ Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `
 
 ### Agent instruction files
 
-An agent also reads instruction files from the repository it works in, and those reach the model like a tool description does. `mcpx scan` runs the text rules on them too: `hidden-unicode`, `prompt-injection`, `sensitive-file-access`, `exfiltration`, `encoded-payload` and `hidden-padding`. Findings carry the file and the line (SARIF and the GitHub Action annotate that line); a match that spans several lines has no line number. The evidence snippet is short and never the whole file.
+An agent also reads instruction files from the repository it works in, and those reach the model like a tool description does. `mcpx scan` runs the text rules on them too: `hidden-unicode`, `prompt-injection`, `sensitive-file-access`, `exfiltration`, `encoded-payload` and `hidden-padding`. Findings carry the file and the line (SARIF and the GitHub Action annotate that line). A match that spans several lines has no line number, and is only reported when no single line already hit that rule. In SARIF, a file outside the directory you run `mcpx scan` from (a parent's `CLAUDE.md`, a user-level file) gets a `file://` URI, like config files do; run it from the repo root so GitHub can link the rest. The evidence snippet is short and never the whole file.
 
 These are the only paths read. In the current directory and each parent up to the directory that holds `.git` (outside a git repository, the current directory only):
 
@@ -146,11 +146,11 @@ And in your home directory: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gem
 Choices worth knowing:
 
 - `directive-language` (MCPX007) is off for these files. They exist to give orders ("always run the tests"), so it would fire on almost every one. `oversized-description` (MCPX011) is off too, since long files are normal.
-- A symlink in the project is followed only when its target stays inside the repository; one that points elsewhere is listed as skipped and not read, so a cloned repo cannot make the scan read and quote another file. The user-level files may be symlinks (dotfile managers do this). A file reached by two paths is read once.
+- A symlink in the project, whether the file or a folder on its path (`.cursor`, `.github`), is followed only when its target stays inside the repository; one that points elsewhere is listed as skipped and not read, so a cloned repo cannot make the scan read and quote another file. The user-level files may be symlinks (dotfile managers do this). A file reached by two paths is read once.
 - A file over 1 MiB is not read; it is listed as skipped. An unreadable file is listed as skipped too and does not stop the scan.
 - At most 5 lines are reported per rule per file.
 
-Pass `--no-agent-files` to skip all of this. The JSON report lists the files in `agentFiles`; the key is absent when none was found.
+Findings in these files count toward `--fail-on` and the exit code like any other: a hostile `AGENTS.md` makes the scan exit 1, and so can your own `~/.claude/CLAUDE.md`. Pass `--no-agent-files` to skip all of this and get the old exit codes back. The JSON report lists the files in `agentFiles`; the key is absent when none was found.
 
 ## Scan your MCP configs in CI
 

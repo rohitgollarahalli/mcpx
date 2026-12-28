@@ -151,7 +151,9 @@ func resolveAgentFile(path, boundary string) (real, skipped string, ok bool) {
 		return "", "", false
 	}
 	real = path
-	if li.Mode()&os.ModeSymlink != 0 {
+	// Resolve every project candidate, not only symlink leaves: a symlinked
+	// parent directory (.cursor, .github, .cursor/rules) escapes the same way.
+	if li.Mode()&os.ModeSymlink != 0 || boundary != "" {
 		r, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return "", "", false // dangling link
@@ -180,11 +182,22 @@ func within(path, dir string) bool {
 // readCapped reads a file, never more than maxAgentFileBytes (the size can
 // change between the stat and the read).
 func readCapped(path string) ([]byte, error) {
-	f, err := os.Open(path) //nolint:gosec // path comes from the fixed instruction-file names
+	f, err := openNoBlock(path)
 	if err != nil {
 		return nil, errors.New("unreadable: " + unwrapPathErr(err))
 	}
 	defer func() { _ = f.Close() }()
+	// The path may have been swapped since the stat: check the open file.
+	st, err := f.Stat()
+	if err != nil {
+		return nil, errors.New("unreadable: " + unwrapPathErr(err))
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("not a regular file, not read")
+	}
+	if st.Size() > maxAgentFileBytes {
+		return nil, fmt.Errorf("larger than %d MiB, not read", maxAgentFileBytes>>20)
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxAgentFileBytes+1))
 	if err != nil {
 		return nil, errors.New("unreadable: " + unwrapPathErr(err))
