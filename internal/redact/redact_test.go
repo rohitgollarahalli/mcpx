@@ -311,3 +311,113 @@ func TestURLNestedUserinfoWithQueryOrAt(t *testing.T) {
 		}
 	}
 }
+
+// Rarer credential-bearing shapes (#394). Every planted marker must go.
+var rareShapes = []string{
+	`https://h/a/\/USERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/%2F%2FUSERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/%2f%2fUSERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/\\USERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/%2F/USERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a//USERX:PASSX/more@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a//USERX:PA/SS@h2`,
+	`https://USERX:PASSX PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX"PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX'PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX<PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX	PASSX@h/p?q=QUERYX#FRAGX`,
+	`Get "https://USERX:PASSX PASSX@h/p?q=QUERYX#FRAGX": boom`,
+	`failed https://USERX:PASSX PASSX@h/p?q=QUERYX#FRAGX now`,
+}
+
+func TestRareShapesLeakNothing(t *testing.T) {
+	for _, in := range rareShapes {
+		for _, m := range []string{"USERX", "PASSX", "QUERYX", "FRAGX"} {
+			if got := redact.InText(in); strings.Contains(got, m) {
+				t.Errorf("InText(%q) = %q, leaks %s", in, got, m)
+			}
+			if got := redact.Err(errors.New(in)); strings.Contains(got, m) {
+				t.Errorf("Err(%q) = %q, leaks %s", in, got, m)
+			}
+		}
+	}
+}
+
+func TestRareShapesExactOutput(t *testing.T) {
+	cases := map[string]string{
+		`https://h/a/\/USERX:PASSX@h2/p`:   "https://h/a//h2/p",
+		`https://USERX:PA SS@h/p?q=QUERYX`: "https://h/p",
+		`see https://USERX:PA SS@h/p now`:  "see https://h/p now",
+		`https://h/a//USERX:PA/SS@h2`:      "https://h/a//h2",
+	}
+	for in, want := range cases {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Ordinary credential-free text stays as it is. Rule: a nested authority loses
+// its userinfo only when it looks like "user:password@"; a bare "x//b@c" in a
+// path is not a credential.
+func TestOrdinaryTextUnchanged(t *testing.T) {
+	for _, in := range []string{
+		"https://h/a//b@c",
+		"https://h/a/b@c/d",
+		"https://h/users/@me",
+		"https://h/a/%2F%2Fb@c",
+		`https://h/a/\b@c`,
+		"mail me at bob@example.com about http://h/x",
+		"see https://h/x and email bob@example.com",
+		"clone git@github.com:x/y.git and https://github.com/x/y",
+		"http://localhost:8080 mail a@b.com",
+		"http://localhost: see a@b.com",
+		"https://example.com/a b c@d",
+		"https://example.com: a@b.com",
+		`"https://h/x" then a:b@c`,
+		"https://h/a/b:c",
+	} {
+		if got := redact.InText(in); got != in {
+			t.Errorf("InText(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
+func FuzzInTextNoCredentialLeak(f *testing.F) {
+	for _, pw := range []string{"", " x", "/y", "\\z", "%2F", `"q`, "'q", "<q", "a@b", "?#", "\tt"} {
+		f.Add(pw, "?q=", "#f")
+	}
+	const marks = "USERX PASSX QUERYX FRAGX"
+	f.Fuzz(func(t *testing.T, pw, query, frag string) {
+		// Shapes the package promises to clean: the password may hold any
+		// character except "/", "\\", "%" (kept out so the fuzzer cannot end
+		// the authority or forge a separator) and line breaks. It always starts
+		// with PASSX, so it is never a bare port.
+		if strings.ContainsAny(pw+query+frag, "/\\%\r\n") {
+			return
+		}
+		// White space or a quote in an unquoted query or fragment ends the URL
+		// in InText; that is documented behaviour, not the subject here.
+		if strings.ContainsAny(query+frag, " \t\"'<>") {
+			return
+		}
+		pass := "PASSX" + pw
+		q, fr := "?QUERYX"+query, "#FRAGX"+frag
+		shapes := []string{"https://USERX:" + pass + "@h/p" + q + fr}
+		if !strings.ContainsAny(pass, " \t\"'<>") {
+			shapes = append(shapes,
+				`https://h/a/\/USERX:`+pass+"@h2/p"+q+fr,
+				"https://h/a/%2F%2FUSERX:"+pass+"@h2/p"+q+fr,
+				"https://h/a//USERX:"+pass+"@h2/p"+q+fr)
+		}
+		for _, in := range shapes {
+			for _, got := range []string{redact.InText(in), redact.Err(errors.New(in))} {
+				for _, m := range strings.Fields(marks) {
+					if strings.Contains(got, m) {
+						t.Fatalf("%q -> %q leaks %s", in, got, m)
+					}
+				}
+			}
+		}
+	})
+}

@@ -40,8 +40,8 @@ func URL(s string) string {
 	}
 	// A second authority inside the path ("http://http://u:pw@h/x", or a URL
 	// swallowed by an unterminated quote) still carries userinfo: cut it up to
-	// its last "@" before the query cut, since the password may hold "?", "#"
-	// or "@". A backslash or %2F form of "//" is not recognised.
+	// its last "@" before the query cut, since the password may hold "?", "#",
+	// "/" or "@". See pathUserinfo for the rule.
 	path = pathUserinfo.ReplaceAllString(path, "//")
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
@@ -49,7 +49,30 @@ func URL(s string) string {
 	return head + authority + path
 }
 
-var pathUserinfo = regexp.MustCompile(`//[^/\s]*@`)
+// pathUserinfo matches the userinfo of a second authority inside a path. Rule:
+//
+//   - the marker is two or more separators in a row, each one of "/", "\\"
+//     (browsers and some clients read it as "/") or "%2F" (any case);
+//   - then a user name of at least one character without a separator, ":",
+//     "@" or white space, then ":";
+//   - then anything on the line (the password may hold "/", "?", "#", "@" or
+//     spaces) up to the LAST "@".
+//
+// The ":" is what tells userinfo from path text: "https://h/a//b@c" has no
+// "user:" and stays as it is, while "//u:pw@h2" is cut. The cost: an ordinary
+// path such as "/a//x:y/z@w" is cut too, and a nested user name with no
+// password ("//tok@h2") is not recognised. Over-cutting only removes text from
+// an error message, a leaked credential cannot be taken back.
+var pathUserinfo = regexp.MustCompile(`(?:/|\\|%2[fF]){2,}[^/\\:@\s]+:[^\n]*@`)
+
+// textUserinfo matches the start of a top-level authority whose password holds
+// white space, a quote or "<" (what InText would otherwise end the URL at).
+// Rule: "user:" right after "scheme://", then the rest of the line up to the
+// last "@" before the first "/". The password must not start with a run of
+// digits ending at a space ("localhost:8080 mail a@b.com" is a host and port
+// followed by prose, not a credential).
+var textUserinfo = regexp.MustCompile(`^[^/\\:@\s"'<>]+:[^/\n]*@`)
+var portThenSpace = regexp.MustCompile(`^[^/\\:@\s"'<>]+:[0-9]{0,5}(?:[\s"'<>]|$)`)
 
 // HasSecret reports whether s is a URL that carries userinfo or a query:
 // the two places a key is usually put, which URL removes.
@@ -97,6 +120,12 @@ func InText(s string) string {
 				end++
 			}
 		} else {
+			// A password may hold a space, quote or "<": when the text after
+			// "scheme://" is "user:...@" (see textUserinfo), the URL goes on
+			// past it.
+			if m := textUserinfo.FindString(s[end:]); m != "" && !portThenSpace.MatchString(s[end:]) {
+				end += len(m)
+			}
 			for end < len(s) && !strings.ContainsRune(" \t\r\n\"'<>", rune(s[end])) {
 				end++
 			}
