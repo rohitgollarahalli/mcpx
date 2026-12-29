@@ -262,3 +262,55 @@ func TestGateway_IntegrityDropKeepsBackendOrder(t *testing.T) {
 		t.Fatalf("order after integrity drop = %v, want %v", got, want)
 	}
 }
+
+// TestGateway_DenyInternalURLsOverTheWire pins what a client sees when
+// deny_internal_urls refuses a call: HTTP 403 and a JSON-RPC error -32600
+// whose message names the tool and argument. The policy reason code
+// (arg_internal_url) is NOT on the wire; it is only in policy.Result.Code.
+func TestGateway_DenyInternalURLsOverTheWire(t *testing.T) {
+	body := toolsList("fetch")
+	up := upstream(t, &body)
+	gw := newGateway(t, up.URL, &config.Policy{ToolRules: map[string]config.ToolRule{
+		"fetch": {DenyInternalURLs: config.ArgNames{"url"}},
+	}}, nil, integrity.ModeOff)
+
+	call := func(args string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(
+			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fetch","arguments":`+args+`}}`))
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := call(`{"url":"http://169.254.169.254/latest/meta-data/"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Error struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v (%s)", err, rec.Body.String())
+	}
+	if resp.Error.Code != -32600 {
+		t.Errorf("error.code = %d, want -32600", resp.Error.Code)
+	}
+	want := `tool "fetch" argument "url" points at an internal address (deny_internal_urls)`
+	if resp.Error.Message != want {
+		t.Errorf("error.message = %q, want %q", resp.Error.Message, want)
+	}
+	if strings.Contains(rec.Body.String(), "arg_internal_url") || strings.Contains(rec.Body.String(), "169.254") {
+		t.Errorf("body must carry neither the reason code nor the value: %s", rec.Body.String())
+	}
+
+	rec = call(`{"url":"/etc/passwd"}`)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "deny_internal_urls") {
+		t.Errorf("unparseable url: status %d body %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(`{"url":"https://example.com/"}`); rec.Code != http.StatusOK {
+		t.Errorf("public url: status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}

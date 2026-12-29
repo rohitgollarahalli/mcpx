@@ -54,7 +54,7 @@ Scalar values compare as strings (bools and numbers normalized); a rule that tar
 
 ### Blocking internal URLs (SSRF guard)
 
-A model can be talked into calling a fetch-style tool with `url` set to `http://169.254.169.254/` or `http://localhost:6379/`. `deny_internal_urls` names the top-level arguments that hold a URL; mcpx reads each one and refuses the call when its host is a loopback, private, link-local, unspecified, multicast or other special-purpose address (the same list the gateway uses for redirects, see `internal/egress`), including the cloud metadata addresses `169.254.169.254` and `fd00:ec2::254`.
+A model can be talked into calling a fetch-style tool with `url` set to `http://169.254.169.254/` or `http://localhost:6379/`. `deny_internal_urls` names the top-level arguments that hold a URL; mcpx reads each one and refuses the call when its host is a loopback, private, link-local, unspecified, multicast or other special-purpose address (the address list in `internal/egress`, which the gateway also uses when it fetches an OpenAPI spec and follows redirects), including the cloud metadata addresses `169.254.169.254` and `fd00:ec2::254`.
 
 ```yaml
 policy:
@@ -65,7 +65,7 @@ policy:
         url: { prefix: "https://" }   # can be combined with the other constraints
 ```
 
-A refused call gets `403` with the reason code `arg_internal_url`. The message names the tool and argument, never the value.
+A refused call gets HTTP `403` and a JSON-RPC error with code `-32600`. The message names the tool and argument, never the value: `tool "fetch" argument "url" points at an internal address (deny_internal_urls)`. The same sentence goes to the audit log as the entry's reason. The internal reason codes `arg_internal_url` and `arg_url_unparseable` are not sent to the client or written to the audit log; like every other policy denial, they exist only inside the engine (and in the conformance exemption list).
 
 What the check understands:
 
@@ -77,7 +77,9 @@ What the check understands:
 - Scheme-less values such as `127.0.0.1:8080/x`, `localhost:3000` and `//127.0.0.1`.
 - A backslash is read both ways (clients disagree), and the stricter reading wins.
 
-Fail closed: a listed argument that is not a string (number, bool, `null`, array, object), is empty, has no host (`/etc/passwd`, `file:///x`, `mailto:a@b.c`), or has a malformed host or port (`http://1.2.3.4.5`, `http://[::1`) is refused. Values of these kinds get `arg_url_unparseable` (numbers, booleans and strings); arrays, objects and `null` get `arg_non_scalar`, as for every other argument rule. A security rule that cannot read a value cannot vouch for it. Do not list an argument that may legitimately hold a relative path; give such a tool its own rule instead.
+Fail closed: a listed argument that is not a string (number, bool, `null`, array, object), is empty, has no host (`/etc/passwd`, `file:///x`, `mailto:a@b.c`), or has a malformed host or port (`http://1.2.3.4.5`, `http://[::1`) is refused. Internally, numbers, booleans and strings that cannot be read get `arg_url_unparseable`; arrays, objects and `null` get `arg_non_scalar`, as for every other argument rule. Either way the client sees a `403` (see above). A security rule that cannot read a value cannot vouch for it. Do not list an argument that may legitimately hold a relative path; give such a tool its own rule instead.
+
+Argument names are not checked against the tool's schema. mcpx does not know a tool's arguments when it loads the config (they come from the backend at run time), so a name that no tool argument uses is accepted and simply never matches. A typo such as `urll` therefore disables the check for that argument without an error. Config validation does reject an empty list, an empty or duplicate name, and any entry that is not a YAML string.
 
 What it does **not** cover:
 

@@ -1256,17 +1256,18 @@ servers:
 	}
 
 	for name, list := range map[string]string{
-		"empty name":         `["url", ""]`,
-		"blank name":         `["  "]`,
-		"integer entry":      `[url, 8080]`,
-		"bool entry":         `[true]`,
-		"null entry":         `[~]`,
-		"nested list":        `[[url]]`,
-		"mapping entry":      `[{a: b}]`,
-		"scalar not a list":  `url`,
-		"mapping not a list": `{url: true}`,
-		"duplicate name":     `[url, url]`,
-		"empty list":         `[]`,
+		"empty name":                `["url", ""]`,
+		"blank name":                `["  "]`,
+		"integer entry":             `[url, 8080]`,
+		"bool entry":                `[true]`,
+		"null entry":                `[~]`,
+		"nested list":               `[[url]]`,
+		"mapping entry":             `[{a: b}]`,
+		"scalar not a list":         `url`,
+		"mapping not a list":        `{url: true}`,
+		"string mapping not a list": `{a: b}`,
+		"duplicate name":            `[url, url]`,
+		"empty list":                `[]`,
 	} {
 		if _, err := loadFromStringErr(wrap(list)); err == nil {
 			t.Errorf("%s: expected an error for deny_internal_urls: %s", name, list)

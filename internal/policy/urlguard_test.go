@@ -52,6 +52,9 @@ func TestCheckURL(t *testing.T) {
 		{"http://[::ffff:7f00:1]/", vInternal},
 		{"http://[0:0:0:0:0:ffff:169.254.169.254]/", vInternal},
 		{"http://[64:ff9b::7f00:1]/", vInternal},
+		{"http://[2002:7f00:1::]/", vInternal}, // 6to4 wrapping 127.0.0.1
+		{"http://224.0.0.1/", vInternal},       // multicast v4
+		{"http://[ff02::1]/", vInternal},       // multicast v6
 
 		// IPv4 spelled the way inet_aton / WHATWG URL parse it.
 		{"http://2130706433/", vInternal},
@@ -80,6 +83,9 @@ func TestCheckURL(t *testing.T) {
 		{"http://a.b.localhost./", vInternal},
 		{"http://localhost.localdomain/", vInternal},
 		{"http://metadata.google.internal/computeMetadata/v1/", vInternal},
+		{"http://metadata.goog/", vInternal},
+		{"http://instance-data/latest/meta-data/", vInternal},
+		{"http://instance-data./", vInternal},
 
 		// Trailing dots on an IP.
 		{"http://127.0.0.1./", vInternal},
@@ -100,9 +106,19 @@ func TestCheckURL(t *testing.T) {
 		{"http://good.com%40127.0.0.1/", vUnparsable}, // %40 decodes to @ inside the host: not a valid host
 		{"http://good.com\\@127.0.0.1/", vInternal},   // browsers read \ as /; hosts differ by client, so deny
 
+		// The two backslash readings give different hosts; the stricter wins.
+		// Reading A (RFC 3986): host is what follows the last @. Reading B
+		// (WHATWG): the authority ends at the backslash.
+		{"http://127.0.0.1\\@good.com/", vInternal}, // A ok, B internal
+		{"http://127.0.0.1\\@[::1/", vInternal},     // A unparseable, B internal: internal dominates
+		{"http://%zz\\@good.com/", vUnparsable},     // A ok, B unparseable: unparseable beats ok
+		{"http://good.com\\@example.org/", vOK},     // both readings public
+
 		// Schemes.
 		{"HTTP://127.0.0.1/", vInternal},
 		{"HtTp://LocalHost/", vInternal},
+		{"HTTP:127.0.0.1", vInternal}, // upper-case scheme without //
+		{"HTTP:/127.0.0.1", vInternal},
 		{"ftp://10.0.0.1/", vInternal},
 		{"gopher://127.0.0.1:6379/_INFO", vInternal},
 		{"ws://localhost:9000", vInternal},
@@ -142,6 +158,8 @@ func TestCheckURL(t *testing.T) {
 		{"http://127.0.0.1/ ", vInternal},
 		{"\thttp://127.0.0.1", vInternal},
 		{"http://127.0.\n0.1/", vInternal},
+		{"http://127.0.\r0.1/", vInternal},
+		{"http://127.0.0.1\r/", vInternal},
 		{"ht\ttp://127.0.0.1/", vInternal},
 		{"http://127.0.0.1\x00/", vUnparsable},
 		{"http://exa mple.com/", vUnparsable},
@@ -163,6 +181,8 @@ func TestCheckURL(t *testing.T) {
 		{"http://[zz::1]/", vUnparsable},
 		{"http://::1/", vInternal}, // bare IPv6, ambiguous, but it parses
 		{"http://1.2.3.4.5/", vUnparsable},
+		{"http://1.2.3.4.0/", vUnparsable}, // more than 4 labels is never read as 1.2.3.4
+		{"http://127.0.0.1.0/", vUnparsable},
 		{"http://0x/", vInternal},         // WHATWG: "0x" is 0
 		{"http://08.0.0.1/", vUnparsable}, // invalid octal digit
 		{"http://256.256.256.256/", vUnparsable},

@@ -20,7 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Policy: `deny_internal_urls` in a `tool_rules` entry lists top-level tool arguments that hold a URL. A call is refused with `403` and the reason code `arg_internal_url` when the URL points at a loopback, private, link-local, unspecified or cloud-metadata address or at `localhost` (including `0x7f000001`, `2130706433`, `127.1`, `[::ffff:127.0.0.1]`, `localhost.` and `good.com@127.0.0.1`). A listed argument that is not a string or has no readable host is refused with `arg_url_unparseable`. Hostnames are not resolved, so DNS rebinding is not covered; see docs/policy.md (#396).
+- Policy: `deny_internal_urls` in a `tool_rules` entry lists top-level tool arguments that hold a URL. A call is refused with `403` when the URL points at a loopback, private, link-local, unspecified or cloud-metadata address or at `localhost` (including `0x7f000001`, `2130706433`, `127.1`, `[::ffff:127.0.0.1]`, `localhost.` and `good.com@127.0.0.1`). A listed argument that is not a string, or has no readable host, is refused the same way. The message names the tool and argument and never echoes the value; the internal reason codes (`arg_internal_url`, `arg_url_unparseable`, and `arg_non_scalar` for arrays, objects and `null`) are not sent to the client. Argument names are not checked against the tool's schema. Hostnames are not resolved, so DNS rebinding is not covered; see docs/policy.md (#396).
 
 - The GitHub Action now appends the Markdown scan report to `$GITHUB_STEP_SUMMARY` when the installed `mcpx` supports `--markdown-out` (skipping it on older releases without the flag). Set `job-summary: false` to turn it off (#215).
 
