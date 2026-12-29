@@ -42,11 +42,15 @@ func URL(s string) string {
 	// swallowed by an unterminated quote) still carries userinfo: cut it up to
 	// its last "@" before the query cut, since the password may hold "?", "#",
 	// "/" or "@". See pathUserinfo for the rule.
-	path = pathUserinfo.ReplaceAllString(path, "//")
-	if i := strings.IndexAny(path, "?#"); i >= 0 {
-		path = path[:i]
+	//
+	// Both rules run on authority+path: in "http://http://tok@h/x" the
+	// authority is "http:" and the nested "//" starts the path.
+	tail := pathUserinfo.ReplaceAllString(authority+path, "//")
+	tail = schemeUserinfo.ReplaceAllString(tail, "${1}//")
+	if i := strings.IndexAny(tail, "?#"); i >= 0 {
+		tail = tail[:i]
 	}
-	return head + authority + path
+	return head + tail
 }
 
 // pathUserinfo matches the userinfo of a second authority inside a path. Rule:
@@ -60,19 +64,37 @@ func URL(s string) string {
 //
 // The ":" is what tells userinfo from path text: "https://h/a//b@c" has no
 // "user:" and stays as it is, while "//u:pw@h2" is cut. The cost: an ordinary
-// path such as "/a//x:y/z@w" is cut too, and a nested user name with no
-// password ("//tok@h2") is not recognised. Over-cutting only removes text from
+// path such as "/a//x:y/z@w" is cut too. Over-cutting only removes text from
 // an error message, a leaked credential cannot be taken back.
-var pathUserinfo = regexp.MustCompile(`(?:/|\\|%2[fF]){2,}[^/\\:@\s]+:[^\n]*@`)
+//
+// A token with no password ("//tok@h2") is cut by schemeUserinfo when the
+// separators follow a scheme ("http://http://tok@h/x", "/https://tok@h/x").
+// After a bare "//" in a path ("https://h/a//tok@h2/p") it is not recognised:
+// it cannot be told from path text such as "https://h/a//b@c".
+var pathUserinfo = regexp.MustCompile(`(?:/|\\|%2[fF]){2,}[^/\\:@ \t\r\n]+:[^\n]*@`)
+
+// schemeUserinfo matches a nested authority that follows a scheme: a scheme
+// name, ":" (or "%3A"), two or more separators as in pathUserinfo, then
+// everything up to the last "@" before the next separator or white space. This
+// keeps the cut of a token-only userinfo ("http://http://tok@h/x"). The scheme
+// stays (group 1). White space here means exactly what ends a URL in InText
+// (space, tab, CR, LF), so a "\f" or "\v" InText keeps cannot split a match. An ordinary path holding "word://x@y" is cut as well.
+var schemeUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*(?::|%3[aA]))(?:/|\\|%2[fF]){2,}[^/\\ \t\r\n]*@`)
 
 // textUserinfo matches the start of a top-level authority whose password holds
 // white space, a quote or "<" (what InText would otherwise end the URL at).
 // Rule: "user:" right after "scheme://", then the rest of the line up to the
-// last "@" before the first "/". The password must not start with a run of
-// digits ending at a space ("localhost:8080 mail a@b.com" is a host and port
-// followed by prose, not a credential).
-var textUserinfo = regexp.MustCompile(`^[^/\\:@\s"'<>]+:[^/\n]*@`)
-var portThenSpace = regexp.MustCompile(`^[^/\\:@\s"'<>]+:[0-9]{0,5}(?:[\s"'<>]|$)`)
+// last "@" before the first "/".
+//
+// The URL is not extended when the text after "user:" reads as a port
+// followed by prose (portThenSpace): one to five digits then white space, a
+// quote, "<" or ">" ("localhost:8080 mail a@b.com"), or no digits then white
+// space ("example.com: a@b.com"). So a password that starts with white space
+// ("u: pw@h") or with one to five digits followed by one of those characters
+// ("u:12345 pw@h") still ends the URL early in InText and is not cut. A
+// password starting with a quote or "<" ("u:\"pw\"@h", "u:<pw>@h") is cut.
+var textUserinfo = regexp.MustCompile(`^[^/\\:@ \t\r\n"'<>]+:[^/\n]*@`)
+var portThenSpace = regexp.MustCompile(`^[^/\\:@ \t\r\n"'<>]+:(?:[0-9]{1,5}[ \t\r\n"'<>]|[ \t\r\n])`)
 
 // HasSecret reports whether s is a URL that carries userinfo or a query:
 // the two places a key is usually put, which URL removes.

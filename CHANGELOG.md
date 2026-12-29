@@ -9,7 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A new `audit.output: file` log is now created with mode `0600`, not `0644`, so other local users can't read client identities and IPs from it. A file that already exists keeps its mode; run `chmod 600` on it to tighten it, or `chmod 644` after upgrading if something else reads the log (#53).
-- Error and log text no longer leaks credentials in rarer URL shapes: a second authority written with a backslash or `%2F` instead of `//`, a `/` inside a nested password, and a space, quote or `<` inside a password (`https://user:pa ss@h/p`). A nested `//x@y` in a path without a `user:` before the `@` is left as it is. Secrets in path segments are still not recognised (#394).
+
+- Error and log text no longer leaks credentials in rarer URL shapes: a second authority written with a backslash or `%2F` instead of `//`, a `/` inside a nested password, and a space, quote or `<` inside a password (`https://user:pa ss@h/p`, `https://user:"pw"@h/p`). A nested token with no password is still cut after a scheme (`http://http://tok@h/x`), but after a bare `//` in a path (`https://h/a//tok@h2`) it is left as it is, since it cannot be told from path text like `/a//b@c`. A password that starts with white space, or with one to five digits followed by white space or a quote, reads as a host and port and still ends the URL early in plain text. Secrets in path segments are still not recognised (#394).
+
 - `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a non-joiner between Arabic-script letters, or a non-joiner (or a joiner after a virama) in Indic scripts (up to 32 per tool definition across all its fields). Old-style Malayalam chillu (a joiner after the virama before a space, punctuation or the end of the text) is accepted. Joiners in Latin words, runs, at the end of a word, or next to other hidden characters are still flagged, and so is every joiner in a tool name or property name (#374).
 
 ### Added

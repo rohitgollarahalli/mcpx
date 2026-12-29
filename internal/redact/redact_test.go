@@ -403,9 +403,14 @@ func FuzzInTextNoCredentialLeak(f *testing.F) {
 		}
 		pass := "PASSX" + pw
 		q, fr := "?QUERYX"+query, "#FRAGX"+frag
-		shapes := []string{"https://USERX:" + pass + "@h/p" + q + fr}
+		shapes := []string{
+			"https://USERX:" + pass + "@h/p" + q + fr,
+			`https://USERX:"` + pass + "@h/p" + q + fr,
+		}
 		if !strings.ContainsAny(pass, " \t\"'<>") {
 			shapes = append(shapes,
+				"http://http://USERX"+pass+"@h/x"+q+fr,
+				"https://h/https://USERX"+pass+"@h2/p"+q+fr,
 				`https://h/a/\/USERX:`+pass+"@h2/p"+q+fr,
 				"https://h/a/%2F%2FUSERX:"+pass+"@h2/p"+q+fr,
 				"https://h/a//USERX:"+pass+"@h2/p"+q+fr)
@@ -420,4 +425,67 @@ func FuzzInTextNoCredentialLeak(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A nested token with no password after a scheme was cut before #394 and must
+// stay cut, through InText and through the URL of a *url.Error.
+func TestNestedTokenAfterScheme(t *testing.T) {
+	cases := map[string]string{
+		"http://http://TOKX@h/x":                  "http://http://h/x",
+		"https://h/https://TOKX@h2/p":             "https://h/https://h2/p",
+		`https://h/https:\\TOKX@h2/p`:             "https://h/https://h2/p",
+		"https://h/https%3A%2F%2FTOKX@h2/p":       "https://h/https%3A//h2/p",
+		"see http://http://TOKX@h/x?q=QUERYX now": "see http://http://h/x now",
+	}
+	for in, want := range cases {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+		if got := redact.Err(errors.New(in)); strings.Contains(got, "TOKX") {
+			t.Errorf("Err(%q) = %q, leaks TOKX", in, got)
+		}
+	}
+	for _, raw := range []string{"http://http://TOKX@h/x", "https://h/https://TOKX@h2/p"} {
+		got := redact.Err(&url.Error{Op: "Get", URL: raw, Err: errors.New("boom")})
+		if strings.Contains(got, "TOKX") {
+			t.Errorf("Err(url.Error %q) = %q, leaks TOKX", raw, got)
+		}
+	}
+	if got := redact.Err(&url.Error{Op: "Get", URL: "http://http://TOKX@h/x", Err: errors.New("boom")}); got != `Get "http://http://h/x": boom` {
+		t.Errorf("Err(url.Error) = %q", got)
+	}
+}
+
+// Documented limit: after a bare "//" in a path (no scheme before it) a token
+// with no password is indistinguishable from path text like "/a//b@c" and is
+// left as it is.
+func TestNestedTokenAfterBareSlashesIsKept(t *testing.T) {
+	in := "https://h/a//TOKX@h2/p"
+	if got := redact.InText(in); got != in {
+		t.Errorf("InText(%q) = %q, want unchanged (documented)", in, got)
+	}
+}
+
+// A top-level password that starts with a quote or "<" is cut. One that
+// starts with white space, or with 1-5 digits then white space or a quote,
+// reads as host:port followed by prose and is documented as not cut.
+func TestTopLevelPasswordLeadingQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		`https://USERX:"PASSX"@h/p`:     "https://h/p",
+		`https://USERX:'PASSX'@h/p`:     "https://h/p",
+		`https://USERX:<PASSX>@h/p`:     "https://h/p",
+		`see https://USERX:"PA SS"@h/p`: "see https://h/p",
+	} {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{
+		"https://USERX: PASSX@h/p",
+		"https://USERX:12345 PASSX@h/p",
+	} {
+		if got := redact.InText(in); got != in {
+			t.Errorf("InText(%q) = %q, documented as unchanged; update the doc comment on textUserinfo and the CHANGELOG if this changed", in, got)
+		}
+	}
 }
