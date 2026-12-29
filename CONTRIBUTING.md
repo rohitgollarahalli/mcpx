@@ -125,7 +125,7 @@ This covers auth, policy, tool integrity pinning, `tools/list` filtering, rate l
 - Compare secrets with `crypto/subtle`, and never log tokens, API keys or request bodies that may contain them.
 - Do not add a config option that turns a protection off without it being named clearly (for example `insecure_skip_verify`), documented as unsafe, and rejected in combinations that make no sense.
 - Operator-supplied values (config paths, the stdio command) are trusted. Values from a client request or a backend response never are: do not use them to build file paths, commands, URLs or headers without validating them.
-- Files and directories that hold sensitive data (audit logs, secrets, caches) are created `0600` / `0700` unless there is a stated reason. The audit log does not do this yet, see #53.
+- Files and directories that hold sensitive data (audit logs, secrets, caches) are created `0600` / `0700` unless there is a stated reason.
 - If gosec or another linter flags a line, fix it. A `//nolint` is the exception and always carries a reason, as the existing ones do (`staticcheck`, with the tracking issue; `gosec`, for operator-supplied paths and commands).
 
 **Tests**
