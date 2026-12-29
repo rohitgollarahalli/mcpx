@@ -391,6 +391,10 @@ const (
 // a write finished and before it disarms the watchdog and ctx.
 var testHookWriteFinished func()
 
+// testHookBeforeStopKill, when set by a test, runs in writeLine's stop after it
+// has claimed the outcome and before it kills the child, to hold the kill back.
+var testHookBeforeStopKill func()
+
 // writeLine writes one line to the child's stdin. A child that has stopped
 // reading its stdin blocks the write once the pipe is full, so a stalled write
 // is bounded: the line goes out in chunks of writeChunk, and if the child does
@@ -415,6 +419,9 @@ func writeLine(ctx context.Context, stdin io.WriteCloser, proc *reaper, line []b
 	var state atomic.Int32
 	stop := func(to int32) {
 		if state.CompareAndSwap(writeRunning, to) {
+			if testHookBeforeStopKill != nil {
+				testHookBeforeStopKill()
+			}
 			proc.killGroup()
 			_ = stdin.Close()
 		}
@@ -462,6 +469,15 @@ func (c *Client) write(ctx context.Context, stdin io.WriteCloser, proc *reaper, 
 		return err
 	}
 	if stopped, err := writeLine(ctx, stdin, proc, line, stall); err != nil {
+		if stopped {
+			// The stop that claimed the outcome kills the child too, but from
+			// another goroutine that may not have got there yet. Kill here, before
+			// the server is marked dead, so a queued call cannot start a second
+			// child while this one lives and Close cannot return before it is
+			// gone. killGroup takes only the reaper's own lock, never c.mu, and
+			// is a no-op once the child has been reaped.
+			proc.killGroup()
+		}
 		c.mu.Lock()
 		if c.gen == gen {
 			c.lastErr = err
