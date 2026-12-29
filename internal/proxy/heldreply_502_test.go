@@ -1,7 +1,9 @@
 package proxy_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -200,27 +202,123 @@ func TestHeldReplyThatFailsGets502(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// firstReadSignal tells, once, that the first bytes of a reply body have been
+// read by whoever holds the body.
+type firstReadSignal struct {
+	io.ReadCloser
+	signal chan struct{}
+	done   bool
+}
+
+func (b *firstReadSignal) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 && !b.done {
+		b.done = true
+		b.signal <- struct{}{}
+	}
+	return n, err
+}
+
 // The client leaves while the reply is held: nothing to answer, nothing counted
 // against the backend, and the gateway keeps serving.
+//
+// No wall-clock time decides the outcome (#318). A wrapper around the
+// gateway's transport says when the first bytes of the reply have reached the
+// gateway, which is when it is holding the reply. The client leaves at that
+// moment by cancelling its request context, and the test then waits for the
+// backend to see the cancel and for the gateway's handler to return, which is
+// when the outcome has been recorded.
 func TestHeldReplyAbandonedByClientIsNotABackendFailure(t *testing.T) {
-	url, broken := brokenReplyBackend(t, "stall")
-	front, _ := brokenReplyGateway(t, url, 5*time.Second)
+	var broken atomic.Bool
+	broken.Store(true)
+	held := make(chan struct{}, 1)
+	gone := make(chan struct{}, 1)
+	stop := make(chan struct{})
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if !broken.Load() {
+			io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+			return
+		}
+		w.Header().Set("Content-Length", "500")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, `{"jsonrpc":"2.0","id":1,`)
+		w.(http.Flusher).Flush() // the reply is now stalled, half sent
+		select {
+		case <-r.Context().Done():
+			gone <- struct{}{}
+		case <-stop:
+		}
+	}))
+	t.Cleanup(func() { close(stop); be.Close() })
+
+	cfg := &config.Config{Servers: []config.ServerConfig{{
+		Name: "up", URL: be.URL, Transport: "http", RequestTimeout: config.Duration(time.Minute),
+		Cache: &config.ServerCacheConfig{Tools: map[string]config.CacheRule{"search": {}}},
+	}}}
+	al, err := audit.New(config.AuditConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc := metrics.New()
+	bm := breaker.NewManager(breaker.Config{FailureThreshold: 2, Cooldown: time.Minute}, true)
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, nil), al, integrity.NewStore(integrity.ModeOff), bm, stdio.NewManager(), mc, cache.New(cache.Config{}, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.WrapBackendTransport(gw, "up", func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp, err := rt.RoundTrip(r)
+			if err == nil && resp.StatusCode == http.StatusOK && broken.Load() {
+				resp.Body = &firstReadSignal{ReadCloser: resp.Body, signal: held}
+			}
+			return resp, err
+		})
+	})
+	// handled is signalled when the gateway has finished with a request, that
+	// is, after it has recorded the outcome for the circuit breaker.
+	handled := make(chan struct{}, 8)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { handled <- struct{}{} }()
+		gw.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+
 	// Twice, so that counting an abandoned reply as a failure would open the
 	// circuit (failure_threshold is 2).
 	for i := 0; i < 2; i++ {
-		req, _ := http.NewRequest(http.MethodPost, front+"/mcp/up", strings.NewReader(searchCall))
+		ctx, cancel := context.WithCancel(context.Background())
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+"/mcp/up", strings.NewReader(searchCall))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("User-Agent", "")
-		resp, err := (&http.Client{Timeout: 300 * time.Millisecond}).Do(req)
-		if err == nil {
-			resp.Body.Close()
-			t.Fatal("expected the client to time out")
+		done := make(chan error, 1)
+		go func() {
+			resp, err := http.DefaultClient.Do(req)
+			if err == nil {
+				resp.Body.Close()
+			}
+			done <- err
+		}()
+		<-held   // the gateway has the first bytes and is holding the reply
+		cancel() // the client leaves
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("call %d: want the client to have left (context canceled), got %v", i, err)
 		}
+		<-gone    // the gateway passed the cancel on to the backend
+		<-handled // the gateway has finished with the request
+	}
+	if body := metricsBody(t, mc); strings.Contains(body, "mcpx_breaker_trips_total 1") {
+		t.Fatalf("an abandoned reply opened the circuit:\n%s", body)
 	}
 	broken.Store(false)
 	for i := 0; i < 3; i++ {
-		if b := brokenReplyCall(t, front, "9"); b.status != http.StatusOK {
+		if b := brokenReplyCall(t, front.URL, "9"); b.status != http.StatusOK {
 			t.Fatalf("call %d after an abandoned reply: %d %s", i, b.status, b.raw)
 		}
 	}
