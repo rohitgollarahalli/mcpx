@@ -40,6 +40,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `mcpx scan` text output lists a documentation page for each rule with a finding shown, and SARIF help links now point to those pages (#66).
 
+### Changed
+
+- A test now pins that `auth.parseJWK` rejects an RSA exponent below 3, above 2^31-1 or longer than 8 bytes, and malformed base64url in `n` or `e` (#267).
+
 ### Security
 
 - Build the Docker image from source with Go 1.27.5, picking up security fixes in `net/http`, `mime/multipart` and `encoding/json`. Only images you build yourself from the Dockerfile in 0.5.0 and earlier are affected; the release binaries and the GHCR image were already built with 1.27.5 (#291).
