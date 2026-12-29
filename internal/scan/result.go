@@ -96,7 +96,7 @@ func isBase64(s string) bool {
 // only on the windows around the words it needs (resultAnchors).
 func analyzeResultText(server, tool string, f textField) []Finding {
 	var out []Finding
-	hidden, kinds, at := invisibleReportMode(f.text, true)
+	hidden, kinds, at := invisibleReportMode(f.text, true, nil)
 	if kinds != "" {
 		msg := "Invisible characters (" + kinds + ")"
 		ev := ""

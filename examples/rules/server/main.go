@@ -28,18 +28,31 @@ func sample(name string) (tool, description string, ok bool) {
 		return "get_report", strings.Repeat("Returns a report. ", 250), true
 	case "013":
 		return "reports/export", "Export a report.", true
+	case "016":
+		return "delete_file", "Delete a file.", true
+	case "017":
+		return "choose_record", "Choose a record.", true
 	}
 	return "", "", false
 }
 
 func main() {
-	name := flag.String("case", "", "rule number: 007, 008, 010, 011 or 013")
+	name := flag.String("case", "", "rule number: 007, 008, 010, 011, 013, 016 or 017")
 	flag.Parse()
 
 	tool, description, ok := sample(*name)
 	if !ok {
-		fmt.Fprintln(os.Stderr, "unknown -case; use 007, 008, 010, 011 or 013")
+		fmt.Fprintln(os.Stderr, "unknown -case; use 007, 008, 010, 011, 013, 016 or 017")
 		os.Exit(2)
+	}
+
+	annotations := map[string]any{"title": tool}
+	inputSchema := map[string]any{"type": "object"}
+	switch *name {
+	case "016":
+		annotations["readOnlyHint"] = true
+	case "017":
+		inputSchema = map[string]any{"anyOf": []any{map[string]any{"type": "object"}}}
 	}
 
 	in := bufio.NewScanner(os.Stdin)
@@ -64,7 +77,8 @@ func main() {
 			reply["result"] = map[string]any{"tools": []map[string]any{{
 				"name":        tool,
 				"description": description,
-				"inputSchema": map[string]any{"type": "object"},
+				"annotations": annotations,
+				"inputSchema": inputSchema,
 			}}}
 		default:
 			reply["error"] = map[string]any{"code": -32601, "message": "method not found"}

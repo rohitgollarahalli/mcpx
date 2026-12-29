@@ -21,6 +21,9 @@ scanning, each alert links here. Severity decides the exit code: `--fail-on`
 | MCPX013 | unsafe-tool-name | high |
 | MCPX014 | unpinned-package | medium |
 | MCPX015 | insecure-transport | medium, high with headers |
+| MCPX016 | read-only-hint-mismatch | medium |
+| MCPX017 | invalid-input-schema-root | low |
+| MCPX018 | missing-tool-annotations | info |
 
 The first thing to check for any finding is whether you trust the server. If
 you do not, remove it from the config. The notes below cover what to do when
@@ -33,7 +36,12 @@ overrides, and zero-width or filler characters) hide text from a person
 reviewing the tool but not from the model. `mcpx scan` decodes tag characters and suspicious variation selector
 runs and shows the hidden text in the finding. A single `U+FE00–U+FE0F` (such
 as emoji + `U+FE0F`) and a single `U+E0100–U+E01EF` after an ideographic base
-(CJK IVS) are not flagged. Remove the server, or ask its author to remove the
+(CJK IVS) are not flagged. A zero-width joiner between two emoji (such as
+👨‍👩‍👧) and a non-joiner between two Arabic-script letters (such as Persian می‌خواهم;
+harakat and tatweel may come before it), and in an Indic script a non-joiner
+between letters, or a joiner or non-joiner right after a virama (क्‍ष), are not flagged either (so is a Malayalam chillu, a joiner after the Malayalam virama before a space, punctuation or the end of the text), up to 32 per tool definition (or per server-instructions text), counted across all its fields;
+the same characters inside a Latin word, in a run, at the start or end, or next
+to another hidden character are. Remove the server, or ask its author to remove the
 characters. Do not approve a tool whose description contains hidden text.
 
 ## MCPX002 prompt-injection
@@ -129,18 +137,26 @@ Remove the server or ask the author to fix the description.
 
 ## MCPX011 oversized-description
 
-An unusually long description. Long text is where poisoning payloads hide, so
-read it in full once. This is a low finding and does not fail the default gate.
+A top-level tool description longer than 4,000 Unicode code points. Every
+case-insensitive `description` key occurrence is checked, including duplicate
+JSON keys; a later short or non-string value cannot suppress an earlier long
+string. Exactly 4,000 code points are allowed. Parameter descriptions and
+server instructions are not measured. This low finding does not fail the
+default gate.
 
 ## MCPX012 high-risk-capability
 
 The tool's name says it can execute code, delete data or move money (names
 such as `exec`, `shell`, `delete_file`, `drop_table`, `write_file`,
 `transfer`, `send_email`), or the server marks it with the
-`destructiveHint` annotation. The two cases have different messages. Some
-servers (Playwright MCP, for one) set `destructiveHint` on every tool that
-is not read-only, including `browser_hover` and `browser_resize`, so treat
-that hint as the server's claim rather than proof of a dangerous capability.
+`destructiveHint` annotation. For MCPX012 only, the nested annotation key is
+matched case-insensitively, so `DestructiveHint`, `destructivehint` and
+`DESTRUCTIVEHINT` can trigger the finding when set to boolean `true`. This does
+not change MCPX016's exact `readOnlyHint` lookup or MCPX018's exact standard
+annotation validation. The two cases have different messages. Some servers
+(Playwright MCP, for one) set `destructiveHint` on every tool that is not
+read-only, including `browser_hover` and `browser_resize`, so treat that hint
+as the server's claim rather than proof of a dangerous capability.
 This is informational: the tool may be fine, but consider an mcpx policy that
 requires approval or denies it. The text report folds these findings into
 one line per server; use `--verbose` to list each tool.
@@ -207,3 +223,70 @@ and query strings can contain credentials.
 
 Use HTTPS for both the backend and the spec. If a service only speaks plain
 HTTP, reach it over a tunnel or VPN, or use loopback where appropriate.
+
+## MCPX016 read-only-hint-mismatch
+
+The tool declares `annotations.readOnlyHint: true` (matched by its exact
+case-sensitive JSON key), but its tool name begins with a state-changing verb
+such as `create`, `delete`, `remove`, `drop`, `write`, `update`, `send`, `run`,
+`exec`, `execute`, `transfer` or `pay`. Only the tool name is checked, not its
+description, and MCPX016 uses a separate verb-only operation set (excluding
+nouns such as `shell`, `bash`, `powershell`, `cmd`, `command` and `payment`).
+
+The check inspects the first non-empty letter segment of the tool name
+(skipping leading separators and digits before the first letter segment;
+a later separator or digit ends that segment, so `delete2file` is read as
+`delete`, while `s3Delete` and `v2_delete` do not match). Names such as
+`_delete_file`, `__delete` and `123delete` are recognized. It matches complete
+leading verb tokens by exact case-insensitive equality across separator
+boundaries (`delete_file`, `remove-resource`, `create.note`), camelCase and
+PascalCase boundaries (`deleteFile`, `createNote`, `runTask`), and unusual
+casing (`dELETE`, `WRITEfile`, `RMdir`, `RMDir`, `EXECute`). It does not match
+noun-led names (`payment_status`, `paymentHistory`, `command_history`,
+`shell_info`), substrings (`undeleted`, `executive_summary`, `runbook_lookup`,
+`execution_history`), or names whose leading segment is a read, status or
+namespace prefix (`get_last_run`, `get_run_status`, `dry_run`, `getRunStatus`,
+`get_update_status`, `last_update`, `listCreateOptions`, `list_send_queue`,
+`Rdir`, `IOwrite`, `HTTPDelete`, `s3Delete`, `v2_delete`). Because matching is
+intentionally based on the leading verb token, names such as `run_status`,
+`update_status`, `create_time`, `run_history`, `create_options`, `drop_zone`
+and `transfer_status` are known positive cases.
+
+MCP annotations are hints, not guarantees about a tool's behavior. Treat this
+as an inconsistency to review against the implementation; it is not proof that
+the tool changes state. Confirm the behavior with the server author and correct
+the annotation or tool name. Do not rely on the hint alone for access control.
+
+## MCPX017 invalid-input-schema-root
+
+The MCP `inputSchema` root must declare `type: object`. A root `anyOf` or
+`oneOf` without that declaration can be rejected by some MCP clients and is
+reported as low severity. Both `"type": "object"` and the single-entry
+array `"type": ["object"]` satisfy the root requirement. A mixed type array
+that also permits non-object values does not.
+
+Composition keywords remain valid below the root, and they may also appear
+alongside a root `type: object`. For example, a schema containing both
+`{"type":"object"}` and a root `anyOf` is not reported by this rule. The
+scanner checks only root-level `anyOf` and `oneOf`; it does not flag nested
+composition or root `allOf` under this rule.
+
+Declare `type: object` at the root and keep any valid composition keywords
+alongside it.
+
+## MCPX018 missing-tool-annotations
+
+The tool has no valid standard annotation fields, so clients receive no optional
+behavior hints such as `readOnlyHint`, `destructiveHint`, `idempotentHint` or
+`openWorldHint`. This includes a missing or null `annotations` object, an empty
+object, or an object containing only unknown extension fields or standard
+fields with invalid types.
+
+This is informational: MCP annotations are optional. An object counts as present
+when it contains at least one standard field with the expected JSON type:
+`title` as a string, or `readOnlyHint`, `destructiveHint`, `idempotentHint` or
+`openWorldHint` as a boolean. A title-only object and `readOnlyHint: false`
+therefore count as present. An object containing only unknown extension fields,
+or standard fields with invalid types, does not count as a valid annotation
+object for this rule. Add accurate annotations where they help clients
+understand the tool, but do not treat annotations as a security boundary.

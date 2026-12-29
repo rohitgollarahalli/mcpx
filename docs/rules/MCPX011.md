@@ -4,7 +4,14 @@
 
 ## What it flags
 
-A tool description longer than 4,000 characters. Server `instructions` and the descriptions of a tool's parameters are not measured by this rule.
+A top-level tool `description` longer than 4,000 Unicode code points. Exactly
+4,000 code points are allowed; 4,001 trigger the finding. Server
+`instructions` and the descriptions of a tool's parameters are not measured
+by this rule.
+
+Every top-level key equal to `description` case-insensitively is inspected.
+When duplicate JSON keys are present, each occurrence is considered, so a later
+short, null or wrongly typed value cannot hide an earlier oversized string.
 
 ## Why it matters
 

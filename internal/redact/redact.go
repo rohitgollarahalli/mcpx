@@ -38,11 +38,18 @@ func URL(s string) string {
 	if i := strings.IndexAny(authority, "?#"); i >= 0 {
 		authority, path = authority[:i], ""
 	}
+	// A second authority inside the path ("http://http://u:pw@h/x", or a URL
+	// swallowed by an unterminated quote) still carries userinfo: cut it up to
+	// its last "@" before the query cut, since the password may hold "?", "#"
+	// or "@". A backslash or %2F form of "//" is not recognised.
+	path = pathUserinfo.ReplaceAllString(path, "//")
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}
 	return head + authority + path
 }
+
+var pathUserinfo = regexp.MustCompile(`//[^/\s]*@`)
 
 // HasSecret reports whether s is a URL that carries userinfo or a query:
 // the two places a key is usually put, which URL removes.
@@ -81,7 +88,7 @@ func InText(s string) string {
 			break
 		}
 		start := pos + loc[0]
-		end := start + loc[1]
+		end := pos + loc[1]
 		if start > 0 && s[start-1] == '"' {
 			for end < len(s) && s[end] != '"' {
 				if s[end] == '\\' && end+1 < len(s) {
@@ -110,15 +117,113 @@ func InText(s string) string {
 func Err(err error) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		cleaned := &url.Error{Op: ue.Op, URL: safeURL(ue.URL), Err: errors.New(InText(ue.Err.Error()))}
+		cleaned := &url.Error{Op: ue.Op, URL: safeURL(ue.URL), Err: errors.New(dropURLQuotes(InText(ue.Err.Error()), ue))}
 		return cleaned.Error()
 	}
 	return InText(err.Error())
 }
 
+// dropURLQuotes removes the quoted segments of a request error's reason that
+// could repeat a secret of the URL (an invalid port, a bad scheme). When the
+// URL parses, that is a segment holding the userinfo, the password, the query,
+// the fragment or the whole URL (a piece of fewer than 4 characters counts
+// only when the segment is exactly that piece), or any segment with "://".
+// When it does not parse, any segment of 4 or more characters that occurs in
+// the URL goes, and for a parse error every segment does. Other quotes, such
+// as the names in a certificate error or a header name, are real diagnostics
+// and stay.
+func dropURLQuotes(reason string, ue *url.Error) string {
+	var pieces []string
+	u, perr := url.Parse(ue.URL)
+	parsed := perr == nil && u.Opaque == "" && (u.Scheme == "" || u.Host != "")
+	if parsed {
+		pieces = append(pieces, ue.URL, u.RawQuery, u.Fragment)
+		if u.User != nil {
+			pieces = append(pieces, u.User.String(), u.User.Username())
+			if pw, ok := u.User.Password(); ok {
+				pieces = append(pieces, pw)
+			}
+		}
+	}
+	out := quotedText.ReplaceAllStringFunc(reason, func(q string) string {
+		inner := strings.TrimSpace(q)
+		inner = inner[1 : len(inner)-1]
+		inner = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(inner)
+		if ue.Op == "parse" {
+			return ""
+		}
+		if inner == "" {
+			return q
+		}
+		if !parsed {
+			// A quoted port (Go prints `invalid port ":ab"`) is dropped at any
+			// length; other text taken from the URL only from 4 characters up.
+			if (len(inner) >= 4 || strings.HasPrefix(inner, ":")) && strings.Contains(ue.URL, inner) {
+				return ""
+			}
+			return q
+		}
+		if strings.Contains(inner, "://") {
+			return ""
+		}
+		for _, p := range pieces {
+			if p != "" && (inner == p || (len(p) >= 4 && strings.Contains(inner, p))) {
+				return ""
+			}
+		}
+		return q
+	})
+	return strings.TrimSpace(out)
+}
+
+// safeURL is the URL of a failed request: a relative redirect target such as
+// "/x?k=v" is allowed, anything that does not parse or is opaque is not.
 func safeURL(raw string) string {
 	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || (u.Scheme != "" && u.Host == "") {
+		return "<invalid URL>"
+	}
+	if u.Scheme == "" && u.Host == "" && !strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "?") {
+		// Not a relative redirect target: "SECRET@host/x", "tok_SECRET".
+		return "<invalid URL>"
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	// A path can hold a whole URL ("/https://u:pw@h/x"): clean that too.
+	return InText(u.String())
+}
+
+var quotedText = regexp.MustCompile(`\s*"(?:[^"\\]|\\.)*"`)
+
+// ParseError is why url.Parse failed, without any URL text. A *url.Error holds
+// the whole URL, and its reason can quote a piece of it (an invalid escape, a
+// bad port), so the URL is dropped and quoted text is removed from the reason.
+// Nothing is printed of a URL that does not parse: no redaction can tell where
+// its userinfo ends.
+func ParseError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return strings.TrimSpace(quotedText.ReplaceAllString(err.Error(), ""))
+}
+
+// ConfigURL is a configured or fetched URL as it may be printed in an error or
+// a log: parsed, without userinfo, query and fragment. A URL that does not parse
+// is not printed at all, because no cut of the raw text is reliable for it
+// (no "://", an unescaped "/" or quote in the password). Empty stays empty.
+func ConfigURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
 	if err != nil {
+		return "<invalid URL>"
+	}
+	if u.Opaque != "" || u.Scheme == "" || u.Host == "" {
+		// "user:pw@host" parses with scheme "user", "SECRET@host" as a bare path.
 		return "<invalid URL>"
 	}
 	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""

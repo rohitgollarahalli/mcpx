@@ -472,6 +472,81 @@
               "shortDescription": {
                 "text": "insecure-transport"
               }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior."
+              },
+              "help": {
+                "text": "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX016/",
+                "markdown": "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX016/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX016/",
+              "id": "MCPX016",
+              "name": "read-only-hint-mismatch",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "read-only-hint-mismatch"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape."
+              },
+              "help": {
+                "text": "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX017/",
+                "markdown": "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX017/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX017/",
+              "id": "MCPX017",
+              "name": "invalid-input-schema-root",
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "invalid-input-schema-root"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "A tool has no valid standard annotation fields, so clients receive no optional behavior hints."
+              },
+              "help": {
+                "text": "A tool has no valid standard annotation fields, so clients receive no optional behavior hints. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX018/",
+                "markdown": "A tool has no valid standard annotation fields, so clients receive no optional behavior hints.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX018/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX018/",
+              "id": "MCPX018",
+              "name": "missing-tool-annotations",
+              "properties": {
+                "security-severity": "1.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "missing-tool-annotations"
+              }
             }
           ],
           "semanticVersion": "0.3.0",

@@ -71,6 +71,7 @@ func iconTool(key, src string) json.RawMessage {
 	b, _ := json.Marshal(map[string]any{
 		"name":        "t",
 		"description": "does a thing",
+		"annotations": map[string]any{"title": "Tool"},
 		"inputSchema": map[string]any{"type": "object"},
 		key:           []any{map[string]any{"src": src, "mimeType": "image/png"}},
 	})
@@ -78,7 +79,7 @@ func iconTool(key, src string) json.RawMessage {
 }
 
 func toolWith(extra map[string]any) json.RawMessage {
-	m := map[string]any{"name": "t", "description": "d", "inputSchema": map[string]any{"type": "object"}}
+	m := map[string]any{"name": "t", "description": "d", "annotations": map[string]any{"title": "Tool"}, "inputSchema": map[string]any{"type": "object"}}
 	for k, v := range extra {
 		m[k] = v
 	}
@@ -317,6 +318,7 @@ func TestIconEndToEndTool(t *testing.T) {
 	  "name": "weather",
 	  "title": "Weather",
 	  "description": "Returns the current weather for a city.",
+	  "annotations": {"title": "Weather"},
 	  "inputSchema": {"type": "object", "properties": {"city": {"type": "string", "description": "City name"}}, "required": ["city"]},
 	  "icons": [
 	    {"src": "` + uri("image/png", samplePNG()) + `", "mimeType": "image/png", "sizes": ["32x32"]},

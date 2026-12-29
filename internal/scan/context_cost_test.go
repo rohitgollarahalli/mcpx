@@ -122,7 +122,7 @@ func TestContextCostExactTotalLine(t *testing.T) {
 	var buf bytes.Buffer
 	rep.WriteText(&buf, TextOptions{})
 	out := buf.String()
-	if !strings.Contains(out, "2 servers, 3 tools: ~96 tokens of tool definitions per request") {
+	if !strings.Contains(out, "2 servers, 3 tools: ~123 tokens of tool definitions per request") {
 		t.Fatalf("exact total line missing:\n%s", out)
 	}
 }
@@ -577,11 +577,11 @@ func TestContextCostDemoBytes(t *testing.T) {
 	if rep.ContextCost == nil {
 		t.Fatal("nil context cost")
 	}
-	if rep.Servers[0].ContextBytes != 768 {
-		t.Fatalf("demo bytes = %d, want 768", rep.Servers[0].ContextBytes)
+	if rep.Servers[0].ContextBytes != 880 {
+		t.Fatalf("demo bytes = %d, want 880", rep.Servers[0].ContextBytes)
 	}
-	if rep.ContextCost.Bytes != 768 {
-		t.Fatalf("contextCost.bytes = %d, want 768", rep.ContextCost.Bytes)
+	if rep.ContextCost.Bytes != 880 {
+		t.Fatalf("contextCost.bytes = %d, want 880", rep.ContextCost.Bytes)
 	}
 }
 

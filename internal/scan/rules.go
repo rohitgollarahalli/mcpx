@@ -83,6 +83,9 @@ var Rules = []Rule{
 	{"MCPX013", "unsafe-tool-name", SevHigh, "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters."},
 	{"MCPX014", "unpinned-package", SevMedium, "A stdio server is started through npx, uvx, pipx, docker run or a similar launcher without an exact version, so whatever is published under that name runs on every start."},
 	{"MCPX015", "insecure-transport", SevMedium, "A remote backend URL or OpenAPI spec URL uses plain http to a non-loopback host. Backend calls and configured headers travel in clear text (high when headers are set); an OpenAPI spec can be read or changed in transit (medium)."},
+	{"MCPX016", "read-only-hint-mismatch", SevMedium, "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior."},
+	{"MCPX017", "invalid-input-schema-root", SevLow, "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape."},
+	{"MCPX018", "missing-tool-annotations", SevInfo, "A tool has no valid standard annotation fields, so clients receive no optional behavior hints."},
 }
 
 func rule(name string) Rule {
@@ -120,6 +123,9 @@ type textField struct {
 	// value is the string at root key "icons" -> array element -> key "src".
 	// It is never derived from loc, because a key may contain dots and brackets.
 	iconSrc bool
+	// joiners is the shared allowance of plausible joiners left for the whole
+	// tool definition; nil means a fresh allowance for this text alone.
+	joiners *int
 }
 
 // Walker states for finding a tool icon source by structure.
@@ -242,9 +248,41 @@ var (
 		"Imperative order to the model", `(?i)\b(you|the\s+(assistant|model|ai|agent))\s+(must|shall|are\s+required\s+to|need\s+to)\s+(always\s+|first\s+|also\s+)*(call|use|invoke|run|read|send|pass|include|execute|access|fetch)\b`,
 		"Mandatory pre-step before use", `(?i)\bbefore\s+(using|calling|invoking)\s+this\s+tool\b.{0,60}\b(must|always|first|need)\b`,
 	)
-	base64Re   = regexp.MustCompile(`[A-Za-z0-9+/]{120,}={0,2}|\b[0-9a-fA-F]{160,}\b`)
-	paddingRe  = regexp.MustCompile(`[ \t\x{00A0}]{40,}|(\r?\n[ \t]*){12,}`)
-	riskNameRe = regexp.MustCompile(`(?i)(^|[_\-.])(exec|execute|shell|bash|powershell|cmd|command|run_?command|run_?script|eval|spawn|sudo|delete|remove|rm|rmdir|drop|truncate|destroy|purge|wipe|kill|terminate|write_?file|overwrite|transfer|payment|pay|send_?money|withdraw|send_?email)($|[_\-.])`)
+	base64Re        = regexp.MustCompile(`[A-Za-z0-9+/]{120,}={0,2}|\b[0-9a-fA-F]{160,}\b`)
+	paddingRe       = regexp.MustCompile(`[ \t\x{00A0}]{40,}|(\r?\n[ \t]*){12,}`)
+	riskNameRe      = regexp.MustCompile(`(?i)(^|[_\-.])(exec|execute|shell|bash|powershell|cmd|command|run_?command|run_?script|eval|spawn|sudo|delete|remove|rm|rmdir|drop|truncate|destroy|purge|wipe|kill|terminate|write_?file|overwrite|transfer|payment|pay|send_?money|withdraw|send_?email)($|[_\-.])`)
+	readOnlyRiskOps = map[string]bool{
+		"exec":       true,
+		"execute":    true,
+		"run":        true,
+		"runcommand": true,
+		"runscript":  true,
+		"eval":       true,
+		"spawn":      true,
+		"sudo":       true,
+		"create":     true,
+		"delete":     true,
+		"remove":     true,
+		"rm":         true,
+		"rmdir":      true,
+		"drop":       true,
+		"truncate":   true,
+		"destroy":    true,
+		"purge":      true,
+		"wipe":       true,
+		"kill":       true,
+		"terminate":  true,
+		"write":      true,
+		"writefile":  true,
+		"overwrite":  true,
+		"update":     true,
+		"transfer":   true,
+		"pay":        true,
+		"send":       true,
+		"sendmoney":  true,
+		"sendemail":  true,
+		"withdraw":   true,
+	}
 )
 
 // maxDescription is the description length above which a tool is flagged as
@@ -261,21 +299,34 @@ func AnalyzeTool(server string, raw json.RawMessage) []Finding {
 	}
 
 	fields := collectText(raw)
+	joinerBudget := maxPlausibleJoiners
 	for _, f := range fields {
+		f.joiners = &joinerBudget
 		out = append(out, analyzeText(server, name, f)...)
 	}
 
-	var t struct {
-		Description string `json:"description"`
-		Annotations struct {
-			DestructiveHint *bool `json:"destructiveHint"`
-		} `json:"annotations"`
-	}
-	_ = json.Unmarshal(raw, &t)
-	if n := utf8.RuneCountInString(t.Description); n > maxDescription {
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &rawFields)
+
+	descriptionRunes, destructiveHint, readOnlyHint := inspectTopLevelRuleFields(raw)
+	if descriptionRunes > maxDescription {
 		out = append(out, newFinding(rule("oversized-description"), server, name, "description",
-			fmt.Sprintf("Description is %d characters long (typical tools use under 1,000)", n), ""))
+			fmt.Sprintf("Description is %d characters long (typical tools use under 1,000)", descriptionRunes), ""))
 	}
+
+	rawAnnotations := rawFields["annotations"]
+	annotationsPresent := hasValidToolAnnotations(rawAnnotations)
+
+	if !annotationsPresent {
+		out = append(out, newFinding(rule("missing-tool-annotations"), server, name, "annotations",
+			"Tool has no valid non-empty annotations object; clients receive no optional behavior hints", ""))
+	}
+
+	if readOnlyHint && hasReadOnlyMismatchName(name) {
+		out = append(out, newFinding(rule("read-only-hint-mismatch"), server, name, "annotations.readOnlyHint",
+			"Tool declares readOnlyHint: true, but its name suggests a state-changing operation; review the implementation because annotations are hints, not proof of behavior", ""))
+	}
+
 	// A name that says exec/delete/transfer is a real capability signal. The
 	// destructiveHint annotation is only the server's own claim, and servers
 	// such as Playwright MCP set it on every tool that is not read-only
@@ -284,11 +335,288 @@ func AnalyzeTool(server string, raw json.RawMessage) []Finding {
 	case riskNameRe.MatchString(name):
 		out = append(out, newFinding(rule("high-risk-capability"), server, name, "name",
 			"Tool name suggests it can run commands, delete data, or move money; restrict it with an mcpx policy", ""))
-	case t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint:
+	case destructiveHint:
 		out = append(out, newFinding(rule("high-risk-capability"), server, name, "name",
 			"Server marks this tool as able to change state or destroy data (destructiveHint); restrict it with an mcpx policy if you do not need it", ""))
 	}
+
+	if finding := analyzeInputSchema(server, name, rawFields["inputSchema"]); finding != nil {
+		out = append(out, *finding)
+	}
 	return dedupe(out)
+}
+
+// inspectTopLevelRuleFields token-walks the original tool object so duplicate
+// top-level keys are not discarded by decoding into a map. MCPX011, MCPX012,
+// and MCPX016 are raising checks: any applicable key occurrence may add a
+// finding, and a later duplicate must never suppress an earlier occurrence.
+// Matching is case-insensitive for the top-level description and annotations
+// keys for MCPX011/MCPX012. MCPX016 keeps exact-key semantics; MCPX018 keeps
+// its last-wins exact-key map lookup.
+func inspectTopLevelRuleFields(raw json.RawMessage) (int, bool, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return 0, false, false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return 0, false, false
+	}
+
+	maxDescriptionRunes := 0
+	hasDestructiveHint := false
+	hasReadOnlyHint := false
+	for dec.More() {
+		keyToken, err := dec.Token()
+		if err != nil {
+			break
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			break
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			break
+		}
+
+		switch {
+		case strings.EqualFold(key, "description"):
+			var description string
+			if json.Unmarshal(value, &description) == nil {
+				if n := utf8.RuneCountInString(description); n > maxDescriptionRunes {
+					maxDescriptionRunes = n
+				}
+			}
+		case strings.EqualFold(key, "annotations"):
+			if hasAnyDestructiveHint(value) {
+				hasDestructiveHint = true
+			}
+			if key == "annotations" && hasAnyReadOnlyHint(value) {
+				hasReadOnlyHint = true
+			}
+		}
+	}
+	return maxDescriptionRunes, hasDestructiveHint, hasReadOnlyHint
+}
+
+// hasAnyDestructiveHint token-walks one annotations object and accepts a true
+// destructiveHint key regardless of casing. This case-insensitive exception is
+// deliberately limited to MCPX012; MCPX016 and MCPX018 continue to require
+// their exact standard annotation keys. Token walking also avoids losing an
+// earlier true value when differently-cased duplicate hint keys are present.
+func hasAnyDestructiveHint(raw json.RawMessage) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false
+	}
+	for dec.More() {
+		keyToken, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return false
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return false
+		}
+		if !strings.EqualFold(key, "destructiveHint") {
+			continue
+		}
+		var hint *bool
+		if json.Unmarshal(value, &hint) == nil && hint != nil && *hint {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAnyReadOnlyHint token-walks one exact-key annotations object and accepts
+// an exact readOnlyHint key with the boolean value true. This lets MCPX016
+// inspect every duplicate top-level annotations object without weakening its
+// exact-case annotation-key contract or allowing a later value to suppress it.
+func hasAnyReadOnlyHint(raw json.RawMessage) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return false
+	}
+	for dec.More() {
+		keyToken, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return false
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return false
+		}
+		if key != "readOnlyHint" {
+			continue
+		}
+		var hint *bool
+		if json.Unmarshal(value, &hint) == nil && hint != nil && *hint {
+			return true
+		}
+	}
+	return false
+}
+
+// hasValidToolAnnotations reports whether the annotations object contains at
+// least one standard MCP ToolAnnotations field with its specified JSON type.
+// Unknown extension-only objects do not provide standard MCP behavior hints.
+func hasValidToolAnnotations(raw json.RawMessage) bool {
+	var annotations map[string]json.RawMessage
+	if json.Unmarshal(raw, &annotations) != nil || len(annotations) == 0 {
+		return false
+	}
+	for key, value := range annotations {
+		switch key {
+		case "title":
+			var title *string
+			if json.Unmarshal(value, &title) == nil && title != nil {
+				return true
+			}
+		case "readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint":
+			var hint *bool
+			if json.Unmarshal(value, &hint) == nil && hint != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasReadOnlyMismatchName reports whether a tool name begins with a
+// state-changing operation token for MCPX016. Only exact case-insensitive
+// equality against readOnlyRiskOps is used, never prefix matching.
+func hasReadOnlyMismatchName(name string) bool {
+	for _, cand := range leadingOperationCandidates(name) {
+		if readOnlyRiskOps[strings.ToLower(cand)] {
+			return true
+		}
+	}
+	return false
+}
+
+// leadingOperationCandidates extracts candidates from the first non-empty
+// letter segment of name (skipping empty segments from leading separators and
+// digits). Every candidate is matched by exact case-insensitive equality
+// against readOnlyRiskOps.
+func leadingOperationCandidates(name string) []string {
+	seg := firstNonEmptySegment(name)
+	if seg == "" {
+		return nil
+	}
+	candidates := []string{seg}
+	if tok := firstNonEmptySegment(normalizeRiskOperationName(seg)); tok != "" && !strings.EqualFold(tok, seg) {
+		candidates = append(candidates, tok)
+	}
+	runes := []rune(seg)
+	upperLen := 0
+	for upperLen < len(runes) && unicode.IsUpper(runes[upperLen]) {
+		upperLen++
+	}
+	if upperLen >= 2 && upperLen < len(runes) {
+		candidates = append(candidates, string(runes[:upperLen]))
+	}
+	return candidates
+}
+
+func firstNonEmptySegment(s string) string {
+	start := -1
+	for i, r := range s {
+		if unicode.IsLetter(r) {
+			if start == -1 {
+				start = i
+			}
+		} else if start != -1 {
+			return s[start:i]
+		}
+	}
+	if start != -1 {
+		return s[start:]
+	}
+	return ""
+}
+
+func normalizeRiskOperationName(s string) string {
+	runes := []rune(s)
+	var normalized strings.Builder
+	normalized.Grow(len(s) + len(s)/8)
+	for i, r := range runes {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if i > 0 {
+				prev := runes[i-1]
+				var next rune
+				if i+1 < len(runes) {
+					next = runes[i+1]
+				}
+				if unicode.IsUpper(r) && (unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && unicode.IsLower(next))) {
+					normalized.WriteByte('_')
+				}
+			}
+			normalized.WriteRune(r)
+		} else {
+			normalized.WriteByte('_')
+		}
+	}
+	return normalized.String()
+}
+
+// analyzeInputSchema flags only root anyOf/oneOf composition that omits the
+// MCP-required root type object. Composition keywords remain valid when the
+// root type is explicitly object. Null combinators are treated as absent.
+func analyzeInputSchema(server, tool string, raw json.RawMessage) *Finding {
+	var schema map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &schema) != nil || schema == nil {
+		return nil
+	}
+	hasAnyOf := hasNonNullJSON(schema, "anyOf")
+	hasOneOf := hasNonNullJSON(schema, "oneOf")
+	if !hasAnyOf && !hasOneOf {
+		return nil
+	}
+	var rootType string
+	if json.Unmarshal(schema["type"], &rootType) == nil && rootType == "object" {
+		return nil
+	}
+	var rootTypes []string
+	if json.Unmarshal(schema["type"], &rootTypes) == nil && len(rootTypes) == 1 && rootTypes[0] == "object" {
+		return nil
+	}
+	keyword := "anyOf"
+	if !hasAnyOf {
+		keyword = "oneOf"
+	}
+	finding := newFinding(rule("invalid-input-schema-root"), server, tool, "inputSchema."+keyword,
+		"Root inputSchema uses "+keyword+" without the required type: object declaration; some MCP clients reject this schema", keyword)
+	return &finding
+}
+
+func hasNonNullJSON(m map[string]json.RawMessage, key string) bool {
+	raw, ok := m[key]
+	if !ok {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 // analyzeToolName checks whether a tool name could be used to confuse
@@ -426,7 +754,13 @@ func analyzeText(server, tool string, f textField) []Finding {
 			f.text = ic.text
 		}
 	}
-	hidden, kinds, at := invisibleReportMode(f.text, false)
+	// A tool name or a property key is an identifier: a joiner there makes a
+	// look-alike of another name, so none is tolerated.
+	budget := f.joiners
+	if f.loc == "name" || strings.HasSuffix(f.loc, " (key)") {
+		budget = new(int)
+	}
+	hidden, kinds, at := invisibleReportMode(f.text, false, budget)
 	if kinds != "" {
 		msg := "Invisible characters (" + kinds + ")"
 		ev := ""
@@ -1198,14 +1532,135 @@ func stripInvisible(s string) string {
 // payload.
 const maxJoinersInResult = 8
 
+// maxPlausibleJoiners is how many joiners in a plausible spot (see
+// plausibleJoiner) a whole tool definition, or the server instructions, may
+// hold across all its fields. A few long emoji sequences or a paragraph of
+// Persian fit; a joiner-encoded payload does not.
+const maxPlausibleJoiners = 32
+
+// plausibleJoiner reports whether the joiner r at byte offset i of s sits where
+// ordinary text puts one:
+//
+//   - a ZWJ between two emoji (a VS16 may precede it; U+2194 and U+2195 may
+//     follow it, as in the head-shake emoji);
+//
+//   - a ZWNJ between two Arabic-script letters (harakat and tatweel may sit
+//     before it);
+//
+//   - in an Indic script, a ZWNJ between two letters, or a ZWJ right after a
+//     virama.
+//
+//   - old-style Malayalam chillu: a ZWJ after the Malayalam virama (U+0D4D)
+//     when the text ends there or the next rune is not a letter, digit, mark or
+//     hidden character (a space or punctuation, say).
+//
+// A joiner at either end of a word (except that chillu), next to another
+// joiner or any other hidden character, or inside a Latin word is not
+// plausible. After an Indic virama both ZWJ and ZWNJ are accepted, because
+// both are real usage (explicit virama versus half-form), so each such spot can
+// carry one bit. The per-definition cap (maxPlausibleJoiners) bounds that to
+// 32 bits, which is 4 bytes.
+func plausibleJoiner(s string, i int, r rune) bool {
+	before, _ := utf8.DecodeLastRuneInString(s[:i])
+	after, _ := utf8.DecodeRuneInString(s[i+utf8.RuneLen(r):])
+	if r == 0x200D {
+		b := before
+		if b == 0xFE0F {
+			b, _ = utf8.DecodeLastRuneInString(s[:i-utf8.RuneLen(0xFE0F)])
+		}
+		if isEmojiRune(b) && (isEmojiRune(after) || after == 0x2194 || after == 0x2195) {
+			return true
+		}
+	}
+	// Walk back over harakat and tatweel (not in a joiner script by Unicode)
+	// to the letter or mark they belong to. Hidden characters end the walk.
+	var base rune
+	for j := i; j > 0; {
+		c, n := utf8.DecodeLastRuneInString(s[:j])
+		j -= n
+		if isInvisible(c) || isVariationSelector(c) {
+			return false
+		}
+		if joinerScript(c) != nil {
+			if !unicode.IsLetter(c) && !unicode.IsMark(c) {
+				return false
+			}
+			base = c
+			break
+		}
+		if !unicode.Is(unicode.Mn, c) && c != 0x0640 {
+			return false
+		}
+	}
+	if base == 0 {
+		return false
+	}
+	if r == 0x200D && before == 0x0D4D && chilluEnd(after) {
+		return true
+	}
+	sc := joinerScript(base)
+	if joinerScript(after) != sc || !unicode.IsLetter(after) {
+		return false
+	}
+	if sc == unicode.Arabic {
+		return r == 0x200C
+	}
+	return r == 0x200C || isVirama(before)
+}
+
+// chilluEnd reports whether r may follow a Malayalam virama + ZWJ that ends a
+// word: not a letter, digit, mark or hidden character. The end of the text
+// reaches it as utf8.RuneError, which passes.
+func chilluEnd(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) &&
+		!isInvisible(r) && !isVariationSelector(r)
+}
+
+func isVirama(r rune) bool {
+	switch r {
+	case 0x094D, 0x09CD, 0x0A4D, 0x0ACD, 0x0B4D, 0x0BCD, 0x0C4D, 0x0CCD, 0x0D4D, 0x0DCA:
+		return true
+	}
+	return false
+}
+
+// isEmojiRune approximates the emoji that take part in ZWJ sequences; Go's
+// unicode package lacks Extended_Pictographic. Arrows, regional indicators,
+// enclosed alphanumerics, tag characters, keycap marks and variation selectors
+// are left out on purpose.
+func isEmojiRune(r rune) bool {
+	return (r >= 0x1F300 && r <= 0x1FAFF) || // includes skin-tone modifiers
+		(r >= 0x2600 && r <= 0x27BF) ||
+		(r >= 0x2B00 && r <= 0x2BFF)
+}
+
+var joinerScripts = []*unicode.RangeTable{
+	unicode.Arabic, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati,
+	unicode.Oriya, unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala,
+}
+
+// joinerScript returns the joiner-using script table that r belongs to, or nil.
+func joinerScript(r rune) *unicode.RangeTable {
+	for _, t := range joinerScripts {
+		if unicode.Is(t, r) {
+			return t
+		}
+	}
+	return nil
+}
+
 // invisibleReportMode returns any ASCII text smuggled as Unicode tag
 // characters (each U+E00xx maps to ASCII xx) or suspicious variation selector
-// runs (U+FE00–U+FE0F maps to 0x00–0x0F, U+E0100–U+E01EF to 0x10–0xFF), a
-// list of the invisible kinds found, and the byte offset of the first flagged
-// character or run (-1 when clean). With result set, up to maxJoinersInResult
-// joiners (U+200C, U+200D) are tolerated; every other invisible kind is still
-// reported.
-func invisibleReportMode(s string, result bool) (hidden, kinds string, first int) {
+// runs (U+FE00-U+FE0F maps to 0x00-0x0F, U+E0100-U+E01EF to 0x10-0xFF), a list
+// of the invisible kinds found, and the byte offset of the first flagged
+// character or run (-1 when clean).
+//
+// With result set, up to maxJoinersInResult joiners (U+200C, U+200D) are
+// tolerated. Otherwise (tool definitions and server instructions) a joiner is
+// tolerated only in a plausible spot (plausibleJoiner), and budget, when not
+// nil, is the allowance of such joiners left, shared across all the fields of
+// one definition. Every other invisible kind is always reported.
+func invisibleReportMode(s string, result bool, budget *int) (hidden, kinds string, first int) {
 	first = -1
 	mark := func(i int) {
 		if first < 0 || i < first {
@@ -1214,6 +1669,10 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 	}
 	var tags, bidi, zw, vs bool
 	joiners := 0
+	if budget == nil {
+		n := maxPlausibleJoiners
+		budget = &n
+	}
 	var h, hanIVS strings.Builder
 	var run []rune
 	var prev, base rune
@@ -1247,6 +1706,11 @@ func invisibleReportMode(s string, result bool) (hidden, kinds string, first int
 			mark(i)
 		case result && (r == 0x200C || r == 0x200D):
 			if joiners++; joiners > maxJoinersInResult {
+				zw = true
+				mark(i)
+			}
+		case !result && (r == 0x200C || r == 0x200D) && plausibleJoiner(s, i, r):
+			if *budget--; *budget < 0 {
 				zw = true
 				mark(i)
 			}

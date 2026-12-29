@@ -9,6 +9,12 @@ A tool that may be able to run commands, delete data or move money. A tool is fl
 - its name contains a risky word such as `exec`, `shell`, `delete`, `drop`, `transfer` or `send_email`, or
 - the server marks it with the `destructiveHint` annotation.
 
+For MCPX012, the nested `destructiveHint` key is matched case-insensitively,
+so `DestructiveHint`, `destructivehint` and `DESTRUCTIVEHINT` can trigger the
+finding when the value is the boolean `true`. This compatibility rule applies
+only to MCPX012. MCPX016's `readOnlyHint` lookup and MCPX018's standard
+annotation validation continue to require exact-case keys.
+
 The two cases have different messages.
 
 ## Why it matters

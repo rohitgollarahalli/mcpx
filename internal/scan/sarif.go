@@ -1,6 +1,8 @@
 package scan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -67,6 +69,9 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 	results := []map[string]any{}
 	for _, f := range r.Findings {
 		text := fmt.Sprintf("[%s] server %q", f.Rule, f.Server)
+		if f.isAgentFile() {
+			text = fmt.Sprintf("[%s] agent instruction file", f.Rule)
+		}
 		if f.Tool != "" {
 			text += fmt.Sprintf(", tool %q", f.Tool)
 		}
@@ -90,12 +95,19 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 			}
 			loc["physicalLocation"] = phys
 		}
+		fp := f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location
+		if f.isAgentFile() {
+			// No line number: an edit above the finding must not reopen a
+			// dismissed alert. The file and the matched text identify it.
+			sum := sha256.Sum256([]byte(strings.Join(strings.Fields(f.Evidence), " ")))
+			fp = f.RuleID + ":" + sarifArtifact(f.Source, root)["uri"] + ":" + hex.EncodeToString(sum[:8])
+		}
 		res := map[string]any{
 			"ruleId":              f.RuleID,
 			"level":               level(f.Severity),
 			"message":             msg{Text: text},
 			"locations":           []map[string]any{loc},
-			"partialFingerprints": map[string]string{"mcpx/v1": f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location},
+			"partialFingerprints": map[string]string{"mcpx/v1": fp},
 		}
 		if i, ok := index[f.RuleID]; ok {
 			res["ruleIndex"] = i

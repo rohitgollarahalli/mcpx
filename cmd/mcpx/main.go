@@ -771,7 +771,7 @@ func corsIgnoredWarning(cfg *config.Config) string {
 	if c == nil || c.Enabled || len(c.AllowedOrigins) == 0 {
 		return ""
 	}
-	return "cors block sets allowed_origins but cors.enabled is not true, so it is ignored. To turn CORS on, set cors.enabled: true; otherwise remove allowed_origins"
+	return "cors block sets allowed_origins but cors.enabled is not true, so the list is ignored and any origin is allowed (Access-Control-Allow-Origin: *). To turn CORS on, set cors.enabled: true; otherwise remove allowed_origins"
 }
 
 // rebindingWarning returns a warning when a web page can reach an
@@ -926,7 +926,7 @@ func serversHandler(w http.ResponseWriter, _ *http.Request, cfg *config.Config) 
 		if i > 0 {
 			w.Write([]byte(","))
 		}
-		url := redact.URL(srv.URL)
+		url := redact.ConfigURL(srv.URL)
 		if srv.Transport == "stdio" {
 			url = "stdio:" + srv.Command
 		}

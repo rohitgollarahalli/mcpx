@@ -319,7 +319,7 @@ mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate
 
 The gateway is the only source of `Access-Control-*` headers on `/mcp/` replies: any that a backend sends in its response headers, including on a `103 Early Hints` reply, are dropped. A backend's trailers are not filtered; browsers ignore trailers for CORS. `WWW-Authenticate` is listed in `Access-Control-Expose-Headers` only when the challenge is the gateway's own. A `WWW-Authenticate` header that comes from a backend is still passed to the client, but the reply then exposes only `Mcp-Session-Id`, so page JavaScript cannot read the backend's challenge.
 
-If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` and both the root and resource-specific OAuth metadata endpoints (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
+If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. mcpx logs a warning at startup and on every reload when `allowed_origins` is set but `enabled` is not `true`. The warning names the key, never the values. CORS applies to `/mcp/` and both the root and resource-specific OAuth metadata endpoints (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
 ### Origin check (DNS rebinding)
 

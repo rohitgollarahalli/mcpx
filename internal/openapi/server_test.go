@@ -726,3 +726,24 @@ func TestToolsListOrderIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// The base url is cleaned in New's errors, also when it has no scheme or does
+// not parse (#368).
+func TestNewBaseURLErrorsHaveNoSecrets(t *testing.T) {
+	for _, raw := range []string{
+		"//SECRETUSER:SECRETPW@h.example/x?t=SECRETTOK",
+		"SECRETUSER:SECRETPW@h.example",
+		"ftp://SECRETUSER:SECRETPW@h.example/x?t=SECRETTOK",
+		"http://SECRETUSER:SECRETPW/x@h.example:1",
+	} {
+		_, err := New(&Spec{}, Options{BaseURL: raw})
+		if err == nil {
+			t.Fatalf("%q: expected an error", raw)
+		}
+		for _, s := range []string{"SECRETPW", "SECRETTOK", "SECRETUSER"} {
+			if strings.Contains(err.Error(), s) {
+				t.Errorf("%q: error leaks %q: %v", raw, s, err)
+			}
+		}
+	}
+}

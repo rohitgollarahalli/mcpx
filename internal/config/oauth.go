@@ -1,10 +1,11 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 )
 
 // validateOAuthResource rejects resource identifiers that cannot be advertised
@@ -14,11 +15,7 @@ func validateOAuthResource(resource string) error {
 	u, err := url.Parse(resource)
 	if err != nil {
 		// url.Error includes the full URL, whose query may contain credentials.
-		var parseErr *url.Error
-		if errors.As(err, &parseErr) {
-			err = parseErr.Err
-		}
-		return fmt.Errorf("invalid URL: %w", err)
+		return fmt.Errorf("invalid URL: %s", redact.ParseError(err))
 	}
 	if !u.IsAbs() || u.Host == "" {
 		return fmt.Errorf("must be an absolute URL with a host")

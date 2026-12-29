@@ -6,13 +6,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a non-joiner between Arabic-script letters, or a non-joiner (or a joiner after a virama) in Indic scripts (up to 32 per tool definition across all its fields). Old-style Malayalam chillu (a joiner after the virama before a space, punctuation or the end of the text) is accepted. Joiners in Latin words, runs, at the end of a word, or next to other hidden characters are still flagged, and so is every joiner in a tool name or property name (#374).
+
 ### Added
 
 - Warn at startup and on reload when `cors.allowed_origins` is set while `cors.enabled` is not `true` (#219).
 
+- `mcpx scan` also checks agent instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md` in the current directory and its parents up to the repo root, plus `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`) with the hidden-unicode, prompt-injection, sensitive-file-access, exfiltration, encoded-payload and hidden-padding rules. Findings point at the file and line. Directive-language is off for these files. `--no-agent-files` turns it off; the full path list is in docs/scanning.md (#385). `mcpx scan` can now exit 1 because of an instruction file; `--no-agent-files` restores the old behaviour.
+
 - `mcpx scan --baseline` stores optional per-server `toolCount` and `bytes` fields and reports size and tool-count deltas in text and JSON (`baselineDelta`) output. Old baselines without sizes still load and show a hint to run with `--update-baseline`. SARIF output is unchanged (#311).
 
 - `mcpx scan` reports the context cost of tool definitions: per server, tool count, the compact re-encoded size in bytes, and a rough token estimate (bytes / 4); it also lists the five longest descriptions across all servers. Text output adds a summary line and a per-server table, and JSON adds the same numbers as fields. SARIF output is unchanged (#309).
+- `mcpx scan`: adds MCPX016 (`read-only-hint-mismatch`, medium) when a tool
+  claims `readOnlyHint: true` and its name begins with a state-changing
+  operation; MCPX017 (`invalid-input-schema-root`, low) for root `anyOf`/`oneOf`
+  without an object root type; and MCPX018 (`missing-tool-annotations`, info)
+  when standard tool annotation fields are missing or have values of the wrong
+  type. MCPX016 checks the tool name, not its description; camelCase and unusual
+  casing are recognized. For MCPX012 only, the nested `destructiveHint` key is
+  matched case-insensitively, so `DestructiveHint` still triggers MCPX012 when
+  its value is `true`. MCPX011 and MCPX012 inspect every matching top-level key
+  occurrence, including duplicate JSON keys, so a later value cannot suppress
+  an earlier finding. MCPX016's `readOnlyHint` lookup and MCPX018's standard
+  annotation validation continue to require exact-case keys (#310).
 
 - `mcpx -validate` checks a config file and exits without starting the gateway. It loads the config, checks the listen address without binding it, then builds the gateway and opens the audit log as a reload does. The listen check runs before the audit log is opened, so a bad listen value leaves no audit file. It can't tell whether the address can actually be bound (#86).
 
@@ -23,6 +41,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Security
 
 - Build the Docker image from source with Go 1.27.5, picking up security fixes in `net/http`, `mime/multipart` and `encoding/json`. Only images you build yourself from the Dockerfile in 0.5.0 and earlier are affected; the release binaries and the GHCR image were already built with 1.27.5 (#291).
+
+### Fixed
+
+- A configured URL no longer leaks its password, query token or user in an error, on `/servers`, on `/health` or in `-validate`. A URL that does not parse, or has no scheme or no host (`//user:pw@host/x`, `user:pw@host/x`, `pw@host`, `http:///u:pw@host`) is never printed: errors give the kind of failure or `<invalid URL>`, and health errors from a failed request drop a quoted text only if it holds the URL's userinfo, password, query or fragment (or any text with `://`), or, for a URL that does not parse, if it is 4 or more characters taken from the URL or a quoted port such as `":ab"` (a URL parse error drops every quote), so quotes such as `"ftp"` or a header name stay, and a request URL with no scheme or host is shown only if it starts with `/` or `?`, with any URL inside it cleaned. Any other URL is shown without userinfo, query and fragment. This covers the OpenAPI base URL, the spec's servers URL, the base URL checks of a fetched spec, the `tls` https check and the OAuth resource errors. A secret in the URL path is not recognised. Cleaning a URL that comes after other text in an error message no longer panics, and a URL nested in another (`http://http://u:pw@host`) or swallowed by an unclosed quote loses its userinfo too. Config validation now rejects an `http` or `sse` server whose `url` is not an absolute http(s) URL with a host; such a URL could never connect (#368).
 
 ## [0.5.0] - 2026-12-22
 

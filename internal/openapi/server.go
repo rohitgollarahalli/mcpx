@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 )
 
 // Options configures a Server.
@@ -76,11 +78,14 @@ func New(spec *Spec, opts Options) (*Server, error) {
 		return nil, errors.New("openapi: nil spec")
 	}
 	base, err := url.Parse(opts.BaseURL)
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return nil, fmt.Errorf("openapi: base url %q must be an absolute http(s) URL", opts.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("openapi: base url is not a valid URL: %s", redact.ParseError(err))
+	}
+	if base.Scheme == "" || base.Host == "" {
+		return nil, fmt.Errorf("openapi: base url %q must be an absolute http(s) URL", redact.ConfigURL(opts.BaseURL))
 	}
 	if base.Scheme != "http" && base.Scheme != "https" {
-		return nil, fmt.Errorf("openapi: base url %q must use http or https", opts.BaseURL)
+		return nil, fmt.Errorf("openapi: base url %q must use http or https", redact.ConfigURL(opts.BaseURL))
 	}
 	base.Path = strings.TrimRight(base.Path, "/")
 	base.RawQuery, base.Fragment = "", ""

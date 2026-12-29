@@ -221,7 +221,9 @@ func TestCORSIgnoredWarning(t *testing.T) {
 	}{
 		{"no block", nil, false},
 		{"enabled with origins", &config.CORSConfig{Enabled: true, AllowedOrigins: []string{origin}}, false},
+		{"enabled with empty list", &config.CORSConfig{Enabled: true, AllowedOrigins: []string{}}, false},
 		{"disabled with origins", &config.CORSConfig{AllowedOrigins: []string{origin}}, true},
+		{"disabled with wildcard", &config.CORSConfig{AllowedOrigins: []string{"*"}}, true},
 		{"disabled with empty list", &config.CORSConfig{AllowedOrigins: []string{}}, false},
 	}
 	for _, tt := range tests {
@@ -235,6 +237,9 @@ func TestCORSIgnoredWarning(t *testing.T) {
 			}
 			if !strings.Contains(got, "allowed_origins") {
 				t.Fatalf("warning does not name allowed_origins: %q", got)
+			}
+			if !strings.Contains(got, "Access-Control-Allow-Origin: *") {
+				t.Fatalf("warning does not state that any origin is allowed: %q", got)
 			}
 			if strings.Contains(got, origin) {
 				t.Fatalf("warning leaks a configured origin: %q", got)
