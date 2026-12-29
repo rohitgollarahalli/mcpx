@@ -105,11 +105,16 @@ func (c *Collector) initServerLatencyLocked(server string) {
 // config reloads.
 func (c *Collector) StartTime() time.Time { return c.startTime }
 
-// RecordRequest records a proxied request with its outcome.
-func (c *Collector) RecordRequest(server, method string, status int, duration time.Duration) {
-	// Request counter
+// RecordRequestCount counts a request in mcpx_requests_total without a latency
+// observation. It is for long-lived responses such as SSE streams.
+func (c *Collector) RecordRequestCount(server, method string, status int) {
 	label := fmt.Sprintf("server=%q,method=%q,status_code=%q", server, method, statusGroup(status))
 	c.getOrCreateCounter(c.requestsTotal, label).Add(1)
+}
+
+// RecordRequest records a proxied request with its outcome.
+func (c *Collector) RecordRequest(server, method string, status int, duration time.Duration) {
+	c.RecordRequestCount(server, method, status)
 
 	// Latency histogram
 	ms := float64(duration.Milliseconds())

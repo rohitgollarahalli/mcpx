@@ -63,7 +63,7 @@ A backend that is really down but still gets requests flips between `1` and `2`:
 - The window must be longer than the breaker cooldown (30s by default). If you raise `cooldown`, widen the window to match.
 - A down backend that gets much less than one request per window (here, one a minute) can still be missed, because most of each window is spent half-open waiting for a probe. Watch the backend's own health or error rate for such low-traffic servers.
 
-`mcpx_request_duration_ms` measures the whole request, including the lifetime of a Server-Sent Events (SSE) stream. Long-lived streams contribute their duration when the request finishes and can cause `McpxSlowRequests` to fire even when individual tool calls are fast. The histogram has no method label, so the alert cannot separate stream requests from tool calls.
+`mcpx_request_duration_ms` measures request and response calls: the time from the request arriving to the response finishing. Responses sent as `text/event-stream` (Server-Sent Events streams, such as a standalone GET stream or a streamed reply to a POST) are left out, because a stream can stay open for minutes and would push the histogram into its `+Inf` bucket and make `McpxSlowRequests` fire even when tool calls are fast. Streams are still counted in `mcpx_requests_total`. A response is treated as a stream when its `Content-Type` is `text/event-stream` at the time the headers are sent.
 
 The Compose demo loads the rules automatically:
 

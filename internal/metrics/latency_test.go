@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -118,4 +120,19 @@ func TestLatencyConcurrentInitializationRecordingAndScraping(t *testing.T) {
 	close(start)
 	wg.Wait()
 	assertLatencySamples(t, getMetrics(t, c), "a", []int{0, 0, 0, 0, 0, 0, 0, 0, 400, 400, 400, 400}, "320000.000", 400)
+}
+
+func TestRecordRequestCountSkipsLatency(t *testing.T) {
+	c := New()
+	c.RecordRequestCount("a", "GET", 200)
+	var b strings.Builder
+	rec := httptest.NewRecorder()
+	c.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	b.WriteString(rec.Body.String())
+	if !strings.Contains(b.String(), `mcpx_requests_total{server="a"`) {
+		t.Fatalf("request not counted:\n%s", b.String())
+	}
+	if strings.Contains(b.String(), `mcpx_request_duration_ms_count{server="a"}`) {
+		t.Fatalf("latency observed:\n%s", b.String())
+	}
 }

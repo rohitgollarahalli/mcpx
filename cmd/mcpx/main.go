@@ -22,6 +22,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -834,7 +835,14 @@ func metricsMiddleware(mc *metrics.Collector, configured map[string]bool, next h
 
 		method := metricMethod(r, true)
 
-		mc.RecordRequest(server, method, rw.statusCode, time.Since(start))
+		// An SSE stream stays open for minutes, so its lifetime is not a
+		// request latency: it would land in +Inf and trip McpxSlowRequests.
+		// Streams still count in mcpx_requests_total.
+		if rw.stream {
+			mc.RecordRequestCount(server, method, rw.statusCode)
+		} else {
+			mc.RecordRequest(server, method, rw.statusCode, time.Since(start))
+		}
 
 		// Auth and rate-limit middleware are the only sources of these status
 		// codes in the chain, so the response status tells us which fired.
@@ -854,14 +862,40 @@ func metricsMiddleware(mc *metrics.Collector, configured map[string]bool, next h
 type responseWriter struct {
 	http.ResponseWriter
 	statusCode int
+	// stream is set when the response headers were sent with a
+	// text/event-stream Content-Type. headerSent latches on the first final
+	// header write, explicit or implicit, so a header set later is ignored,
+	// as it is on the wire.
+	stream     bool
+	headerSent bool
+}
+
+// markHeader records, once, whether the response is an event stream.
+func (rw *responseWriter) markHeader() {
+	if rw.headerSent {
+		return
+	}
+	rw.headerSent = true
+	ct, _, err := mime.ParseMediaType(rw.Header().Get("Content-Type"))
+	rw.stream = err == nil && ct == "text/event-stream"
 }
 
 func (rw *responseWriter) WriteHeader(code int) {
-	rw.statusCode = code
+	// 1xx responses are interim; the final header comes later.
+	if code >= 200 || code == http.StatusSwitchingProtocols {
+		rw.markHeader()
+		rw.statusCode = code
+	}
 	rw.ResponseWriter.WriteHeader(code)
 }
 
+func (rw *responseWriter) Write(b []byte) (int, error) {
+	rw.markHeader()
+	return rw.ResponseWriter.Write(b)
+}
+
 func (rw *responseWriter) Flush() {
+	rw.markHeader()
 	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}

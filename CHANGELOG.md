@@ -12,6 +12,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `-watch` now notices an edit that keeps the file size and lands in the same modification-time tick (for example a rotated token of the same length on a filesystem with 1 to 2 second timestamps), by comparing a hash of the first 16 MiB of the file on every check. Only regular files are hashed: a named pipe or device is compared by size and modification time only. Settling behaviour is unchanged (#196).
 
+- `mcpx_request_duration_ms` no longer includes `text/event-stream` responses, so an open SSE stream cannot land in the `+Inf` bucket and trigger `McpxSlowRequests`. Streams still count in `mcpx_requests_total` (#287).
+
 - `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a non-joiner between Arabic-script letters, or a non-joiner (or a joiner after a virama) in Indic scripts (up to 32 per tool definition across all its fields). Old-style Malayalam chillu (a joiner after the virama before a space, punctuation or the end of the text) is accepted. Joiners in Latin words, runs, at the end of a word, or next to other hidden characters are still flagged, and so is every joiner in a tool name or property name (#374).
 
 ### Added
