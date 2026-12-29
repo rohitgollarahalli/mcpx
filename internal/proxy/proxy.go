@@ -78,6 +78,13 @@ type Backend struct {
 	// secrets are what a redirect from this backend must not repeat to a
 	// client (query pairs and password of its URL); nil when there are none.
 	secrets *urlSecrets
+
+	// transport is the reverse proxy's transport for an http or sse backend
+	// (nil: the default one), and api the in-process server of an openapi
+	// backend. /health probes with them, so a server's TLS files are read
+	// once per build (#243).
+	transport http.RoundTripper
+	api       *openapi.Server
 }
 
 // replyFlushInterval is the reverse proxies' FlushInterval. It is a variable
@@ -124,6 +131,10 @@ type reqInfo struct {
 	tool       string
 	findings   []string
 	resultNote string
+	// inspectTimedOut: the gateway's own inspection timer
+	// (inspection.tools_list_timeout) ended the read of the reply, not the
+	// backend.
+	inspectTimedOut bool
 }
 
 // New builds a gateway. The policy engine and audit logger enforce/record
@@ -192,6 +203,8 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		switch sc.Transport {
 		case "http", "sse", "openapi":
 			var p *httputil.ReverseProxy
+			var api *openapi.Server
+			var transport http.RoundTripper
 			inProcess := sc.Transport == "openapi"
 			inject := sc.Headers
 			if sc.Transport == "openapi" {
@@ -204,21 +217,23 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				if err != nil {
 					return nil, fmt.Errorf("server %q: %w", sc.Name, err)
 				}
+				api = srv
 				p = httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "openapi.mcpx.internal"})
 				p.Transport = openapi.HandlerTransport{Handler: srv}
 				inject = nil
 			} else {
 				target, err := url.Parse(sc.URL)
 				if err != nil {
-					return nil, fmt.Errorf("parsing URL for server %q: %w", sc.Name, err)
+					return nil, fmt.Errorf("parsing URL for server %q: %s", sc.Name, redact.ParseError(err))
 				}
 				p = httputil.NewSingleHostReverseProxy(target)
-				transport, err := BackendTransport(sc)
+				t, err := BackendTransport(sc)
 				if err != nil {
 					return nil, fmt.Errorf("server %q: tls: %w", sc.Name, err)
 				}
-				if transport != nil {
-					p.Transport = transport
+				if t != nil {
+					p.Transport = t
+					transport = t
 				}
 			}
 			// The stdlib flushes text/event-stream bodies immediately; the
@@ -285,7 +300,8 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// ModifyResponse feeds the circuit breaker (5xx = failure),
 			// inspects tools/list and applies the size limits.
 			p.ModifyResponse = g.modifyResponse
-			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc, secrets: newURLSecrets(sc.URL)}
+			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc, secrets: newURLSecrets(sc.URL),
+				transport: transport, api: api}
 		case "stdio":
 			if sm == nil {
 				return nil, fmt.Errorf("server %q: stdio transport requires a stdio manager", sc.Name)
@@ -317,7 +333,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		var s []info
 		for _, b := range g.servers {
 			readOnly := b.Config.Policy != nil && b.Config.Policy.ReadOnly
-			s = append(s, info{b.Name, redact.URL(b.URL), b.Config.Transport, readOnly})
+			s = append(s, info{b.Name, redact.ConfigURL(b.URL), b.Config.Transport, readOnly})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(s)
@@ -332,6 +348,26 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 func (g *Gateway) StdioProbe(name string) func(context.Context) error {
 	if b, ok := g.servers[name]; ok && b.Stdio != nil {
 		return b.Stdio.Probe
+	}
+	return nil
+}
+
+// HealthTransport returns the transport the gateway built for the http or sse
+// server name, with its TLS settings, for /health to probe with. It is nil
+// for the default transport and for any other server.
+func (g *Gateway) HealthTransport(name string) http.RoundTripper {
+	if b, ok := g.servers[name]; ok && b.Proxy != nil && b.api == nil {
+		return b.transport
+	}
+	return nil
+}
+
+// OpenAPIProbe returns the probe of the REST API behind the openapi server
+// name, using the in-process server the gateway routes to (its credentials
+// and TLS settings), or nil when name is not an openapi server.
+func (g *Gateway) OpenAPIProbe(name string) func(context.Context) error {
+	if b, ok := g.servers[name]; ok && b.api != nil {
+		return b.api.Probe
 	}
 	return nil
 }
@@ -425,6 +461,9 @@ func (g *Gateway) bodyFailed(info *reqInfo) {
 func (g *Gateway) setBreakerMetric(server string, br *breaker.Breaker) {
 	if g.metrics != nil {
 		g.metrics.SetBreakerState(server, int64(br.State()))
+		// Read the state again at scrape time, so a cooldown that ends with
+		// no request in flight still moves the gauge off open (#286).
+		g.metrics.SetBreakerStateFunc(server, func() int64 { return int64(br.ReportedState()) })
 	}
 }
 
@@ -697,12 +736,65 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		// proxy has read it whole. Either way that is before the reply is
 		// written to this request's own client, which may be slow to read it.
 		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes(), func() { g.releaseFlight(cop, nil) })
-		b.Proxy.ServeHTTP(cw, r)
+		if !g.serveHeld(cw, sw, b, r, info) {
+			// The client has been answered with an error; nothing is
+			// cached, and what was held is dropped. The followers are
+			// released by the deferred releaseFlight.
+			return
+		}
 		g.releaseFlight(cop, g.storeCacheable(cop, cw.status, cw.Header().Get("Content-Type"), cw.body()))
 		cw.finish()
 	} else {
 		b.Proxy.ServeHTTP(sw, r)
 	}
+}
+
+// serveHeld runs the reverse proxy for the cache leader. A reply held in cw
+// whose body then fails makes the proxy panic with http.ErrAbortHandler to cut
+// the client connection. While cw has sent nothing, the client can still be
+// told, for the two failures a backend causes: the body stalls past
+// request_timeout, or the backend resets the connection. The headers the
+// backend set are dropped (the gateway's own stay) and the request gets the
+// 502 the DLP and tool_results: enforce paths give (#263).
+//
+// Everything else keeps the old behaviour and the panic goes on: a reply
+// already on the wire, a client that left, a reply cut for its size (the
+// limit set blockReason), a tool_results: warn read that the gateway's own
+// inspection timer ended (inspectTimedOut), and any panic that is not ErrAbortHandler.
+//
+// A body that ran out of time was counted when it happened; a reset is not
+// counted, as on the uncached path (one that resets before its first byte
+// while the circuit is half-open still counts as the failed probe, in
+// modifyResponse). It reports false when it answered the
+// client with the 502.
+func (g *Gateway) serveHeld(cw *captureWriter, sw *statusWriter, b *Backend, r *http.Request, info *reqInfo) (ok bool) {
+	own := sw.Header().Clone()
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		nr := noReply(r.Context(), nil)
+		if rec != http.ErrAbortHandler || cw.passthrough ||
+			(nr == nil && r.Context().Err() != nil) ||
+			info.blockReason != "" || info.inspectTimedOut {
+			panic(rec)
+		}
+		h := sw.Header()
+		for k := range h {
+			delete(h, k)
+		}
+		for k, v := range own {
+			h[k] = v
+		}
+		if nr != nil {
+			writeNoReply(sw, r, nr)
+		} else {
+			writeUpstreamError(sw, r, replyResetMessage(b.Name))
+		}
+	}()
+	b.Proxy.ServeHTTP(cw, r)
+	return true
 }
 
 // integrityDenial applies tool pinning to a tools/call. In enforce mode a call

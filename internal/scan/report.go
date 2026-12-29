@@ -111,24 +111,87 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if len(r.Configs) == 0 {
 		fmt.Fprintln(w, "No MCP client configs found. Pass one explicitly:")
 		fmt.Fprintln(w, "  mcpx scan path/to/claude_desktop_config.json")
+		fmt.Fprintln(w, "Or try a built-in demo:")
+		fmt.Fprintln(w, "  mcpx scan --demo")
+		if len(r.AgentFiles) > 0 {
+			fmt.Fprintln(w)
+			r.writeAgentFiles(w, p, o, map[string]bool{})
+		}
 		return
 	}
 	fmt.Fprintln(w, p.bold("Configs"))
 	for _, c := range r.Configs {
 		switch c.Servers {
 		case -1:
-			fmt.Fprintf(w, "  %s  %s %s\n", p.red("✗"), SafeText(tildify(c.Path)), p.dim("("+SafeText(c.Client)+", unreadable)"))
+			reason := "unreadable"
+			if c.Error != "" {
+				reason += ": " + SafeText(c.Error)
+			}
+			fmt.Fprintf(w, "  %s  %s %s\n", p.red("✗"), SafeText(tildify(c.Path)), p.dim("("+SafeText(c.Client)+", "+reason+")"))
 		default:
 			fmt.Fprintf(w, "  %s  %s %s\n", p.dim("•"), SafeText(tildify(c.Path)), p.dim(fmt.Sprintf("(%s, %s)", SafeText(c.Client), plural(c.Servers, "server"))))
 		}
 	}
 	fmt.Fprintln(w)
 
+	showCost := false
+	if r.ContextCost != nil && r.ContextCost.Bytes > 0 {
+		showCost = true
+	} else {
+		for _, s := range r.Servers {
+			if len(s.Tools) > 0 && s.ContextBytes > 0 {
+				showCost = true
+				break
+			}
+		}
+	}
+	if showCost {
+		fmt.Fprintln(w, p.bold("Context cost"))
+		fmt.Fprintf(w, "  %-24s %6s %10s %10s\n", "server", "tools", "bytes", "~tokens")
+		for _, s := range r.Servers {
+			if len(s.Tools) == 0 || s.Error != "" {
+				continue
+			}
+			fmt.Fprintf(w, "  %-24s %6d %10d %10s\n", clipName(SafeText(s.Name), 24), len(s.Tools), s.ContextBytes, formatTokens(int(s.ContextBytes/4)))
+		}
+		var total int64
+		var servers, tools int
+		if r.ContextCost != nil {
+			total = r.ContextCost.Bytes
+			servers = r.ContextCost.Servers
+			tools = r.ContextCost.Tools
+		} else {
+			for _, s := range r.Servers {
+				if len(s.Tools) == 0 || s.Error != "" {
+					continue
+				}
+				total += s.ContextBytes
+				servers++
+				tools += len(s.Tools)
+			}
+		}
+		fmt.Fprintf(w, "  %s, %s: ~%s tokens of tool definitions per request\n", plural(servers, "server"), plural(tools, "tool"), formatTokens(int(total/4)))
+		if r.ContextCost != nil && r.ContextCost.Unmeasured > 0 {
+			fmt.Fprintf(w, "  %s not measured\n", plural(r.ContextCost.Unmeasured, "server"))
+		}
+		if ld := r.LongestDescriptions; len(ld) > 0 {
+			fmt.Fprintln(w, p.dim("  longest descriptions:"))
+			for _, d := range ld {
+				fmt.Fprintf(w, "    %s/%s: %s\n", clipDots(SafeText(d.Server), 64), clipDots(SafeText(d.Tool), 64), plural(d.DescriptionBytes, "byte"))
+			}
+		}
+		fmt.Fprintln(w)
+	}
+
 	byServer := map[string][]Finding{}
 	for _, f := range r.Findings {
+		if f.isAgentFile() {
+			continue // listed under "Agent instruction files"
+		}
 		byServer[f.Server] = append(byServer[f.Server], f)
 	}
 	hidden := 0
+	shown := map[string]bool{} // rules printed above, for "Rule pages"
 	fmt.Fprintln(w, p.bold("Servers"))
 	for _, s := range r.Servers {
 		fs := byServer[s.Name]
@@ -151,6 +214,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		if s.Error != "" && len(s.Tools) > 0 {
 			fmt.Fprintf(w, "     %s\n", p.red("! "+SafeText(s.Error)))
 		}
+		if d := s.BaselineDelta; d != nil && (d.Tools != 0 || d.Bytes != 0) {
+			fmt.Fprintf(w, "     %s\n", p.dim(formatBaselineDelta(d)))
+		}
 		grouped := map[string]*infoGroup{}
 		var order []string
 		for _, f := range fs {
@@ -158,6 +224,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 				hidden++
 				continue
 			}
+			shown[f.RuleID] = true
 			if f.Severity == SevInfo && !o.Verbose {
 				key := f.Rule + "\x00" + f.Message
 				if grouped[key] == nil {
@@ -190,6 +257,20 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		}
 	}
 
+	if len(r.AgentFiles) > 0 {
+		fmt.Fprintln(w)
+		hidden += r.writeAgentFiles(w, p, o, shown)
+	}
+
+	// One link per rule that has a finding on show, in rule ID order.
+	if len(shown) > 0 {
+		fmt.Fprintf(w, "\n%s\n", p.bold("Rule pages"))
+		for _, ru := range Rules {
+			if shown[ru.ID] {
+				fmt.Fprintf(w, "  %-22s %s\n", ru.Name, RuleHelpURI(ru))
+			}
+		}
+	}
 	c := r.Counts()
 	failed, skipped, okTools := 0, 0, 0
 	for _, s := range r.Servers {
@@ -258,10 +339,13 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if r.BaselineCreated {
 		fmt.Fprintln(w, p.dim("         Baseline recorded. Re-run with the same --baseline to detect rug pulls."))
 	}
-	if r.Worst() >= SevMedium || c[SevInfo] > 0 {
+	if r.BaselineMissingSizes {
+		fmt.Fprintln(w, p.dim("         baseline has no sizes yet; run with --update-baseline"))
+	}
+	if !r.Demo && (r.Worst() >= SevMedium || c[SevInfo] > 0) {
 		fmt.Fprintf(w, "\n%s Put mcpx in front of these servers to block flagged tools, pin tool\n", p.bold("Next:"))
 		fmt.Fprintln(w, "      definitions, and audit every call:")
-		fmt.Fprintln(w, "        mcpx scan --emit-config > mcpx.yaml && mcpx -c mcpx.yaml")
+		fmt.Fprintln(w, "        mcpx scan --emit-config > mcpx.yaml; mcpx -c mcpx.yaml")
 	}
 }
 
@@ -298,6 +382,45 @@ func countAtLeast(fs []Finding, min Severity) int {
 		}
 	}
 	return n
+}
+
+func formatTokens(n int) string {
+	if n >= 999500 {
+		return fmt.Sprintf("%.1fM", float64(n)/1000000.0)
+	}
+	if n >= 1000 {
+		return fmt.Sprintf("%.0fK", float64(n)/1000.0)
+	}
+	return strconv.Itoa(n)
+}
+
+func formatBaselineDelta(d *BaselineDelta) string {
+	var parts []string
+	if d.Tools != 0 {
+		word := "tools"
+		if d.Tools == 1 || d.Tools == -1 {
+			word = "tool"
+		}
+		parts = append(parts, fmt.Sprintf("%+d %s", d.Tools, word))
+	}
+	if d.Bytes != 0 {
+		if d.EstimatedTokens == 0 {
+			word := "bytes"
+			if d.Bytes == 1 || d.Bytes == -1 {
+				word = "byte"
+			}
+			parts = append(parts, fmt.Sprintf("tool definitions %+d %s since baseline", d.Bytes, word))
+		} else {
+			sign := "+"
+			tok := d.EstimatedTokens
+			if tok < 0 {
+				sign = "-"
+				tok = -tok
+			}
+			parts = append(parts, fmt.Sprintf("tool definitions %s%s tokens (~) since baseline", sign, formatTokens(tok)))
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 func plural(n int, word string) string {
@@ -470,4 +593,70 @@ func writeSecretMap(w io.Writer, key string, m map[string]string) {
 		}
 		fmt.Fprintf(w, "      %s: %s\n", strconv.Quote(k), strconv.Quote("${env:"+envName+"}"))
 	}
+}
+
+// clipName truncates a display name to at most width runes, appending an
+// ellipsis when it does not fit, so report columns stay aligned.
+func clipName(s string, width int) string {
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width <= 1 {
+		return "…"
+	}
+	return string(r[:width-1]) + "…"
+}
+
+// clipDots truncates s to at most width runes, appending "..." when it does
+// not fit, so very long tool names cannot flood the report.
+func clipDots(s string, width int) string {
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width <= 3 {
+		return "..."[:width]
+	}
+	return string(r[:width-3]) + "..."
+}
+
+// isAgentFile reports whether the finding is about an agent instruction
+// file rather than an MCP server.
+func (f Finding) isAgentFile() bool { return f.Server == "" && f.Tool == "" && f.Source != "" }
+
+// writeAgentFiles prints the "Agent instruction files" section and returns
+// how many findings --min-severity hid.
+func (r *Report) writeAgentFiles(w io.Writer, p palette, o TextOptions, shown map[string]bool) (hidden int) {
+	byFile := map[string][]Finding{}
+	for _, f := range r.Findings {
+		if f.isAgentFile() {
+			byFile[f.Source] = append(byFile[f.Source], f)
+		}
+	}
+	fmt.Fprintln(w, p.bold("Agent instruction files"))
+	for _, af := range r.AgentFiles {
+		fs := byFile[af.Path]
+		status := p.green("✓ no issues")
+		switch {
+		case af.Skipped != "":
+			status = p.red("✗ " + SafeText(af.Skipped))
+		case len(fs) > 0:
+			status = p.red(plural(len(fs), "issue"))
+		}
+		fmt.Fprintf(w, "\n  %s  %s\n", p.bold(SafeText(tildify(af.Path))), status)
+		for _, f := range fs {
+			if f.Severity < o.MinSeverity {
+				hidden++
+				continue
+			}
+			shown[f.RuleID] = true
+			fmt.Fprintf(w, "     %s %s  %s\n", p.sev(f.Severity), p.bold(f.Rule), p.dim(SafeText(f.Location)))
+			fmt.Fprintf(w, "              %s\n", SafeText(f.Message))
+			if f.Evidence != "" {
+				fmt.Fprintf(w, "              %s\n", p.dim("“"+SafeText(f.Evidence)+"”"))
+			}
+		}
+	}
+	return hidden
 }

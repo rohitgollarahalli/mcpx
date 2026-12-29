@@ -8,7 +8,6 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -183,9 +182,25 @@ func TestOAuth_MiddlewareMissingTokenChallenges(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	wa := rec.Header().Get("WWW-Authenticate")
-	if !strings.Contains(wa, "resource_metadata=") || !strings.Contains(wa, testResource) {
-		t.Errorf("expected WWW-Authenticate to advertise metadata discovery, got %q", wa)
+	const want = `Bearer resource_metadata="https://gateway.example.com/.well-known/oauth-protected-resource/mcp"`
+	if got := rec.Header().Get("WWW-Authenticate"); got != want {
+		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
+	}
+}
+
+func TestOAuth_MiddlewareResourceParseErrorStillRejectsMissingToken(t *testing.T) {
+	h := auth.Middleware(config.AuthConfig{
+		Enabled: true,
+		Type:    "oauth",
+		OAuth:   &config.OAuthConfig{Resource: "https://gateway.example.com/%ZZ"},
+	})(okHandler())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer" {
+		t.Errorf("WWW-Authenticate = %q, want Bearer", got)
 	}
 }
 

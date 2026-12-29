@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
+	"net/url"
 	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 )
 
 // OAuthValidator validates signed JWT access tokens (RSA, ECDSA, or Ed25519) for an MCP resource server.
@@ -180,12 +181,36 @@ func (v *OAuthValidator) fetch() error {
 // challenge builds the WWW-Authenticate value advertising RFC 9728 metadata
 // discovery on a 401 response.
 func challenge(resource string) string {
-	return fmt.Sprintf(`Bearer resource_metadata="%s%s"`, strings.TrimRight(resource, "/"), MetadataPath)
+	metadataURL, err := ProtectedResourceMetadataURL(resource)
+	if err != nil {
+		// Omit the discovery URL if the configured resource is invalid.
+		// The caller still returns 401 for missing or invalid credentials.
+		return "Bearer"
+	}
+	return fmt.Sprintf(`Bearer resource_metadata="%s"`, metadataURL.String())
 }
 
 // MetadataPath is the well-known location of the Protected Resource Metadata
 // document (RFC 9728).
 const MetadataPath = "/.well-known/oauth-protected-resource"
+
+// ProtectedResourceMetadataURL derives the RFC 9728 discovery URL from
+// a resource identifier already validated by config.Config.Validate.
+func ProtectedResourceMetadataURL(resource string) (*url.URL, error) {
+	u, err := url.Parse(resource)
+	if err != nil {
+		return nil, fmt.Errorf("parsing OAuth resource URL: %s", redact.ParseError(err))
+	}
+	escapedPath := u.EscapedPath()
+	if u.Path == "/" && escapedPath == "/" {
+		u.Path = ""
+		escapedPath = ""
+	}
+
+	u.Path = MetadataPath + u.Path
+	u.RawPath = MetadataPath + escapedPath
+	return u, nil
+}
 
 // ProtectedResourceMetadataHandler serves the RFC 9728 Protected Resource
 // Metadata document so clients can discover which authorization servers issue

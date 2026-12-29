@@ -221,3 +221,30 @@ func TestRealToolNamedOther(t *testing.T) {
 		t.Fatal("tool named other should be counted")
 	}
 }
+
+func TestBreakerStateFuncIsReadAtScrapeTime(t *testing.T) {
+	c := New()
+	c.SetBreakerState("a", 1)
+	c.SetBreakerState("b", 1)
+	state := int64(1)
+	c.SetBreakerStateFunc("a", func() int64 { return state })
+	scrape := func() string {
+		w := httptest.NewRecorder()
+		c.Handler()(w, httptest.NewRequest("GET", "/metrics", nil))
+		return w.Body.String()
+	}
+	if body := scrape(); !strings.Contains(body, `mcpx_breaker_state{server="a"} 1`+"\n"+`mcpx_breaker_state{server="b"} 1`) {
+		t.Fatalf("expected both servers open, sorted:\n%s", body)
+	}
+	state = 2 // changed with no SetBreakerState call, as a cooldown ends
+	body := scrape()
+	if !strings.Contains(body, `mcpx_breaker_state{server="a"} 2`) {
+		t.Errorf("func value not read at scrape time:\n%s", body)
+	}
+	if !strings.Contains(body, `mcpx_breaker_state{server="b"} 1`) {
+		t.Errorf("server without a func should keep its stored value:\n%s", body)
+	}
+	if n := strings.Count(body, "mcpx_breaker_state{"); n != 2 {
+		t.Errorf("got %d breaker_state samples, want 2:\n%s", n, body)
+	}
+}

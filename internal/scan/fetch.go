@@ -33,6 +33,8 @@ type Inventory struct {
 	Version      string            `json:"serverVersion,omitempty"`
 	Instructions string            `json:"instructions,omitempty"`
 	Tools        []json.RawMessage `json:"-"`
+	// ToolsBytes is the sum of the sizes of the tools/list result JSON pages.
+	ToolsBytes int64 `json:"-"`
 }
 
 // rpcFunc sends one JSON-RPC request and returns its result.
@@ -351,6 +353,9 @@ func handshakeAndList(ctx context.Context, call rpcFunc, notify notifyFunc, clie
 		if err != nil {
 			return inv, fmt.Errorf("tools/list: %w", err)
 		}
+		// Count the tools/list result JSON in its canonical compact form
+		// (HTML escaping off), so HTTP and stdio agree on the same size.
+		inv.ToolsBytes += compactResultSize(res)
 		list, err := mcp.ParseToolsListResult(res)
 		if err != nil {
 			return inv, fmt.Errorf("tools/list: %w", err)
@@ -569,4 +574,22 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
+}
+
+// compactResultSize returns the size of a JSON-RPC result in its canonical
+// compact form (no HTML escaping), so HTTP and stdio count the same bytes
+// for the same tools/list payload.
+func compactResultSize(raw json.RawMessage) int64 {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return int64(len(raw))
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return int64(len(raw))
+	}
+	b := bytes.TrimRight(buf.Bytes(), "\n")
+	return int64(len(b))
 }

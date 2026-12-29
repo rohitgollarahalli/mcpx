@@ -129,6 +129,8 @@ audit:
 # Size caps on what a backend may send back and a client may send. Every field is optional; the
 # values shown are the defaults. 0 or unset = default, negative or above
 # 1073741824 is a config error; there is no "unlimited".
+# For stdio, changing these limits restarts the child only if the larger of
+# max_response_bytes and max_tools_list_bytes changes.
 # limits:
 #   max_tools_list_bytes: 16777216   # one tools/list reply (16 MiB)
 #   max_tools_per_server: 10000      # tools in one tools/list reply (needs inspection on)

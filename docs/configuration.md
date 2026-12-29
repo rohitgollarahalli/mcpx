@@ -71,7 +71,7 @@ limits:                            # size caps; every field optional, values sho
 tracing:
   enabled: true
   exporter: otlp            # otlp (OTLP/HTTP, default) | stdout (debug)
-  endpoint: localhost:4318  # OTLP/HTTP collector (required for exporter: otlp)
+  endpoint: localhost:4318  # OTLP/HTTP collector as host:port, no scheme or path (required for exporter: otlp)
   sample_ratio: 1.0         # 0.0-1.0, fraction of requests traced (default 1.0)
 
 cache:
@@ -80,7 +80,7 @@ cache:
   default_ttl: 60s
 ```
 
-The repository's own [`mcpx.yaml`](../mcpx.yaml) is a longer, commented version. More examples are in [`examples/`](../examples/).
+The repository's own [`mcpx.yaml`](https://github.com/rohitgollarahalli/mcpx/blob/main/mcpx.yaml) is a longer, commented version. More examples are in [`examples/`](https://github.com/rohitgollarahalli/mcpx/tree/main/examples/).
 
 ## Running and reloading
 
@@ -99,6 +99,7 @@ The first word may be a command: `scan`, `version` or `help`. Any other first wo
 | `-watch` | off | Reload the config file when it changes |
 | `-watch-interval` | `2s` | How often `-watch` checks the file |
 | `-version`, `-v` | | Print the version and exit |
+| `-validate` | off | Validate the config file and exit without starting the gateway. It loads the config, checks the listen address without binding it, then builds the gateway and opens the audit log as a reload does. The listen check runs before the audit log is opened, so a bad listen value leaves no audit file. It can't tell whether the address can actually be bound. Creates the audit file if it is missing, as the user who runs it, so `sudo mcpx -validate` before the first start can leave a root-owned log. |
 
 Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. Stdio servers are the one exception: a server keeps its process, and calls in flight on it complete, unless the reload changes how the process is run (`command`, `args`, `env`, `inherit_env`, `env_allow`, `workdir`, `request_timeout`, or the reply size cap from `limits`). Then that server is restarted, and a call in flight on it can fail with a `502`. A change to its `policy` applies at once without a restart (see [Transports](transports.md#stdio-transport-local-mcp-servers)). An invalid config (a file with more than one YAML document included) is rejected, an error is logged, and the previous config keeps running. The same happens when the config is valid but the gateway can't be built from it, for example because a `ca_file` was deleted just after it was checked, or when the [audit log](observability.md#audit-logging) file can't be opened: stdio servers are not touched. If `-watch` started that reload, it tries the file again with a growing pause (up to 5 minutes); after a failed `SIGHUP`, send it again. At startup there is no previous config: if the gateway can't be built, `/mcp/` answers `503` until a reload works, and if only the audit log can't be opened, mcpx logs an error and serves without it. Tracing settings are read once at startup, so changing them needs a restart.
 
@@ -120,9 +121,13 @@ mcpx logs a warning at startup and on every reload when the `auth` block has set
 
 A single `auth.token` identifies the caller as client `default`. To give each caller a name for [per-client policies](policy.md#per-client-policies), audit logs and metrics, list them under `auth.clients` (see the example there).
 
-In `oauth` mode mcpx acts as an OAuth 2.1 protected resource server aligned with the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization): it verifies JWT signatures (RSA `RS*`/`PS*`, ECDSA `ES256`/`ES384`/`ES512`, and Ed25519 `EdDSA`) against the authorization server's JWKS and enforces **audience binding** (RFC 8707): a token is rejected unless its `aud` claim names this gateway, which is the spec's defense against token-passthrough and confused-deputy attacks. It also publishes [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) Protected Resource Metadata at `/.well-known/oauth-protected-resource` and advertises it via `WWW-Authenticate` on `401` responses.
+In `oauth` mode mcpx acts as an OAuth 2.1 protected resource server aligned with the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization): it verifies JWT signatures (RSA `RS*`/`PS*`, ECDSA `ES256`/`ES384`/`ES512`, and Ed25519 `EdDSA`) against the authorization server's JWKS and enforces **audience binding** (RFC 8707): a token is rejected unless its `aud` claim names this gateway, which is the spec's defense against token-passthrough and confused-deputy attacks. It also publishes [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) Protected Resource Metadata and advertises its URL via `WWW-Authenticate` on `401` responses.
 
-Browser clients can read `WWW-Authenticate` on `401` responses to discover the protected resource metadata. The metadata endpoint uses the same CORS settings as `/mcp/`, including preflight handling, and remains accessible without credentials so clients can discover the authorization server before logging in.
+The metadata URL inserts `/.well-known/oauth-protected-resource` between the host and the path of `auth.oauth.resource`. For the example below, `https://gateway.example.com/mcp`, the advertised URL is `https://gateway.example.com/.well-known/oauth-protected-resource/mcp`. A resource without a path, or with only `/`, uses `https://gateway.example.com/.well-known/oauth-protected-resource`. The root endpoint also stays available when the resource has a path; both endpoints return the same document, with `resource` exactly as configured.
+
+`auth.oauth.resource` must be an absolute URL with a host and no fragment (`#tools` or even a trailing `#`). Queries are allowed, but literal double quotes (`"`), backslashes (`\`) and invalid percent-encoding in a query are rejected; use `%22` for a quote and `%5C` for a backslash. The path must not contain consecutive slashes or whole `.` or `..` segments, including percent-encoded dot segments, because those paths can be normalized to a different metadata URL. Valid queries and escaped path characters stay exactly as configured. These checks run when loading the configuration: an invalid resource prevents startup, and a rejected reload keeps the previous configuration running.
+
+Browser clients can read `WWW-Authenticate` on `401` responses to discover the protected resource metadata. Both the root and resource-specific metadata endpoints use the same CORS settings as `/mcp/`, including preflight handling, and remain accessible without credentials so clients can discover the authorization server before logging in. Host and Origin checks still apply.
 
 ```yaml
 auth:
@@ -154,7 +159,7 @@ ops:
   require_auth: true     # default false
 ```
 
-With it on, the three endpoints use the same check as `/mcp/` and work with `bearer`, `api_key` and `oauth`: no credentials gives `401`, valid credentials give `200`. The config is rejected unless `auth.enabled` is true and `auth.type` is not `none`. The Origin and Host checks still run first. `/.well-known/oauth-protected-resource` stays open, because clients read it before they have a token. Failed attempts count in `mcpx_auth_failures_total`. `/health` needs the credential too, so a container or load balancer probe that cannot send a header will fail: keep it open, or probe a different way. Any named client in `auth.clients` can read the endpoints; there is no separate ops credential. The setting applies on reload. Scrape config for Prometheus is in [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml).
+With it on, the three endpoints use the same check as `/mcp/` and work with `bearer`, `api_key` and `oauth`: no credentials gives `401`, valid credentials give `200`. The config is rejected unless `auth.enabled` is true and `auth.type` is not `none`. The Origin and Host checks still run first. The OAuth metadata endpoints, both `/.well-known/oauth-protected-resource` and the resource-specific path, remain accessible without credentials, because clients read them before they have a token. Failed attempts count in `mcpx_auth_failures_total`. `/health` needs the credential too, so a container or load balancer probe that cannot send a header will fail: keep it open, or probe a different way. Any named client in `auth.clients` can read the endpoints; there is no separate ops credential. The setting applies on reload. Scrape config for Prometheus is in [`deploy/prometheus/prometheus.yml`](https://github.com/rohitgollarahalli/mcpx/blob/main/deploy/prometheus/prometheus.yml).
 
 ## Secret Injection
 
@@ -314,7 +319,7 @@ mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate
 
 The gateway is the only source of `Access-Control-*` headers on `/mcp/` replies: any that a backend sends in its response headers, including on a `103 Early Hints` reply, are dropped. A backend's trailers are not filtered; browsers ignore trailers for CORS. `WWW-Authenticate` is listed in `Access-Control-Expose-Headers` only when the challenge is the gateway's own. A `WWW-Authenticate` header that comes from a backend is still passed to the client, but the reply then exposes only `Mcp-Session-Id`, so page JavaScript cannot read the backend's challenge.
 
-If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` and `/.well-known/oauth-protected-resource` (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
+If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. mcpx logs a warning at startup and on every reload when `allowed_origins` is set but `enabled` is not `true`. The warning names the key, never the values. CORS applies to `/mcp/` and both the root and resource-specific OAuth metadata endpoints (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
 ### Origin check (DNS rebinding)
 

@@ -18,7 +18,7 @@ cd mcpx
 go build -o mcpx ./cmd/mcpx
 ```
 
-To see your build work, follow the [Quick start](README.md#quick-start).
+To see your build work, follow the [Quick start](docs/gateway.md#quick-start).
 
 ### Running the checks locally
 
@@ -32,6 +32,13 @@ golangci-lint run            # v2.15; includes gosec, see .golangci.yml
 make vuln                    # govulncheck
 make secrets                 # gitleaks over the git history
 make fuzz                    # short fuzz run of the JSON-RPC and config parsers
+```
+
+### Building the docs locally
+
+```bash
+pip install -r requirements-docs.txt
+zensical serve
 ```
 
 ## Project Structure
@@ -75,6 +82,17 @@ Use the [feature request form](https://github.com/rohitgollarahalli/mcpx/issues/
 - The maintainer reviews the PR. Reply to comments and push fixes to the same branch. Review threads need to be resolved before merging.
 - PRs are squash-merged, so your PR title becomes the commit message on `main`. Use the [Conventional Commits](https://www.conventionalcommits.org/) style in the title.
 
+### Etiquette
+
+- **One issue at a time.** Have one assigned issue at a time. Ask for the next once your PR for it is merged, or drop it with a comment so it can be reassigned. If two issues are linked, ask in the issue and we can assign both.
+- **Move on from starters.** `good first issue` and `size/small` are a good way to learn the codebase. After one or two, try `size/medium` or `size/hard` and leave the starters for newcomers.
+- **Search first.** Someone may have already reported it or be working on it.
+- **Talk before big changes.** New features, dependencies and design changes start as an issue.
+- **React instead of "+1".** A 👍 says the same thing without pinging everyone.
+- **Be patient.** A polite nudge after a week is fine. Please don't ping daily or send DMs.
+- **Stay with your PR.** If a PR goes quiet for two weeks, we may close it so someone else can take the issue. Ask and we'll reopen it when you're back.
+- **Using AI tools?** Read [AI_POLICY.md](AI_POLICY.md) first.
+
 ### Commit Messages
 
 Use [Conventional Commits](https://www.conventionalcommits.org/):
@@ -107,7 +125,7 @@ This covers auth, policy, tool integrity pinning, `tools/list` filtering, rate l
 - Compare secrets with `crypto/subtle`, and never log tokens, API keys or request bodies that may contain them.
 - Do not add a config option that turns a protection off without it being named clearly (for example `insecure_skip_verify`), documented as unsafe, and rejected in combinations that make no sense.
 - Operator-supplied values (config paths, the stdio command) are trusted. Values from a client request or a backend response never are: do not use them to build file paths, commands, URLs or headers without validating them.
-- Files and directories that hold sensitive data (audit logs, secrets, caches) are created `0600` / `0700` unless there is a stated reason. The audit log does not do this yet, see #53.
+- Files and directories that hold sensitive data (audit logs, secrets, caches) are created `0600` / `0700` unless there is a stated reason.
 - If gosec or another linter flags a line, fix it. A `//nolint` is the exception and always carries a reason, as the existing ones do (`staticcheck`, with the tracking issue; `gosec`, for operator-supplied paths and commands).
 
 **Tests**

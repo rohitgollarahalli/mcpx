@@ -102,7 +102,7 @@ func TestSARIFStructure(t *testing.T) {
 		if ru.ID == "" || ru.Short.Text == "" || ru.Help.Text == "" || ru.Help.Markdown == "" || ru.Props.Score == "" {
 			t.Errorf("rule %s missing fields: %+v", ru.ID, ru)
 		}
-		if !strings.HasPrefix(ru.HelpURI, "https://") || !strings.Contains(ru.HelpURI, "#"+strings.ToLower(ru.ID)+"-") {
+		if ru.HelpURI != "https://rohitgollarahalli.github.io/mcpx/rules/"+ru.ID+"/" {
 			t.Errorf("rule %s helpUri = %q", ru.ID, ru.HelpURI)
 		}
 	}
@@ -210,7 +210,7 @@ func TestParseClientConfigRecordsLine(t *testing.T) {
 	}
 }
 
-// docs/scan-rules.md is what every SARIF helpUri points at.
+// Released versions link to the headings in docs/scan-rules.md, so keep them.
 func TestRulesDocCoversEveryRule(t *testing.T) {
 	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "scan-rules.md"))
 	if err != nil {

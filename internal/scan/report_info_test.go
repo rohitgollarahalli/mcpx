@@ -2,6 +2,7 @@ package scan
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestInfoOnlyServerIsNotNoIssuesAndIsFolded(t *testing.T) {
 	if !strings.Contains(out, "no warnings") || !strings.Contains(out, "18 notes") {
 		t.Errorf("status should say no warnings and count the notes:\n%s", out)
 	}
-	if n := strings.Count(out, "high-risk-capability"); n != 1 {
+	if n := strings.Count(strings.Split(out, "Rule pages")[0], "high-risk-capability"); n != 1 {
 		t.Errorf("want one folded line, got %d:\n%s", n, out)
 	}
 	if !strings.Contains(out, "18 tools: browser_t00, browser_t01, browser_t02, browser_t03, browser_t04, +13 more") {
@@ -49,8 +50,97 @@ func TestInfoOnlyServerIsNotNoIssuesAndIsFolded(t *testing.T) {
 
 func TestVerboseListsEveryInfoFinding(t *testing.T) {
 	out := text(infoReport(map[string][]string{"s": {"a", "b", "c"}}), TextOptions{Verbose: true})
-	if n := strings.Count(out, "high-risk-capability"); n != 3 {
+	if n := strings.Count(strings.Split(out, "Rule pages")[0], "high-risk-capability"); n != 3 {
 		t.Errorf("want 3 lines in verbose mode, got %d:\n%s", n, out)
+	}
+}
+
+func TestIssue310FindingsAcrossReportFormats(t *testing.T) {
+	r := &Report{
+		Version: "0.5.0",
+		Configs: []ConfigFile{{Path: "/repo/mcp.json", Client: "test", Servers: 1}},
+		Servers: []ServerResult{{Server: Server{Name: "srv", Transport: "stdio", Command: "server"}, Tools: []string{"deleteFile", "schema", "lookup"}}},
+		Findings: []Finding{
+			{RuleID: "MCPX016", Rule: "read-only-hint-mismatch", Severity: SevMedium, Server: "srv", Tool: "deleteFile", Location: "annotations.readOnlyHint", Message: "readOnlyHint conflicts with tool name", Source: "/repo/mcp.json", Line: 3},
+			{RuleID: "MCPX017", Rule: "invalid-input-schema-root", Severity: SevLow, Server: "srv", Tool: "schema", Location: "inputSchema.anyOf", Message: "root anyOf without object type", Source: "/repo/mcp.json", Line: 3},
+			{RuleID: "MCPX018", Rule: "missing-tool-annotations", Severity: SevInfo, Server: "srv", Tool: "lookup", Location: "annotations", Message: "no annotations", Source: "/repo/mcp.json", Line: 3},
+		},
+	}
+
+	textOut := text(r, TextOptions{})
+	for _, id := range []string{
+		"read-only-hint-mismatch",
+		"invalid-input-schema-root",
+	} {
+		if !strings.Contains(textOut, id) {
+			t.Errorf("text output missing %s:\n%s", id, textOut)
+		}
+	}
+
+	verboseOut := text(r, TextOptions{Verbose: true})
+	if !strings.Contains(verboseOut, "missing-tool-annotations") {
+		t.Errorf("verbose output missing missing-tool-annotations:\n%s", verboseOut)
+	}
+	var jsonOut bytes.Buffer
+	if err := r.WriteJSON(&jsonOut); err != nil {
+		t.Fatal(err)
+	}
+	var jsonDoc struct {
+		Findings []struct {
+			Severity string `json:"severity"`
+		} `json:"findings"`
+		Summary struct {
+			Findings map[string]int `json:"findings"`
+		} `json:"summary"`
+	}
+	if err := json.Unmarshal(jsonOut.Bytes(), &jsonDoc); err != nil {
+		t.Fatal(err)
+	}
+	jsonSeverityCounts := map[string]int{}
+	for _, finding := range jsonDoc.Findings {
+		jsonSeverityCounts[finding.Severity]++
+	}
+	if len(jsonDoc.Findings) != 3 || jsonSeverityCounts["medium"] != 1 || jsonSeverityCounts["low"] != 1 || jsonSeverityCounts["info"] != 1 ||
+		jsonDoc.Summary.Findings["medium"] != 1 || jsonDoc.Summary.Findings["low"] != 1 || jsonDoc.Summary.Findings["info"] != 1 {
+		t.Errorf("JSON findings/severities/summary = %+v / %+v / %+v", jsonDoc.Findings, jsonSeverityCounts, jsonDoc.Summary.Findings)
+	}
+
+	var sarifOut bytes.Buffer
+	if err := r.WriteSARIFRoot(&sarifOut, "/repo"); err != nil {
+		t.Fatal(err)
+	}
+	var sarifDoc struct {
+		Runs []struct {
+			Tool struct {
+				Driver struct {
+					Rules []struct {
+						ID string `json:"id"`
+					} `json:"rules"`
+				} `json:"driver"`
+			} `json:"tool"`
+			Results []struct {
+				RuleID string `json:"ruleId"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(sarifOut.Bytes(), &sarifDoc); err != nil {
+		t.Fatal(err)
+	}
+	if len(sarifDoc.Runs) != 1 || len(sarifDoc.Runs[0].Results) != 3 {
+		t.Fatalf("SARIF runs/results = %+v", sarifDoc.Runs)
+	}
+	ruleIDs := map[string]bool{}
+	for _, rule := range sarifDoc.Runs[0].Tool.Driver.Rules {
+		ruleIDs[rule.ID] = true
+	}
+	resultIDs := map[string]bool{}
+	for _, result := range sarifDoc.Runs[0].Results {
+		resultIDs[result.RuleID] = true
+	}
+	for _, id := range []string{"MCPX016", "MCPX017", "MCPX018"} {
+		if !ruleIDs[id] || !resultIDs[id] {
+			t.Errorf("SARIF rule/result missing %s (rules=%v results=%v)", id, ruleIDs, resultIDs)
+		}
 	}
 }
 
@@ -182,5 +272,66 @@ func TestSummaryPartialServerToolsNotCountedInRest(t *testing.T) {
 	out := text(r, TextOptions{})
 	if !strings.Contains(out, "1 of 2 servers could not be scanned — 1 tool inspected in the rest") {
 		t.Errorf("summary:\n%s", out)
+	}
+}
+
+func TestNextHintChainsWithSemicolonNotAndAnd(t *testing.T) {
+	// A high finding (Worst >= SevMedium) prints the next-step hint.
+	r := infoReport(map[string][]string{"s": {"a"}})
+	r.Findings = append(r.Findings, Finding{RuleID: "MCPX001", Rule: "hidden-unicode", Severity: SevHigh, Server: "s", Tool: "a", Location: "description", Message: "hidden"})
+	out := text(r, TextOptions{})
+	if !strings.Contains(out, "; mcpx -c mcpx.yaml") {
+		t.Errorf("hint should chain with ; so the gateway starts even when scan exits 1:\n%s", out)
+	}
+	if strings.Contains(out, "&&") {
+		t.Errorf("hint must not use && (exit 1 on findings would stop the chain):\n%s", out)
+	}
+}
+
+func TestNextHintAlsoPrintsForInfoOnly(t *testing.T) {
+	// c[SevInfo] > 0 alone also triggers the hint, even without a medium+ finding.
+	out := text(infoReport(map[string][]string{"s": {"a"}}), TextOptions{})
+	if !strings.Contains(out, "; mcpx -c mcpx.yaml") {
+		t.Errorf("info-only report should still print the next-step hint:\n%s", out)
+	}
+}
+
+func TestRulePagesListEachShownRuleOnce(t *testing.T) {
+	r := infoReport(map[string][]string{"s": {"a", "b"}})
+	link := "https://rohitgollarahalli.github.io/mcpx/rules/MCPX012/"
+	if n := strings.Count(text(r, TextOptions{}), link); n != 1 {
+		t.Errorf("want the link once, got %d", n)
+	}
+	if strings.Contains(text(r, TextOptions{MinSeverity: SevHigh}), "Rule pages") {
+		t.Error("hidden findings should not be linked")
+	}
+}
+
+func TestRulePagesListOnlyShownRulesInIDOrder(t *testing.T) {
+	r := &Report{
+		Configs: []ConfigFile{{Path: "c.json", Client: "test", Servers: 1}},
+		Servers: []ServerResult{{Server: Server{Name: "s"}}},
+		// Listed out of ID order on purpose.
+		Findings: []Finding{
+			{RuleID: "MCPX012", Severity: SevInfo, Server: "s"},
+			{RuleID: "MCPX002", Severity: SevHigh, Server: "s"},
+			{RuleID: "MCPX001", Severity: SevCritical, Server: "s"},
+		},
+	}
+	base := "https://rohitgollarahalli.github.io/mcpx/rules/"
+	unicode := "  hidden-unicode         " + base + "MCPX001/\n"
+	injection := "  prompt-injection       " + base + "MCPX002/\n"
+	risky := "  high-risk-capability   " + base + "MCPX012/\n"
+
+	// The blank line and "Summary" show that nothing else follows in the list.
+	want := "Rule pages\n" + unicode + injection + risky + "\nSummary"
+	if out := text(r, TextOptions{}); !strings.Contains(out, want) {
+		t.Errorf("want this block:\n%s\ngot:\n%s", want, out)
+	}
+
+	// MCPX012 is only info, so --min-severity high leaves it out.
+	want = "Rule pages\n" + unicode + injection + "\nSummary"
+	if out := text(r, TextOptions{MinSeverity: SevHigh}); !strings.Contains(out, want) {
+		t.Errorf("want this block:\n%s\ngot:\n%s", want, out)
 	}
 }

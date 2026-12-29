@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/redact"
@@ -114,6 +115,11 @@ func TestErr(t *testing.T) {
 		"wrapped":        {fmt.Errorf("probe: %w", ue("/x?k=SECRET")), `Get "/x": stopped after 10 redirects`},
 		"unparsable":     {ue("http://h/a b%zz?k=SECRET"), `Get "<invalid URL>": stopped after 10 redirects`},
 		"url in cause":   {&url.Error{Op: "Get", URL: "http://h/", Err: errors.New("see http://u:p@o/x?k=SECRET now")}, `Get "http://h/": see http://o/x now`},
+		"bare userinfo":  {ue("SECRET@host/x"), `Get "<invalid URL>": stopped after 10 redirects`},
+		"bare token":     {ue("tok_SECRET"), `Get "<invalid URL>": stopped after 10 redirects`},
+		"relative frag":  {ue("/x?k=v#f"), `Get "/x": stopped after 10 redirects`},
+		"embedded url":   {ue("/https://u:SECRET@h/x?q=SECRET#SECRET"), `Get "/https://h/x": stopped after 10 redirects`},
+		"network path":   {ue("//h/x?k=v"), `Get "//h/x": stopped after 10 redirects`},
 		"plain text":     {errors.New("dial tcp 127.0.0.1:1: refused"), "dial tcp 127.0.0.1:1: refused"},
 		"plain with url": {errors.New("fetch http://u:p@h/x?k=SECRET failed"), "fetch http://h/x failed"},
 	} {
@@ -122,5 +128,186 @@ func TestErr(t *testing.T) {
 				t.Errorf("Err = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestParseError(t *testing.T) {
+	for _, raw := range []string{
+		"//user:pw12345@h:abc",
+		"http://u:pa/ss@host:1",
+		"http://u:p%zzw@host/x?token=abc",
+		"http://u:pw@[::1/x",
+		"http://u:pw@h\x7f/x",
+	} {
+		_, err := url.Parse(raw)
+		if err == nil {
+			t.Fatalf("%q parsed", raw)
+		}
+		got := redact.ParseError(err)
+		if got == "" {
+			t.Errorf("%q: empty reason", raw)
+		}
+		for _, bad := range []string{"pw12345", "pa/ss", "%zz", "token", "abc", "@", "http:", "x?"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("%q: reason %q contains %q", raw, got, bad)
+			}
+		}
+	}
+	if got := redact.ParseError(errors.New("plain failure")); got != "plain failure" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestConfigURL(t *testing.T) {
+	for _, raw := range []string{
+		"//user:pw@h/x",
+		"user:pw@host",
+		"http://u:pa/ss@h",
+		`http://u:p"w@h`,
+		"http://u:pw@[::1]:8080/x",
+		"http://h/x?token=x",
+		"http://u:p%40w@h/x#frag",
+		"http://user:pw@h:abc/x?token=x",
+		"http:///user:pw@h",
+		"SECRET@host",
+		"tok_SECRET",
+		"SECRET@host/x",
+	} {
+		got := redact.ConfigURL(raw)
+		for _, bad := range []string{"SECRET", "pw", "pa", "ss", "token", "frag", "user", "p%40w", `p"w`, "u:"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("ConfigURL(%q) = %q contains %q", raw, got, bad)
+			}
+		}
+	}
+	if got := redact.ConfigURL(""); got != "" {
+		t.Errorf("empty = %q", got)
+	}
+	if got := redact.ConfigURL("http://u:pw@[::1]:8080/x"); got != "http://[::1]:8080/x" {
+		t.Errorf("ipv6 = %q", got)
+	}
+	if got := redact.ConfigURL("https://h.example/mcp?k=v"); got != "https://h.example/mcp" {
+		t.Errorf("plain = %q", got)
+	}
+}
+
+func TestParseErrorQuotesAndNil(t *testing.T) {
+	if got := redact.ParseError(nil); got != "" {
+		t.Errorf("nil = %q", got)
+	}
+	for _, raw := range []string{
+		"http://h/%\"SECRET",
+		"http://user:p\"wsecret/rest@h:x",
+		"http://u:p\"w@h:SECRETPORT/x",
+		"http://u:%\"SECRETPW@h",
+	} {
+		_, err := url.Parse(raw) //nolint:staticcheck // invalid on purpose
+		if err == nil {
+			t.Fatalf("%q parsed", raw)
+		}
+		got := redact.ParseError(err)
+		for _, bad := range []string{"SECRET", "secret", "S\"", "\"", "wsecret"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("%q: reason %q contains %q", raw, got, bad)
+			}
+		}
+	}
+	// An escaped quote inside the quoted text.
+	if got := redact.ParseError(errors.New(`bad "p\"wsecret" here`)); strings.Contains(got, "wsecret") {
+		t.Errorf("leaks: %q", got)
+	}
+}
+
+// The reason of a failed request does not quote a piece of the URL.
+func TestErrParseFailureQuotes(t *testing.T) {
+	for _, raw := range []string{"http://h:SECRET", "http://[SECRET]/", "SECRETU:SECRETPW@h/x"} {
+		_, perr := url.Parse(raw) //nolint:staticcheck // invalid on purpose
+		if perr == nil {
+			// A URL that parses but has an unusable scheme, as the client sees it.
+			perr = &url.Error{Op: "Get", URL: raw, Err: errors.New(`unsupported protocol scheme "SECRETU"`)}
+		}
+		got := redact.Err(perr)
+		if strings.Contains(got, "SECRET") {
+			t.Errorf("%q: Err = %q", raw, got)
+		}
+	}
+}
+
+// Quotes that are not a piece of the URL are real diagnostics and stay.
+func TestErrKeepsDiagnosticQuotes(t *testing.T) {
+	for _, reason := range []string{
+		`tls: failed to verify certificate: x509: certificate signed by unknown authority (possibly because of "crypto/rsa: verification error" while trying to verify candidate authority certificate "Root CA")`,
+		`net/http: invalid header field value for "Authorization"`,
+	} {
+		err := &url.Error{Op: "Get", URL: "https://h.example/x?k=SECRET", Err: errors.New(reason)}
+		if got, want := redact.Err(err), `Get "https://h.example/x": `+reason; got != want {
+			t.Errorf("Err = %q, want %q", got, want)
+		}
+	}
+}
+
+// Short quotes that merely occur inside the URL are diagnostics, not leaks.
+func TestErrKeepsShortQuotes(t *testing.T) {
+	for _, c := range []struct{ url, reason string }{
+		{"https://h.example/x", `unsupported protocol scheme "h"`},
+		{"https://h.example/x", `invalid header field name "/"`},
+		{"ftp://u:p@h/x", `unsupported protocol scheme "ftp"`},
+	} {
+		got := redact.Err(&url.Error{Op: "Get", URL: c.url, Err: errors.New(c.reason)})
+		if want := `Get "` + redact.ConfigURL(c.url) + `": ` + c.reason; got != want {
+			t.Errorf("Err = %q, want %q", got, want)
+		}
+	}
+	got := redact.Err(&url.Error{Op: "Get", URL: "ftp://u:p@h/x", Err: errors.New(`bad userinfo "p"`)})
+	if strings.Contains(got, `"p"`) {
+		t.Errorf("password quote kept: %q", got)
+	}
+}
+
+func TestInTextURLAfterPrefixDoesNotPanic(t *testing.T) {
+	for _, in := range []string{"x http://", "failed: http://", "bad endpoint: http://", "a b c https://u:SECRET@h/x?k=SECRET tail"} {
+		got := redact.InText(in)
+		if strings.Contains(got, "SECRET") {
+			t.Errorf("redact.InText(%q) = %q, leaks SECRET", in, got)
+		}
+	}
+	if got := redact.InText("see https://u:SECRET@h/x?k=1 now"); got != "see https://h/x now" {
+		t.Errorf("InText kept the wrong text: %q", got)
+	}
+	_ = redact.Err(&url.Error{Op: "Get", URL: "/a/http://", Err: errors.New("x")})
+	_ = redact.Err(&url.Error{Op: "Get", URL: "http://h/", Err: errors.New("unknown scheme foo://")})
+}
+
+func TestErrDropsShortPortQuote(t *testing.T) {
+	for _, raw := range []string{"http://h:ab/x", "http://u:p1@h:ab/x"} {
+		got := redact.Err(&url.Error{Op: "Get", URL: raw, Err: errors.New(`invalid port ":ab" after host`)})
+		if strings.Contains(got, "ab") {
+			t.Errorf("Err for %q = %q, keeps the port text", raw, got)
+		}
+	}
+}
+
+func TestURLNestedSchemeAndOpenQuote(t *testing.T) {
+	for _, in := range []string{
+		"http://http://u:SECRET@h/x",
+		`Get "http://http://u:SECRET@h/x": boom`,
+		"x://y://u:SECRET@h/?q=1",
+		`x "A:// http://SECRETUSER:SECRET@h/p?k=SECRETQ#SECRETF`,
+	} {
+		if got := redact.InText(in); strings.Contains(got, "SECRET") {
+			t.Errorf("InText(%q) = %q, leaks", in, got)
+		}
+	}
+}
+
+func TestURLNestedUserinfoWithQueryOrAt(t *testing.T) {
+	for _, in := range []string{
+		"https://h//SECRETU:SECRETP?x@h2/",
+		"https://h//SECRETU:SECRETP#x@h2/",
+		"https://h//SECRETU:SECRETP@SECRETP@h2/",
+	} {
+		if got := redact.InText(in); strings.Contains(got, "SECRET") {
+			t.Errorf("InText(%q) = %q, leaks", in, got)
+		}
 	}
 }

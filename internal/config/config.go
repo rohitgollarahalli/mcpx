@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -451,7 +452,11 @@ func loadOpenAPISpec(path string, opts specFetchOptions) (*openapi.Spec, error) 
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) > 0 && trimmed[0] != '{' {
 		var doc any
-		if err := yaml.Unmarshal(data, &doc); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("parsing openapi spec %s: %w", path, err)
+		}
+		if err := rejectExtraDocuments(dec); err != nil {
 			return nil, fmt.Errorf("parsing openapi spec %s: %w", path, err)
 		}
 		if trimmed, err = json.Marshal(jsonCompatible(doc)); err != nil {
@@ -1032,6 +1037,13 @@ func (c *Config) Validate() error {
 			if srv.URL == "" {
 				return fmt.Errorf("server %q: url is required", srv.Name)
 			}
+			// A url that is not an absolute http(s) URL with a host could never
+			// connect, and the gateway prints urls on /servers and /health.
+			if u, err := url.Parse(srv.URL); err != nil {
+				return fmt.Errorf("server %q: parsing URL: %s", srv.Name, redact.ParseError(err))
+			} else if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("server %q: url must be an absolute http or https URL with a host (got %q)", srv.Name, redact.ConfigURL(srv.URL))
+			}
 			if srv.Command != "" {
 				return fmt.Errorf("server %q: command is only valid with transport \"stdio\"", srv.Name)
 			}
@@ -1043,7 +1055,7 @@ func (c *Config) Validate() error {
 			}
 			if srv.TLS != nil {
 				if !strings.HasPrefix(strings.ToLower(srv.URL), "https://") {
-					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
+					return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.ConfigURL(srv.URL))
 				}
 				// Building loads the CA and key pair, so a missing file or
 				// mismatched cert/key fails the load (or reload), not the
@@ -1146,6 +1158,9 @@ func (c *Config) Validate() error {
 			if c.Auth.OAuth.Resource == "" {
 				return fmt.Errorf("auth.oauth.resource is required (the audience tokens must be bound to)")
 			}
+			if err := validateOAuthResource(c.Auth.OAuth.Resource); err != nil {
+				return fmt.Errorf("auth.oauth.resource: %w", err)
+			}
 			if c.Auth.OAuth.JWKSURI == "" {
 				return fmt.Errorf("auth.oauth.jwks_uri is required to verify token signatures")
 			}
@@ -1238,6 +1253,14 @@ func (c *Config) Validate() error {
 		}
 		if tr.Exporter != "stdout" && tr.Endpoint == "" {
 			return fmt.Errorf("tracing.endpoint is required when tracing.exporter is \"otlp\"")
+		}
+		// The OTLP exporter puts the value straight into the URL host and adds
+		// the scheme and path itself, so a scheme, a path, a query, a fragment,
+		// user info, whitespace or a bad port loads but every export fails
+		// (#299, #342). The value is not echoed: a URL may
+		// carry a user name and password.
+		if tr.Exporter != "stdout" && !validTracingEndpoint(tr.Endpoint) {
+			return fmt.Errorf("tracing.endpoint must be host:port without a scheme, for example \"localhost:4318\"; set tracing.insecure: false to use HTTPS")
 		}
 		if tr.SampleRatio != nil {
 			// NaN compares false to both bounds, so check it before the range.
@@ -1341,13 +1364,16 @@ func (c *Config) validateOpenAPIServer(i int) error {
 			// spec is hosted, often a docs site or CDN rather than the API.
 			// Credentials are never sent to a host the spec only implies.
 			if len(srv.Headers) > 0 && !isAbsoluteURL(spec.ServerURL) {
-				return fmt.Errorf("server %q: headers are injected but the fetched spec has no absolute servers url (got %q); set url explicitly", srv.Name, spec.ServerURL)
+				return fmt.Errorf("server %q: headers are injected but the fetched spec has no absolute servers url (got %q); set url explicitly", srv.Name, redact.ConfigURL(spec.ServerURL))
 			}
 		}
 	}
 	u, err := url.Parse(srv.URL)
-	if srv.URL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("server %q: url must be the API's absolute http(s) base URL (the spec's servers entry is %q)", srv.Name, spec.ServerURL)
+	if err != nil {
+		return fmt.Errorf("server %q: url must be the API's absolute http(s) base URL (it did not parse: %s)", srv.Name, redact.ParseError(err))
+	}
+	if srv.URL == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("server %q: url must be the API's absolute http(s) base URL (the spec's servers entry is %q)", srv.Name, redact.ConfigURL(spec.ServerURL))
 	}
 	if fromSpec && IsSpecURL(o.Spec) {
 		if err := checkRemoteBaseURL(o.Spec, u, len(srv.Headers) > 0); err != nil {
@@ -1360,7 +1386,7 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	}
 	if srv.TLS != nil {
 		if u.Scheme != "https" {
-			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.URL(srv.URL))
+			return fmt.Errorf("server %q: tls requires an https:// url (got %q)", srv.Name, redact.ConfigURL(srv.URL))
 		}
 		if _, err := srv.TLS.ClientConfig(); err != nil {
 			return fmt.Errorf("server %q: tls: %w", srv.Name, err)
@@ -1441,10 +1467,10 @@ func checkRemoteBaseURL(specURL string, base *url.URL, credentials bool) error {
 		return err
 	}
 	if !strings.EqualFold(hostPort(su), hostPort(base)) {
-		return fmt.Errorf("the fetched spec's base URL %q is on another host than the spec", base.Redacted())
+		return fmt.Errorf("the fetched spec's base URL %q is on another host than the spec", redact.ConfigURL(base.String()))
 	}
 	if strings.EqualFold(su.Scheme, "https") && base.Scheme != "https" {
-		return fmt.Errorf("the fetched spec's base URL %q downgrades https to http", base.Redacted())
+		return fmt.Errorf("the fetched spec's base URL %q downgrades https to http", redact.ConfigURL(base.String()))
 	}
 	if credentials && !strings.EqualFold(su.Scheme, "https") {
 		return errors.New("headers are injected but the base URL would come from a spec fetched over plain http")
@@ -1522,4 +1548,45 @@ func validatePolicy(p *Policy, where string) error {
 		}
 	}
 	return nil
+}
+
+// validTracingEndpoint reports whether v is something the OTLP exporter can
+// use as its URL host: a non-empty host with no scheme, path, query,
+// fragment, user info or whitespace, optionally followed by a numeric port
+// from 1 to 65535. Bracketed IPv6 literals such as "[::1]:4317" and "[::1]"
+// are accepted. A host with no port is dialed on the exporter's default port
+// (80 with insecure: true, 443 otherwise).
+func validTracingEndpoint(v string) bool {
+	if strings.ContainsAny(v, "/?#@ \t\r\n") {
+		return false
+	}
+	host, port, err := net.SplitHostPort(v)
+	if err != nil {
+		// No port: a bare host, which the exporter dials on its default
+		// port. A bracketed IPv6 literal must parse; anything else may not
+		// contain ':' (an unbracketed IPv6 address with a port, or an
+		// empty port, is ambiguous) or stray brackets.
+		if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+			addr, perr := netip.ParseAddr(v[1 : len(v)-1])
+			return perr == nil && addr.Is6()
+		}
+		return v != "" && !strings.ContainsAny(v, ":[]")
+	}
+	if host == "" {
+		return false
+	}
+	// SplitHostPort drops the brackets, so "[host]:80" and "[1.2.3.4]:4317"
+	// would pass as host:port; brackets are only for an IPv6 literal.
+	if strings.HasPrefix(v, "[") {
+		addr, perr := netip.ParseAddr(host)
+		if perr != nil || !addr.Is6() {
+			return false
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return false
+	}
+	// Atoi accepts a leading sign, which is not a valid URL port.
+	return port[0] >= '0' && port[0] <= '9'
 }

@@ -99,6 +99,7 @@ func populatedCollector() *Collector {
 	c.RecordRequest("fs", "tools/call", 503, 900*time.Millisecond)
 	c.RecordToolCall("fs", "read_file", "allow", "ci-bot")
 	c.RecordToolCall("fs", "delete_file", "deny", "")
+	c.RecordDLP("fs", "result", "aws_access_key_id", "redact", 1)
 	c.RecordAuthFailure()
 	c.RecordRateLimitHit()
 	c.RecordBreakerTrip()

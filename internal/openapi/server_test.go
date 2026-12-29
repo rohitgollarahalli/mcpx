@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -208,6 +209,60 @@ func TestCallMapsPathQueryAndHeaders(t *testing.T) {
 	}
 	if req.Header.Get("X-Request-Source") != "claude" || req.Header.Get("X-Api-Key") != "secret-key" {
 		t.Errorf("headers = %v", req.Header)
+	}
+}
+
+func TestQueryArrayStyles(t *testing.T) {
+	// explode is the JSON fragment for the parameter's "explode" field; ""
+	// leaves it out of the spec so the style's default applies.
+	cases := []struct {
+		name    string
+		style   string
+		explode string
+		ids     []any
+		wantRaw string
+	}{
+		{name: "pipeDelimited", style: "pipeDelimited", explode: "false", ids: []any{1, 2}, wantRaw: "ids=1%7C2"},
+		{name: "spaceDelimited", style: "spaceDelimited", explode: "false", ids: []any{1, 2}, wantRaw: "ids=1%202"},
+		{name: "pipeDelimited explode unset", style: "pipeDelimited", ids: []any{1, 2}, wantRaw: "ids=1%7C2"},
+		{name: "spaceDelimited explode unset", style: "spaceDelimited", ids: []any{1, 2}, wantRaw: "ids=1%202"},
+		{name: "pipeDelimited explode true", style: "pipeDelimited", explode: "true", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "spaceDelimited explode true", style: "spaceDelimited", explode: "true", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "spaceDelimited string with a space", style: "spaceDelimited", explode: "false", ids: []any{"a b", "c+d"}, wantRaw: "ids=a%20b%20c%2Bd"},
+		{name: "pipeDelimited empty array", style: "pipeDelimited", explode: "false", ids: []any{}, wantRaw: ""},
+		{name: "spaceDelimited empty array", style: "spaceDelimited", ids: []any{}, wantRaw: ""},
+		{name: "form explode false empty array", style: "form", explode: "false", ids: []any{}, wantRaw: ""},
+		{name: "form explode true empty array", style: "form", explode: "true", ids: []any{}, wantRaw: ""},
+		{name: "form explode true", style: "form", explode: "true", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "form explode unset", style: "form", ids: []any{1, 2}, wantRaw: "ids=1&ids=2"},
+		{name: "form explode false", style: "form", explode: "false", ids: []any{1, 2}, wantRaw: "ids=1%2C2"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			explode := ""
+			if tc.explode != "" {
+				explode = `"explode":` + tc.explode + `,`
+			}
+			doc := fmt.Sprintf(`{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/items":{"get":{"operationId":"listItems","parameters":[{"name":"ids","in":"query","style":%q,%s"schema":{"type":"array","items":{"type":"string"}}}],"responses":{"200":{"description":"ok"}}}}}}`, tc.style, explode)
+			spec, err := Parse([]byte(doc))
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			up := newUpstream(t)
+			s, err := New(spec, Options{Name: "x", BaseURL: up.srv.URL + "/v1", Version: "test"})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			code, r, res := callTool(t, s, "listItems", map[string]any{"ids": tc.ids})
+			if code != 200 || r.Error != nil || res.IsError {
+				t.Fatalf("call failed: %d %+v %+v", code, r.Error, res)
+			}
+			req, _ := up.last(t)
+			if req.URL.RawQuery != tc.wantRaw {
+				t.Errorf("RawQuery = %q, want %q", req.URL.RawQuery, tc.wantRaw)
+			}
+		})
 	}
 }
 
@@ -608,5 +663,87 @@ func TestNotSentMarker(t *testing.T) {
 	up.respond = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }
 	if h := call(mk("getPet", `{"petId":"1"}`)); h.Get(NotSentHeader) != "" {
 		t.Error("an API 404 is marked as not sent")
+	}
+}
+
+// orderSpec lists paths out of sorted order and gives /m several methods, also
+// out of the fixed method order.
+const orderSpec = `{"openapi":"3.0.0","info":{"title":"t","version":"1"},"paths":{
+ "/zeta":{"get":{"operationId":"zeta_get","responses":{"200":{"description":"ok"}}}},
+ "/mid":{
+  "trace":{"operationId":"mid_trace","responses":{"200":{"description":"ok"}}},
+  "patch":{"operationId":"mid_patch","responses":{"200":{"description":"ok"}}},
+  "head":{"operationId":"mid_head","responses":{"200":{"description":"ok"}}},
+  "options":{"operationId":"mid_options","responses":{"200":{"description":"ok"}}},
+  "delete":{"operationId":"mid_delete","responses":{"200":{"description":"ok"}}},
+  "post":{"operationId":"mid_post","responses":{"200":{"description":"ok"}}},
+  "put":{"operationId":"mid_put","responses":{"200":{"description":"ok"}}},
+  "get":{"operationId":"mid_get","responses":{"200":{"description":"ok"}}}},
+ "/alpha":{"post":{"operationId":"alpha_post","responses":{"200":{"description":"ok"}}},"get":{"operationId":"alpha_get","responses":{"200":{"description":"ok"}}}},
+ "/beta":{"get":{"operationId":"beta_get","responses":{"200":{"description":"ok"}}}}
+}}`
+
+// The 2026-07-28 tools page says servers SHOULD list tools in a deterministic
+// order: https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities
+// Tools come out in sorted path order, then get, put, post, delete, options,
+// head, patch, trace, and the tools/list body is the same on every build.
+func TestToolsListOrderIsDeterministic(t *testing.T) {
+	want := []string{
+		"alpha_get", "alpha_post", "beta_get",
+		"mid_get", "mid_put", "mid_post", "mid_delete", "mid_options", "mid_head", "mid_patch", "mid_trace",
+		"zeta_get",
+	}
+	var first string
+	for i := 0; i < 20; i++ {
+		spec, err := Parse([]byte(orderSpec))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := New(spec, Options{Name: "o", BaseURL: "http://127.0.0.1:1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, r := rpc(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		var res struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		}
+		if err := json.Unmarshal(r.Result, &res); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]string, len(res.Tools))
+		for j, tl := range res.Tools {
+			got[j] = tl.Name
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("build %d: tools/list order = %v, want %v", i, got, want)
+		}
+		if i == 0 {
+			first = string(r.Result)
+		} else if string(r.Result) != first {
+			t.Fatalf("build %d: tools/list body differs from build 0", i)
+		}
+	}
+}
+
+// The base url is cleaned in New's errors, also when it has no scheme or does
+// not parse (#368).
+func TestNewBaseURLErrorsHaveNoSecrets(t *testing.T) {
+	for _, raw := range []string{
+		"//SECRETUSER:SECRETPW@h.example/x?t=SECRETTOK",
+		"SECRETUSER:SECRETPW@h.example",
+		"ftp://SECRETUSER:SECRETPW@h.example/x?t=SECRETTOK",
+		"http://SECRETUSER:SECRETPW/x@h.example:1",
+	} {
+		_, err := New(&Spec{}, Options{BaseURL: raw})
+		if err == nil {
+			t.Fatalf("%q: expected an error", raw)
+		}
+		for _, s := range []string{"SECRETPW", "SECRETTOK", "SECRETUSER"} {
+			if strings.Contains(err.Error(), s) {
+				t.Errorf("%q: error leaks %q: %v", raw, s, err)
+			}
+		}
 	}
 }

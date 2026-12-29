@@ -1,6 +1,8 @@
 package scan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,15 +14,15 @@ import (
 
 const (
 	repoURL     = "https://github.com/rohitgollarahalli/mcpx"
-	rulesDocURL = repoURL + "/blob/main/docs/scan-rules.md"
+	rulesDocURL = "https://rohitgollarahalli.github.io/mcpx/rules/"
 	sarifSchema = "https://json.schemastore.org/sarif-2.1.0.json"
 	srcRootID   = "%SRCROOT%"
 )
 
-// RuleHelpURI is the documentation anchor for a rule, used as the SARIF
-// helpUri. docs/scan-rules.md has one "## <id> <name>" heading per rule.
+// RuleHelpURI is the rule's page on the docs site, used as the SARIF
+// helpUri. docs/rules has one page per rule, named after its ID.
 func RuleHelpURI(r Rule) string {
-	return rulesDocURL + "#" + strings.ToLower(r.ID) + "-" + r.Name
+	return rulesDocURL + r.ID + "/"
 }
 
 // WriteSARIF renders the report as SARIF 2.1.0 so findings show up in
@@ -67,6 +69,9 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 	results := []map[string]any{}
 	for _, f := range r.Findings {
 		text := fmt.Sprintf("[%s] server %q", f.Rule, f.Server)
+		if f.isAgentFile() {
+			text = fmt.Sprintf("[%s] agent instruction file", f.Rule)
+		}
 		if f.Tool != "" {
 			text += fmt.Sprintf(", tool %q", f.Tool)
 		}
@@ -90,12 +95,19 @@ func (r *Report) WriteSARIFRoot(w io.Writer, root string) error {
 			}
 			loc["physicalLocation"] = phys
 		}
+		fp := f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location
+		if f.isAgentFile() {
+			// No line number: an edit above the finding must not reopen a
+			// dismissed alert. The file and the matched text identify it.
+			sum := sha256.Sum256([]byte(strings.Join(strings.Fields(f.Evidence), " ")))
+			fp = f.RuleID + ":" + sarifArtifact(f.Source, root)["uri"] + ":" + hex.EncodeToString(sum[:8])
+		}
 		res := map[string]any{
 			"ruleId":              f.RuleID,
 			"level":               level(f.Severity),
 			"message":             msg{Text: text},
 			"locations":           []map[string]any{loc},
-			"partialFingerprints": map[string]string{"mcpx/v1": f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location},
+			"partialFingerprints": map[string]string{"mcpx/v1": fp},
 		}
 		if i, ok := index[f.RuleID]; ok {
 			res["ruleIndex"] = i

@@ -222,3 +222,214 @@ func TestOpenAPIEntryKeepsHeadersForInsecureTransport(t *testing.T) {
 		t.Fatalf("finding leaks the header value: %+v", got[0])
 	}
 }
+
+func TestInsecureOpenAPISpecTransport(t *testing.T) {
+	cases := []struct {
+		name    string
+		spec    string
+		headers map[string]string
+		want    Severity
+	}{
+		{
+			name: "remote http spec",
+			spec: "http://spec.internal:8080/spec.yaml",
+			want: SevMedium,
+		},
+		{
+			name:    "remote http spec with backend headers",
+			spec:    "http://spec-user:spec-password@spec.internal:8080/private/spec.yaml?token=spec-secret",
+			headers: map[string]string{"Authorization": "Bearer s3cr3t-openapi"},
+			want:    SevMedium,
+		},
+		{
+			name: "https spec",
+			spec: "https://spec.example.test/spec.yaml",
+			want: 0,
+		},
+		{
+			name: "localhost spec",
+			spec: "http://localhost:8080/spec.yaml",
+			want: 0,
+		},
+		{
+			name: "localhost with trailing dot is not loopback",
+			spec: "http://localhost.:8080/spec.yaml",
+			want: SevMedium,
+		},
+		{
+			name: "localhost subdomain is not loopback",
+			spec: "http://spec.localhost:8080/spec.yaml",
+			want: SevMedium,
+		},
+		{
+			name: "remote spec URL with surrounding whitespace",
+			spec: "  http://spec.internal:8080/spec.yaml  ",
+			want: SevMedium,
+		},
+		{
+			name: "ipv4 loopback spec",
+			spec: "http://127.0.0.2:8080/spec.yaml",
+			want: 0,
+		},
+		{
+			name: "ipv6 loopback spec",
+			spec: "http://[::1]:8080/spec.yaml",
+			want: 0,
+		},
+		{
+			name: "local file spec",
+			spec: "./spec.yaml",
+			want: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := AnalyzeServer(Server{
+				Name:        "notes",
+				OpenAPISpec: tc.spec,
+				Headers:     tc.headers,
+			})
+			if tc.want == 0 {
+				if len(got) != 0 {
+					t.Fatalf("want no finding, got %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("want one finding, got %+v", got)
+			}
+			f := got[0]
+			if f.RuleID != "MCPX015" || f.Severity != tc.want ||
+				f.Location != "config.openapi.spec" || f.Tool != "" {
+				t.Fatalf("want medium MCPX015 at config.openapi.spec, got %+v", f)
+			}
+			if strings.Contains(f.Message+f.Evidence, "spec-password") ||
+				strings.Contains(f.Message+f.Evidence, "spec-secret") ||
+				strings.Contains(f.Message+f.Evidence, "s3cr3t-openapi") ||
+				strings.Contains(f.Message+f.Evidence, "/private/") {
+				t.Fatalf("finding leaks URL or header secrets: %+v", f)
+			}
+			if tc.name == "remote http spec with backend headers" &&
+				f.Evidence != "http://spec.internal:8080" {
+				t.Fatalf("want redacted evidence, got %q", f.Evidence)
+			}
+		})
+	}
+}
+
+func TestOpenAPIEntryReportsSpecSeparatelyFromBackendTransport(t *testing.T) {
+	cases := []struct {
+		name               string
+		backendURL         string
+		withHeaders        bool
+		wantBackendFinding bool
+	}{
+		{
+			name:       "https backend without headers",
+			backendURL: "https://notes.internal:3002",
+		},
+		{
+			name:        "https backend with headers",
+			backendURL:  "https://notes.internal:3002",
+			withHeaders: true,
+		},
+		{
+			name:               "http backend with headers",
+			backendURL:         "http://notes.internal:3002",
+			withHeaders:        true,
+			wantBackendFinding: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			headerConfig := ""
+			if tc.withHeaders {
+				headerConfig = "    headers:\n" +
+					"      Authorization: \"Bearer s3cr3t-openapi\"\n"
+			}
+			specURL := "http://spec.internal:8080/private/spec.yaml?token=spec-secret"
+			cfg := "servers:\n" +
+				"  - name: notes\n" +
+				"    transport: openapi\n" +
+				"    url: " + tc.backendURL + "\n" +
+				headerConfig +
+				"    openapi:\n" +
+				"      spec: " + specURL + "\n" +
+				"      allow_http_spec: true\n"
+
+			path := filepath.Join(dir, "mcpx.yaml")
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			servers, err := loadMCPXConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(servers) != 1 {
+				t.Fatalf("want one server, got %+v", servers)
+			}
+			if servers[0].OpenAPISpec != specURL {
+				t.Fatalf("spec source was not retained: %q", servers[0].OpenAPISpec)
+			}
+
+			got := AnalyzeServer(servers[0])
+			var specFinding, backendFinding *Finding
+			for i := range got {
+				switch got[i].Location {
+				case "config.openapi.spec":
+					specFinding = &got[i]
+				case "config.url":
+					backendFinding = &got[i]
+				default:
+					t.Fatalf("unexpected finding location: %+v", got[i])
+				}
+			}
+
+			if specFinding == nil || specFinding.RuleID != "MCPX015" ||
+				specFinding.Severity != SevMedium {
+				t.Fatalf("want medium spec finding, got %+v", got)
+			}
+			if specFinding.Evidence != "http://spec.internal:8080" {
+				t.Fatalf("spec evidence is not redacted: %+v", specFinding)
+			}
+
+			if tc.wantBackendFinding {
+				if backendFinding == nil || backendFinding.RuleID != "MCPX015" ||
+					backendFinding.Severity != SevHigh {
+					t.Fatalf("want separate high backend finding, got %+v", got)
+				}
+			} else if backendFinding != nil {
+				t.Fatalf("did not expect backend finding, got %+v", backendFinding)
+			}
+
+			for _, f := range got {
+				report := f.Message + f.Evidence
+				for _, secret := range []string{
+					"s3cr3t-openapi", "spec-secret", "/private/", "token=",
+				} {
+					if strings.Contains(report, secret) {
+						t.Fatalf("finding leaks %q: %+v", secret, f)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestOpenAPISpecParticipatesInServerIdentity(t *testing.T) {
+	first := Server{
+		Transport:   "http",
+		OpenAPISpec: "https://spec.example.test/first.yaml",
+	}
+	second := Server{
+		Transport:   "http",
+		OpenAPISpec: "https://spec.example.test/second.yaml",
+	}
+	if first.identity() == second.identity() {
+		t.Fatal("different OpenAPI specs must not collapse to one server identity")
+	}
+}

@@ -222,3 +222,43 @@ func TestGateway_UnknownServer404(t *testing.T) {
 		t.Errorf("expected 404 for unknown server, got %d", rec.Code)
 	}
 }
+
+// A filtered tools/list keeps the remaining tools in the order the backend
+// sent them; mcpx does not sort or reverse them.
+// https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities
+func TestGateway_FilteredListKeepsBackendOrder(t *testing.T) {
+	body := toolsList("zeta", "alpha", "hidden", "mid", "beta")
+	up := upstream(t, &body)
+	gw := newGateway(t, up.URL,
+		&config.Policy{DenyTools: []string{"hidden"}},
+		&config.InspectionConfig{FilterToolsList: true},
+		integrity.ModeOff,
+	)
+	want := []string{"zeta", "alpha", "mid", "beta"}
+	for i := 0; i < 3; i++ {
+		if got := listTools(t, gw); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("request %d: filtered order = %v, want %v", i, got, want)
+		}
+	}
+}
+
+// Integrity enforcement drops a changed tool and keeps the rest in the order
+// the backend sent them.
+func TestGateway_IntegrityDropKeepsBackendOrder(t *testing.T) {
+	body := toolsList("zeta", "alpha", "changed", "mid", "beta")
+	up := upstream(t, &body)
+	gw := newGateway(t, up.URL, nil, &config.InspectionConfig{}, integrity.ModeEnforce)
+	listTools(t, gw) // pin the baseline
+
+	body = `{"jsonrpc":"2.0","id":1,"result":{"tools":[` +
+		`{"name":"zeta","description":"zeta","inputSchema":{"type":"object"}},` +
+		`{"name":"alpha","description":"alpha","inputSchema":{"type":"object"}},` +
+		`{"name":"changed","description":"now something else","inputSchema":{"type":"object"}},` +
+		`{"name":"mid","description":"mid","inputSchema":{"type":"object"}},` +
+		`{"name":"beta","description":"beta","inputSchema":{"type":"object"}}` +
+		`]}}`
+	want := []string{"zeta", "alpha", "mid", "beta"}
+	if got := listTools(t, gw); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order after integrity drop = %v, want %v", got, want)
+	}
+}

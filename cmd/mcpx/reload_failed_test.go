@@ -15,6 +15,9 @@ import (
 
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/integrity"
+	"github.com/rohitgollarahalli/mcpx/internal/metrics"
+	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 )
 
 // unbuildableConfig loads a valid config whose last server pins a CA file,
@@ -167,5 +170,46 @@ func TestFailedReloadKeepsAuthOn(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), turnedOff) {
 		t.Errorf("the good reload did not log %q:\n%s", turnedOff, logs)
+	}
+}
+
+// The /health probe of a TLS server uses the transport the gateway built, so
+// a CA file removed between building the gateway and assembling the handler
+// (a CA rotation during a reload) does not make /health use the default
+// transport and report a working server as unhealthy (#243).
+func TestHealthProbeKeepsThePinnedCAWhenTheFileGoes(t *testing.T) {
+	ts := httptest.NewTLSServer(http.NotFoundHandler())
+	defer ts.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mcpx.yaml")
+	writeConfig(t, path, stdioHeader+"servers:\n"+
+		fmt.Sprintf("  - name: pinned\n    transport: http\n    url: %s\n    tls:\n      ca_file: %q\n", ts.URL, ca))
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	al, err := openAudit(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = al.Close() }()
+	mc := metrics.New()
+	sm := stdio.NewManager()
+	defer sm.CloseAll()
+	gw, err := buildGateway(cfg, al, mc, integrity.NewStore(integrity.ModeOff), nil, sm, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(ca); err != nil {
+		t.Fatal(err)
+	}
+	h := assembleHandlerWith(cfg, gw, al, mc, nil)
+	s, ok := healthByName(t, h)["pinned"]
+	if !ok || !s.Healthy {
+		t.Errorf("/health: pinned = %+v, want healthy: the probe must use the gateway's transport", s)
 	}
 }

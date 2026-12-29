@@ -1,0 +1,21 @@
+site_name: mcpx
+site_url: https://rohitgollarahalli.github.io/mcpx/
+repo_url: https://github.com/rohitgollarahalli/mcpx
+
+# Files in docs/ that are not website pages
+exclude_docs: |
+  images/*.py
+  images/*.html
+  images/README.md
+
+markdown_extensions:
+  - tables
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  # Make heading links the same as on GitHub, so existing links keep working
+  - toc:
+      permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower

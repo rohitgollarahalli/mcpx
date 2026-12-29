@@ -10,6 +10,7 @@
 //	mcpx -c mcpx.yaml -watch-interval 5s
 //	mcpx --version                    # or: mcpx version
 //	mcpx scan                         # scan local MCP client configs for tool poisoning
+//	mcpx suggest --audit audit.log    # suggest allow_tools from the audit log
 //	mcpx help                         # list commands and flags
 //
 // Send SIGHUP to the running process to force a reload at any time.
@@ -67,6 +68,7 @@ func main() {
 	flag.BoolVar(showVersion, "v", false, "print version and exit (shorthand)")
 	watchFlag := flag.Bool("watch", false, "watch config file and hot-reload on change")
 	watchInterval := flag.Duration("watch-interval", 2*time.Second, "config file poll interval when -watch is set")
+	validateFlag := flag.Bool("validate", false, "validate config and exit")
 	flag.Usage = func() { writeUsage(os.Stderr) }
 
 	// Subcommands (scan, help, version). The gateway itself keeps its
@@ -81,6 +83,45 @@ func main() {
 
 	if *showVersion {
 		fmt.Println(versionString())
+		os.Exit(0)
+	}
+
+	if *validateFlag {
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		// Check the listen address without binding a port, before opening
+		// the audit log, so a bad listen value leaves no audit file behind.
+		// It can't tell whether the address can actually be bound.
+		_, port, err := net.SplitHostPort(cfg.Listen)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+			os.Exit(1)
+		}
+		if _, err := net.LookupPort("tcp", port); err != nil {
+			fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+			os.Exit(1)
+		}
+		// Load the config, build the gateway and open the audit log as a
+		// reload does. This creates the audit file when it is missing, like
+		// a real start.
+		al, err := openAudit(cfg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		// Build the integrity store from the config, like the start path,
+		// so -validate does not warn about a config a real start accepts.
+		ts := integrityStore(cfg)
+		if _, err := buildGateway(cfg, al, newCollector(), ts, nil, stdio.NewManager(), nil); err != nil {
+			_ = al.Close()
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_ = al.Close()
+		fmt.Printf("config ok: %d server(s)\n", len(cfg.Servers))
 		os.Exit(0)
 	}
 
@@ -106,11 +147,7 @@ func main() {
 	// Tool-schema pin store persists across reloads so the integrity baseline
 	// (and thus rug-pull detection) survives config changes. The mode is read
 	// once at startup.
-	integMode := integrity.ModeOff
-	if cfg.Inspection != nil {
-		integMode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
-	}
-	ts := integrity.NewStore(integMode)
+	ts := integrityStore(cfg)
 
 	// Circuit-breaker state also persists across reloads (an open breaker
 	// must not reset on SIGHUP); its settings are read once at startup.
@@ -200,6 +237,9 @@ func main() {
 		slog.Warn(w)
 	}
 	if w := authIgnoredWarning(cfg); w != "" {
+		slog.Warn(w)
+	}
+	if w := corsIgnoredWarning(cfg); w != "" {
 		slog.Warn(w)
 	}
 
@@ -296,6 +336,17 @@ func openAudit(cfg *config.Config) (*audit.Logger, error) {
 	return audit.New(*cfg.Audit)
 }
 
+// integrityStore builds the tool-schema pin store from cfg, reading the
+// integrity mode the same way in -validate and at startup so the two paths
+// cannot drift.
+func integrityStore(cfg *config.Config) *integrity.Store {
+	mode := integrity.ModeOff
+	if cfg.Inspection != nil {
+		mode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
+	}
+	return integrity.NewStore(mode)
+}
+
 // buildHandler builds the handler the process starts with. There is no earlier
 // config to fall back on, so it always returns one: when the audit log can't
 // be opened the gateway runs without it, and when the gateway can't be built
@@ -331,6 +382,9 @@ func buildHandlerWith(cfg *config.Config, mc *metrics.Collector, ts *integrity.S
 // limiters carries rate-limit bucket state across reloads (nil: full buckets).
 func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector, limiters *ratelimit.Keeper) http.Handler {
 	mc.SetServersRegistered(int64(len(cfg.Servers)))
+	for _, srv := range cfg.Servers {
+		mc.InitServerLatency(srv.Name)
+	}
 
 	// Build the health checker after the gateway: a stdio server is probed
 	// through the gateway's own client.
@@ -353,15 +407,24 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 					hs.Probe = probe
 				}
 			}
+		} else if gw != nil {
+			// Probe with what the gateway built for this server: its TLS
+			// settings, and for openapi the REST API with its credentials.
+			// Reading the TLS files again here could fail where the gateway
+			// succeeded, during a CA rotation say, and the probe would then
+			// silently use the default transport (#243).
+			if srv.Transport == "openapi" {
+				hs.Probe = gw.OpenAPIProbe(srv.Name)
+			} else {
+				hs.Transport = gw.HealthTransport(srv.Name)
+			}
 		} else if srv.Transport == "openapi" {
-			// Probe the REST API itself, with its credentials and TLS
-			// settings; a build error here also failed proxy.New above.
+			// No gateway (its build failed and /mcp/ answers 503): build
+			// what the probe needs here, as before.
 			if api, err := proxy.NewOpenAPIServer(srv); err == nil {
 				hs.Probe = api.Probe
 			}
 		} else if t, err := proxy.BackendTransport(srv); err == nil && t != nil {
-			// Probe with the backend's own TLS settings; a TLS error here
-			// also failed proxy.New above, which reported it.
 			hs.Transport = t
 		}
 		if srv.Policy != nil {
@@ -373,7 +436,9 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 		}
 		healthServers = append(healthServers, hs)
 	}
-	checker := health.NewChecker(healthServers, version)
+	// Uptime counts from the process start, which the Collector keeps across
+	// reloads, so /health and mcpx_uptime_seconds agree (#298).
+	checker := health.NewChecker(healthServers, version, mc.StartTime())
 
 	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Body limit -> Per-tool rate limit -> Gateway.
 	var handler http.Handler
@@ -527,7 +592,27 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 	// When acting as an OAuth 2.1 resource server, publish RFC 9728 Protected
 	// Resource Metadata so clients can discover the authorization server.
 	if cfg.Auth != nil && cfg.Auth.Enabled && cfg.Auth.Type == "oauth" && cfg.Auth.OAuth != nil {
-		mux.Handle(auth.MetadataPath, corsRoute(auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth)))
+		metadataHandler := corsRoute(
+			auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth),
+		)
+
+		// Keep the root discovery endpoint available for existing clients.
+		mux.Handle(auth.MetadataPath, metadataHandler)
+
+		metadataURL, err := auth.ProtectedResourceMetadataURL(cfg.Auth.OAuth.Resource)
+		if err != nil {
+			slog.Error("failed to derive OAuth metadata URL", "error", err)
+		} else {
+			metadataPath := metadataURL.EscapedPath()
+			if metadataPath != auth.MetadataPath {
+				// A trailing slash normally registers a subtree in ServeMux.
+				// Metadata should match only the configured discovery path.
+				if strings.HasSuffix(metadataPath, "/") {
+					metadataPath += "{$}"
+				}
+				mux.Handle(metadataPath, metadataHandler)
+			}
+		}
 	}
 
 	// The Host check wraps every route, whether or not the request has an
@@ -678,6 +763,17 @@ func authIgnoredWarning(cfg *config.Config) string {
 		"; otherwise remove the unused keys"
 }
 
+// corsIgnoredWarning returns a warning when cors.allowed_origins is set while
+// cors.enabled is not true. It is a warning so disabled blocks keep loading,
+// and names the key without printing its values.
+func corsIgnoredWarning(cfg *config.Config) string {
+	c := cfg.CORS
+	if c == nil || c.Enabled || len(c.AllowedOrigins) == 0 {
+		return ""
+	}
+	return "cors block sets allowed_origins but cors.enabled is not true, so the list is ignored and any origin is allowed (Access-Control-Allow-Origin: *). To turn CORS on, set cors.enabled: true; otherwise remove allowed_origins"
+}
+
 // rebindingWarning returns a warning when a web page can reach an
 // unauthenticated gateway through DNS rebinding: auth is off, the Host check
 // is not active, and the gateway listens on loopback (allowed_hosts has "*")
@@ -732,9 +828,10 @@ func metricsMiddleware(mc *metrics.Collector, configured map[string]bool, next h
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
 
+		// The gateway rewrites the shared URL when forwarding to a backend.
+		server := metricServer(configured, r.URL.Path)
 		next.ServeHTTP(rw, r)
 
-		server := metricServer(configured, r.URL.Path)
 		method := metricMethod(r, true)
 
 		mc.RecordRequest(server, method, rw.statusCode, time.Since(start))
@@ -784,11 +881,18 @@ func metricServer(configured map[string]bool, path string) string {
 }
 
 // metricMethod returns the method metric label: a known MCP method from the
-// X-MCP-Method header (only when useHeader is set), else a standard HTTP
-// method, else "OTHER". Both sources are client-chosen.
+// request headers (only when useHeader is set), else a standard HTTP method,
+// else "OTHER". The header is Mcp-Method, from MCP 2026-07-28; the older
+// X-MCP-Method is read only when Mcp-Method is absent, so a client that sends
+// both is labelled by Mcp-Method. Every source is client-chosen, so only a
+// known method becomes a label.
 func metricMethod(r *http.Request, useHeader bool) string {
 	if useHeader {
-		if m := r.Header.Get("X-MCP-Method"); mcp.KnownMethod(m) {
+		m := r.Header.Get("Mcp-Method")
+		if m == "" {
+			m = r.Header.Get("X-MCP-Method")
+		}
+		if mcp.KnownMethod(m) {
 			return m
 		}
 	}
@@ -822,7 +926,7 @@ func serversHandler(w http.ResponseWriter, _ *http.Request, cfg *config.Config) 
 		if i > 0 {
 			w.Write([]byte(","))
 		}
-		url := redact.URL(srv.URL)
+		url := redact.ConfigURL(srv.URL)
 		if srv.Transport == "stdio" {
 			url = "stdio:" + srv.Command
 		}
@@ -977,6 +1081,9 @@ func (r *reloader) apply(newCfg *config.Config) error {
 		slog.Warn(w)
 	}
 	if w := authIgnoredWarning(newCfg); w != "" {
+		slog.Warn(w)
+	}
+	if w := corsIgnoredWarning(newCfg); w != "" {
 		slog.Warn(w)
 	}
 	if newCfg.Cache != nil && newCfg.Cache.PurgeOnReload {

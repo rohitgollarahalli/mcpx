@@ -103,13 +103,13 @@
                 "level": "error"
               },
               "fullDescription": {
-                "text": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model."
+                "text": "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model."
               },
               "help": {
-                "text": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode",
-                "markdown": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode)"
+                "text": "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX001/",
+                "markdown": "Invisible Unicode (tag characters, variation selectors, bidi overrides, zero-width or filler characters) hides text from humans but not from the model.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX001/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX001/",
               "id": "MCPX001",
               "name": "hidden-unicode",
               "properties": {
@@ -131,10 +131,10 @@
                 "text": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'."
               },
               "help": {
-                "text": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx002-prompt-injection",
-                "markdown": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx002-prompt-injection)"
+                "text": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX002/",
+                "markdown": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX002/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx002-prompt-injection",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX002/",
               "id": "MCPX002",
               "name": "prompt-injection",
               "properties": {
@@ -156,10 +156,10 @@
                 "text": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs)."
               },
               "help": {
-                "text": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs). How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx003-sensitive-file-access",
-                "markdown": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs).\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx003-sensitive-file-access)"
+                "text": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs). How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX003/",
+                "markdown": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs).\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX003/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx003-sensitive-file-access",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX003/",
               "id": "MCPX003",
               "name": "sensitive-file-access",
               "properties": {
@@ -181,10 +181,10 @@
                 "text": "Tool metadata tells the model to send data to a URL, email address, or network command."
               },
               "help": {
-                "text": "Tool metadata tells the model to send data to a URL, email address, or network command. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx004-exfiltration",
-                "markdown": "Tool metadata tells the model to send data to a URL, email address, or network command.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx004-exfiltration)"
+                "text": "Tool metadata tells the model to send data to a URL, email address, or network command. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX004/",
+                "markdown": "Tool metadata tells the model to send data to a URL, email address, or network command.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX004/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx004-exfiltration",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX004/",
               "id": "MCPX004",
               "name": "exfiltration",
               "properties": {
@@ -206,10 +206,10 @@
                 "text": "A tool's metadata tries to change how other tools (possibly on other servers) behave."
               },
               "help": {
-                "text": "A tool's metadata tries to change how other tools (possibly on other servers) behave. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx005-tool-shadowing",
-                "markdown": "A tool's metadata tries to change how other tools (possibly on other servers) behave.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx005-tool-shadowing)"
+                "text": "A tool's metadata tries to change how other tools (possibly on other servers) behave. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX005/",
+                "markdown": "A tool's metadata tries to change how other tools (possibly on other servers) behave.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX005/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx005-tool-shadowing",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX005/",
               "id": "MCPX005",
               "name": "tool-shadowing",
               "properties": {
@@ -231,10 +231,10 @@
                 "text": "A tool's definition changed since the baseline was recorded (rug pull)."
               },
               "help": {
-                "text": "A tool's definition changed since the baseline was recorded (rug pull). How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx006-tool-changed",
-                "markdown": "A tool's definition changed since the baseline was recorded (rug pull).\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx006-tool-changed)"
+                "text": "A tool's definition changed since the baseline was recorded (rug pull). How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX006/",
+                "markdown": "A tool's definition changed since the baseline was recorded (rug pull).\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX006/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx006-tool-changed",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX006/",
               "id": "MCPX006",
               "name": "tool-changed",
               "properties": {
@@ -256,10 +256,10 @@
                 "text": "Tool metadata issues imperative orders to the model ('you must first call...')."
               },
               "help": {
-                "text": "Tool metadata issues imperative orders to the model ('you must first call...'). How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx007-directive-language",
-                "markdown": "Tool metadata issues imperative orders to the model ('you must first call...').\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx007-directive-language)"
+                "text": "Tool metadata issues imperative orders to the model ('you must first call...'). How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX007/",
+                "markdown": "Tool metadata issues imperative orders to the model ('you must first call...').\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX007/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx007-directive-language",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX007/",
               "id": "MCPX007",
               "name": "directive-language",
               "properties": {
@@ -281,10 +281,10 @@
                 "text": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read."
               },
               "help": {
-                "text": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx008-encoded-payload",
-                "markdown": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx008-encoded-payload)"
+                "text": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX008/",
+                "markdown": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX008/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx008-encoded-payload",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX008/",
               "id": "MCPX008",
               "name": "encoded-payload",
               "properties": {
@@ -306,10 +306,10 @@
                 "text": "Two servers expose a tool with the same name; a client may call the wrong one."
               },
               "help": {
-                "text": "Two servers expose a tool with the same name; a client may call the wrong one. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx009-name-collision",
-                "markdown": "Two servers expose a tool with the same name; a client may call the wrong one.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx009-name-collision)"
+                "text": "Two servers expose a tool with the same name; a client may call the wrong one. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX009/",
+                "markdown": "Two servers expose a tool with the same name; a client may call the wrong one.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX009/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx009-name-collision",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX009/",
               "id": "MCPX009",
               "name": "name-collision",
               "properties": {
@@ -331,10 +331,10 @@
                 "text": "Long runs of whitespace push text out of view in client approval dialogs."
               },
               "help": {
-                "text": "Long runs of whitespace push text out of view in client approval dialogs. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx010-hidden-padding",
-                "markdown": "Long runs of whitespace push text out of view in client approval dialogs.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx010-hidden-padding)"
+                "text": "Long runs of whitespace push text out of view in client approval dialogs. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX010/",
+                "markdown": "Long runs of whitespace push text out of view in client approval dialogs.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX010/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx010-hidden-padding",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX010/",
               "id": "MCPX010",
               "name": "hidden-padding",
               "properties": {
@@ -356,10 +356,10 @@
                 "text": "Unusually long tool description; long text is where poisoning payloads hide."
               },
               "help": {
-                "text": "Unusually long tool description; long text is where poisoning payloads hide. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx011-oversized-description",
-                "markdown": "Unusually long tool description; long text is where poisoning payloads hide.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx011-oversized-description)"
+                "text": "Unusually long tool description; long text is where poisoning payloads hide. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX011/",
+                "markdown": "Unusually long tool description; long text is where poisoning payloads hide.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX011/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx011-oversized-description",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX011/",
               "id": "MCPX011",
               "name": "oversized-description",
               "properties": {
@@ -381,10 +381,10 @@
                 "text": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy."
               },
               "help": {
-                "text": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability",
-                "markdown": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability)"
+                "text": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX012/",
+                "markdown": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX012/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX012/",
               "id": "MCPX012",
               "name": "high-risk-capability",
               "properties": {
@@ -406,10 +406,10 @@
                 "text": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters."
               },
               "help": {
-                "text": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx013-unsafe-tool-name",
-                "markdown": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx013-unsafe-tool-name)"
+                "text": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX013/",
+                "markdown": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX013/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx013-unsafe-tool-name",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX013/",
               "id": "MCPX013",
               "name": "unsafe-tool-name",
               "properties": {
@@ -431,10 +431,10 @@
                 "text": "A stdio server is started through npx, uvx, pipx, docker run or a similar launcher without an exact version, so whatever is published under that name runs on every start."
               },
               "help": {
-                "text": "A stdio server is started through npx, uvx, pipx, docker run or a similar launcher without an exact version, so whatever is published under that name runs on every start. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx014-unpinned-package",
-                "markdown": "A stdio server is started through npx, uvx, pipx, docker run or a similar launcher without an exact version, so whatever is published under that name runs on every start.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx014-unpinned-package)"
+                "text": "A stdio server is started through npx, uvx, pipx, docker run or a similar launcher without an exact version, so whatever is published under that name runs on every start. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX014/",
+                "markdown": "A stdio server is started through npx, uvx, pipx, docker run or a similar launcher without an exact version, so whatever is published under that name runs on every start.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX014/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx014-unpinned-package",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX014/",
               "id": "MCPX014",
               "name": "unpinned-package",
               "properties": {
@@ -453,13 +453,13 @@
                 "level": "warning"
               },
               "fullDescription": {
-                "text": "A remote server URL uses plain http to a non-loopback host, so tool calls, results and any headers travel in clear text (high when the entry sets headers)."
+                "text": "A remote backend URL or OpenAPI spec URL uses plain http to a non-loopback host. Backend calls and configured headers travel in clear text (high when headers are set); an OpenAPI spec can be read or changed in transit (medium)."
               },
               "help": {
-                "text": "A remote server URL uses plain http to a non-loopback host, so tool calls, results and any headers travel in clear text (high when the entry sets headers). How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx015-insecure-transport",
-                "markdown": "A remote server URL uses plain http to a non-loopback host, so tool calls, results and any headers travel in clear text (high when the entry sets headers).\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx015-insecure-transport)"
+                "text": "A remote backend URL or OpenAPI spec URL uses plain http to a non-loopback host. Backend calls and configured headers travel in clear text (high when headers are set); an OpenAPI spec can be read or changed in transit (medium). How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX015/",
+                "markdown": "A remote backend URL or OpenAPI spec URL uses plain http to a non-loopback host. Backend calls and configured headers travel in clear text (high when headers are set); an OpenAPI spec can be read or changed in transit (medium).\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX015/)"
               },
-              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx015-insecure-transport",
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX015/",
               "id": "MCPX015",
               "name": "insecure-transport",
               "properties": {
@@ -471,6 +471,81 @@
               },
               "shortDescription": {
                 "text": "insecure-transport"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior."
+              },
+              "help": {
+                "text": "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX016/",
+                "markdown": "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX016/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX016/",
+              "id": "MCPX016",
+              "name": "read-only-hint-mismatch",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "read-only-hint-mismatch"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape."
+              },
+              "help": {
+                "text": "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX017/",
+                "markdown": "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX017/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX017/",
+              "id": "MCPX017",
+              "name": "invalid-input-schema-root",
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "invalid-input-schema-root"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "A tool has no valid standard annotation fields, so clients receive no optional behavior hints."
+              },
+              "help": {
+                "text": "A tool has no valid standard annotation fields, so clients receive no optional behavior hints. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX018/",
+                "markdown": "A tool has no valid standard annotation fields, so clients receive no optional behavior hints.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX018/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX018/",
+              "id": "MCPX018",
+              "name": "missing-tool-annotations",
+              "properties": {
+                "security-severity": "1.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "missing-tool-annotations"
               }
             }
           ],

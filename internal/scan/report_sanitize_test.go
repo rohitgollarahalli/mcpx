@@ -72,7 +72,7 @@ func TestSarifFingerprintKeepsRawServerName(t *testing.T) {
 
 func TestTextReportSanitizesAllBranches(t *testing.T) {
 	r := &Report{
-		Configs: []ConfigFile{{Path: "/x/" + hostileName + ".json", Client: hostileName, Servers: -1}, {Path: "/y/" + hostileName, Client: hostileName, Servers: 1}},
+		Configs: []ConfigFile{{Path: "/x/" + hostileName + ".json", Client: hostileName, Servers: -1, Error: "bad " + hostileName}, {Path: "/y/" + hostileName, Client: hostileName, Servers: 1}},
 		Servers: []ServerResult{
 			{Server: Server{Name: hostileName, Transport: "http", URL: "http://h/" + hostileName}, Tools: []string{"a" + hostileName, "b" + hostileName}, Error: "late " + hostileName},
 		},
@@ -96,5 +96,14 @@ func TestTextReportSanitizesAllBranches(t *testing.T) {
 	}
 	if strings.Contains(b.String(), "# from /z/evilRED") == false {
 		t.Errorf("emit-config comment not sanitized:\n%s", b.String())
+	}
+}
+
+func TestTextReportShowsUnreadableConfigReason(t *testing.T) {
+	r := &Report{Configs: []ConfigFile{{Path: "bad.json", Client: "VS Code", Servers: -1, Error: "parsing JSON: unexpected end of JSON input"}}}
+	var b strings.Builder
+	r.WriteText(&b, TextOptions{})
+	if !strings.Contains(b.String(), "unreadable: parsing JSON: unexpected end of JSON input") {
+		t.Errorf("report missing parse reason:\n%s", b.String())
 	}
 }

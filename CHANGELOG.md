@@ -6,6 +6,120 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A new `audit.output: file` log is now created with mode `0600`, not `0644`, so other local users can't read client identities and IPs from it. A file that already exists keeps its mode; run `chmod 600` on it to tighten it, or `chmod 644` after upgrading if something else reads the log (#53).
+
+- `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a non-joiner between Arabic-script letters, or a non-joiner (or a joiner after a virama) in Indic scripts (up to 32 per tool definition across all its fields). Old-style Malayalam chillu (a joiner after the virama before a space, punctuation or the end of the text) is accepted. Joiners in Latin words, runs, at the end of a word, or next to other hidden characters are still flagged, and so is every joiner in a tool name or property name (#374).
+
+### Added
+
+- Warn at startup and on reload when `cors.allowed_origins` is set while `cors.enabled` is not `true` (#219).
+
+- `mcpx scan` also checks agent instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md` in the current directory and its parents up to the repo root, plus `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`) with the hidden-unicode, prompt-injection, sensitive-file-access, exfiltration, encoded-payload and hidden-padding rules. Findings point at the file and line. Directive-language is off for these files. `--no-agent-files` turns it off; the full path list is in docs/scanning.md (#385). `mcpx scan` can now exit 1 because of an instruction file; `--no-agent-files` restores the old behaviour.
+
+- `mcpx scan --baseline` stores optional per-server `toolCount` and `bytes` fields and reports size and tool-count deltas in text and JSON (`baselineDelta`) output. Old baselines without sizes still load and show a hint to run with `--update-baseline`. SARIF output is unchanged (#311).
+
+- `mcpx scan` reports the context cost of tool definitions: per server, tool count, the compact re-encoded size in bytes, and a rough token estimate (bytes / 4); it also lists the five longest descriptions across all servers. Text output adds a summary line and a per-server table, and JSON adds the same numbers as fields. SARIF output is unchanged (#309).
+- `mcpx scan`: adds MCPX016 (`read-only-hint-mismatch`, medium) when a tool
+  claims `readOnlyHint: true` and its name begins with a state-changing
+  operation; MCPX017 (`invalid-input-schema-root`, low) for root `anyOf`/`oneOf`
+  without an object root type; and MCPX018 (`missing-tool-annotations`, info)
+  when standard tool annotation fields are missing or have values of the wrong
+  type. MCPX016 checks the tool name, not its description; camelCase and unusual
+  casing are recognized. For MCPX012 only, the nested `destructiveHint` key is
+  matched case-insensitively, so `DestructiveHint` still triggers MCPX012 when
+  its value is `true`. MCPX011 and MCPX012 inspect every matching top-level key
+  occurrence, including duplicate JSON keys, so a later value cannot suppress
+  an earlier finding. MCPX016's `readOnlyHint` lookup and MCPX018's standard
+  annotation validation continue to require exact-case keys (#310).
+
+- `mcpx -validate` checks a config file and exits without starting the gateway. It loads the config, checks the listen address without binding it, then builds the gateway and opens the audit log as a reload does. The listen check runs before the audit log is opened, so a bad listen value leaves no audit file. It can't tell whether the address can actually be bound (#86).
+
+- A documentation site built with Zensical, with one page for each `mcpx scan` rule (#66).
+
+- `mcpx scan` text output lists a documentation page for each rule with a finding shown, and SARIF help links now point to those pages (#66).
+
+### Security
+
+- Build the Docker image from source with Go 1.27.5, picking up security fixes in `net/http`, `mime/multipart` and `encoding/json`. Only images you build yourself from the Dockerfile in 0.5.0 and earlier are affected; the release binaries and the GHCR image were already built with 1.27.5 (#291).
+
+### Fixed
+
+- A configured URL no longer leaks its password, query token or user in an error, on `/servers`, on `/health` or in `-validate`. A URL that does not parse, or has no scheme or no host (`//user:pw@host/x`, `user:pw@host/x`, `pw@host`, `http:///u:pw@host`) is never printed: errors give the kind of failure or `<invalid URL>`, and health errors from a failed request drop a quoted text only if it holds the URL's userinfo, password, query or fragment (or any text with `://`), or, for a URL that does not parse, if it is 4 or more characters taken from the URL or a quoted port such as `":ab"` (a URL parse error drops every quote), so quotes such as `"ftp"` or a header name stay, and a request URL with no scheme or host is shown only if it starts with `/` or `?`, with any URL inside it cleaned. Any other URL is shown without userinfo, query and fragment. This covers the OpenAPI base URL, the spec's servers URL, the base URL checks of a fetched spec, the `tls` https check and the OAuth resource errors. A secret in the URL path is not recognised. Cleaning a URL that comes after other text in an error message no longer panics, and a URL nested in another (`http://http://u:pw@host`) or swallowed by an unclosed quote loses its userinfo too. Config validation now rejects an `http` or `sse` server whose `url` is not an absolute http(s) URL with a host; such a URL could never connect (#368).
+
+## [0.5.0] - 2026-12-22
+
+This release adds `mcpx suggest`, hidden-text checks for Unicode variation selectors in `mcpx scan`, an MCPX015 finding for plain-HTTP OpenAPI spec URLs, Prometheus alert rules, and a batch of fixes to OpenAPI loading, metrics, OAuth discovery and reloads. Read "Upgrading from 0.4.x" before you update a gateway that exports traces.
+
+### Upgrading from 0.4.x
+
+Two changes can stop a config that worked on 0.4.0 from loading.
+
+- **`tracing.endpoint` must be a plain `host:port`.** A value such as `http://localhost:4318`, `localhost:4318/v1/traces`, or one with spaces or line breaks now fails the config load. On 0.4.0 it started, but every trace export failed. Fix: use `localhost:4318`, and set `tracing.insecure: false` if the collector needs HTTPS. A rejected reload keeps the running config (#299).
+
+- **`auth.oauth.resource` must be an absolute URL with a host and no userinfo.** A value such as `urn:mcpx` or `https://user@example.com/mcp` now fails the load (#228).
+
+Scan results can change too: MCPX001 now catches variation-selector and other hidden-Unicode tricks (#325), and MCPX015 reports plain-HTTP OpenAPI spec URLs at medium (#231). A CI job running `mcpx scan --fail-on medium` that passed on 0.4.0 can fail on 0.5.0 for a real finding; check the new findings before you raise the threshold.
+
+Two things to check if you run mcpx in front of an OpenAPI backend or a Prometheus setup. Delimited query arrays (`pipeDelimited`, `spaceDelimited`) now repeat values when the spec sets `explode: true`, spaces in query values go upstream as `%20` instead of `+`, and an empty array is left out instead of sent as `ids=`; a backend that relied on the old form should be tested (#341). If you copied `deploy/prometheus/alerts.yml`, update `McpxBackendBreakerOpen` to use `min_over_time(mcpx_breaker_state[1m]) == 1`, since `mcpx_breaker_state` can now read `2` (half-open) on a scrape after the cooldown (#286). Other behaviour changes are listed under Fixed.
+
+### Added
+
+- `mcpx scan --demo` runs the existing checks on three built-in tool definitions (one clean, one poisoned, one with hidden Unicode) without starting a process or touching the network, and the "no MCP client configs found" message mentions `--demo` while keeping exit code 2 (#345).
+
+- `mcpx scan`: MCPX001 now detects and decodes suspicious Unicode variation selector runs (`U+FE00–U+FE0F`, `U+E0100–U+E01EF`) and lone `U+E0100–U+E01EF` selectors spread across Han characters, checking the decoded text with the other scan rules, while leaving a single `U+FE00–U+FE0F` (such as emoji + `U+FE0F`) and normal CJK IVS unflagged. It also flags invisible math operators (`U+2061–U+2064`) and Hangul fillers (`U+115F`, `U+1160`, `U+3164`) (#325).
+- `mcpx suggest --audit <file> [--since 30d] [--config mcpx.yaml]` reads the audit log and ranks tools per server by calls, denials and errors, lists `allow_tools` entries that were never called, and prints a suggested `allow_tools` block per server. It only reads files and never edits the config. See `docs/suggest.md` (#312).
+
+- Prometheus alert rules for gateway availability, backend circuit breakers, 5xx ratios, policy denial spikes, authentication failures, DLP findings and slow requests. The observability Compose demo loads the rules automatically; `docs/observability.md` documents thresholds and loading them into an existing Prometheus. A Go test checks alert metric names against the collector output (#212).
+
+- `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host (#231).
+
+### Fixed
+
+- **Behaviour change:** an OpenAPI spec file with more than one YAML document is now rejected at load time with the same error as a multi-document config file. Before, mcpx used the first document and silently dropped the rest. An empty trailing document (a final `---` or a comment-only document) is still accepted (#198).
+- `mcpx scan`: two config entries with the same URL are no longer merged when their header names differ, so an entry that sends `Authorization` is scanned (and rated high by `insecure-transport`) instead of being dropped behind one with no headers. Only header names count; values are never compared or shown (#230).
+- Latency histograms now expose every bucket, including `+Inf`, plus sum and count at zero for configured servers at startup and on successful reloads (#290, histogram portion). Existing observations survive reloads, and rejected reloads leave histogram samples unchanged. A server first observed at runtime also gets every bucket, preventing gaps when its first requests are slow. Other labelled counters remain lazy.
+- `mcpx scan`: MCPX008 icon exemption now caps total printable ASCII text (runs of 8+ characters) across non-pixel metadata chunks (PNG non-image chunks, JPEG `COM`/`APPn`, all GIF extensions, WebP non-image chunks) at 512 bytes (#324).
+- `tracing.endpoint` with a port must now be `host:port` with a non-empty host and a numeric port from 1 to 65535. A query, fragment, user info, an empty or non-numeric port, a port out of range, or an unbracketed IPv6 address is rejected at load time instead of breaking every OTLP export; the error does not echo the value. A bare host with no port (`collector`, `[::1]`) still loads, so the exporter's default port keeps working (#342).
+- `mcpx_breaker_state` is now computed at scrape time: an open breaker whose cooldown has passed reports `2` (half-open) even when no request has reached the backend since, so `McpxBackendBreakerOpen` no longer keeps firing on an idle backend. A scrape never changes the breaker. The shipped `McpxBackendBreakerOpen` rule now uses `min_over_time(mcpx_breaker_state[1m]) == 1`, so a down backend that keeps getting traffic still alerts even though scrapes between a cooldown and the next failed probe read `2`; update copies of the rule (#286).
+- OpenAPI query array parameters with `style: pipeDelimited` or `style: spaceDelimited` now join values with `|` or a space instead of a comma (#293).
+- OpenAPI `pipeDelimited` and `spaceDelimited` query arrays now keep an `explode: true` set in the spec (values are repeated, as for `form`); `explode` still defaults to `false` when the spec does not set it. Spaces in query values are sent as `%20` instead of `+`, so `spaceDelimited` gives `ids=1%202`. An empty array with a delimited or `form` `explode: false` style is now omitted, as the exploded form already was, instead of being sent as `ids=` (#341).
+
+- A `tracing.endpoint` that is not a plain `host:port`, such as `http://localhost:4318`, `localhost:4318/v1/traces` or a value with spaces or line breaks, now fails the config load with an error that shows the `host:port` form. Such a config started before, but every trace export failed. **Upgrade note:** remove any `http://` or `https://`, path, spaces or line breaks from `tracing.endpoint` (use `tracing.insecure: false` for HTTPS), or the gateway will not start; a rejected reload keeps the running config (#299).
+
+- `/health` now probes an http, sse or openapi server with the transport and REST API client the gateway built for it, instead of reading the server's TLS files a second time and ignoring an error. A CA or client certificate file removed or replaced during a reload (a CA rotation) no longer makes `/health` fall back to the default transport and report a working server as unhealthy until the next reload (#243).
+- `uptime` in `/health` no longer goes back to zero on a config reload. It now counts from the process start, like `mcpx_uptime_seconds` in `/metrics` (#298).
+
+- `mcpx scan` no longer reports MCPX008 for a tool icon (`icons[].src` of the tool's top-level `icons` array) that is a real inline image: a data URI or base64 that fully decodes as a PNG, JPEG or GIF, or is a well-formed WebP container, with no run of 200+ printable characters, or an SVG. The declared MIME type is not trusted, images over 1 MiB are still reported, and the same blob in any other field is flagged. SVG text is still checked by the other rules (tags removed, character references decoded in text and attributes, Unicode spaces normalised) and its own opaque blobs are reported. The text-run check is a heuristic: data hidden in pixel data or metadata below it is not detected (#308).
+
+- The `method` label of `mcpx_requests_total` now comes from the `Mcp-Method` request header from MCP 2026-07-28. Clients that follow the spec were counted as plain `POST`. The older `X-MCP-Method` header still works, and `Mcp-Method` wins when a request sends both (#296).
+
+- Forwarded requests now use the configured server name in `mcpx_requests_total` and `mcpx_request_duration_ms_*` instead of `server="unknown"`, restoring per-server request counts, latency charts and alerts (#295). After upgrading, new samples previously attributed to `unknown` move to the real server names; historical Prometheus samples are unchanged.
+
+- OpenAPI backends no longer fail to load when an operation uses the same parameter name in more than one location, such as a path `id` and a query `id`. The path parameter keeps the plain name and the others become `query_id` or `header_id`; names used once are unchanged, and each value is still sent to its own location under the original name. If a generated name collides with another parameter or a request body field, loading still fails with an error naming both (#292).
+
+- `mcpx scan` accepts a leading UTF-8 byte order mark and a trailing comma followed by line or block comments in JSONC client configs, and the text report shows the parse error for an unreadable config (#294).
+
+- Stdio servers now keep running on reload when `args` changes between omitted and `[]`, or when a different limit sets the same reply size cap (#206).
+
+- A cached tool's JSON reply that stalls past `request_timeout`, or is cut by a connection reset before its body is complete, now gets the documented `502` JSON-RPC error instead of a dropped connection. This applies to the request that makes the backend call (the cache leader) for a reply within `cache.max_body_bytes`; a request that waited for the leader and then calls the backend itself, and an over-size reply, still get the cut reply as before. A reset is not counted for the circuit breaker, except a half-open probe that resets before its first byte, which counts as the failed probe (#263).
+
+- Fix OAuth metadata discovery when `auth.oauth.resource` contains a path. For `https://gateway.example.com/mcp`, the `401` challenge now advertises `https://gateway.example.com/.well-known/oauth-protected-resource/mcp`, and the gateway serves the metadata there without a token. Previously it advertised `/mcp/.well-known/oauth-protected-resource`, which returned `401`. The root metadata endpoint remains available, and resources without a path keep the same discovery URL. Configuration loading also rejects malformed or relative resource URLs, fragments, literal double quotes or backslashes in queries, invalid percent-encoding, consecutive path slashes and dot segments. An invalid resource prevents startup, and a rejected reload keeps the previous configuration running. **Upgrade note:** previously accepted resource identifiers such as `urn:mcpx` or `gateway` must be replaced with an absolute URL with a host before upgrading, or the gateway will fail to start. Valid queries and escaped path characters retain their configured values. (#228)
+
+- `mcpx scan`: the text report's next-step hint now chains `--emit-config` into the gateway with `;` instead of `&&`, so the gateway still starts when the scan exits 1 for a finding at or above `--fail-on` (#322).
+
+### Changed
+
+- A test now fails when a `stdio.Config` field is neither compared in `sameSpawn` nor listed as deliberately ignored, so a new spawn setting cannot silently keep a stale child on reload (#281).
+- `install.sh` now ends with a clear next step: `mcpx scan`, or the full path to the binary when the install directory is not on your PATH. New [docs/install.md](docs/install.md) lists ways to try `mcpx scan` without installing (Go, Docker), and `packaging/homebrew/mcpx.rb` holds the formula for a future Homebrew tap (#65).
+- README: add "Status and limits" and "Help wanted" sections (#270).
+- README: lead with `mcpx scan`, cut to about 90 lines. The gateway quick start, features, install options, limits and the GitHub Action reference moved to `docs/`. `docs/comparison.md` now compares the scanners and two more gateways (#277).
+
+- Tests now fail when non-test Go code writes, as a literal, a JSON-RPC error code in the MCP-reserved range `-32020` to `-32099` (other than the spec's `-32020`) or the retired `-32002`, and pin the `tools/list` order for OpenAPI backends and for a filtered proxied list. `docs/transports.md` lists the error codes mcpx writes (#121).
+
+- Tests now pin that mcpx passes `Mcp-Session-Id` (unless a `Connection` header names it), bodyless `GET` and `DELETE`, and a backend's `405` with its `Allow` header through unchanged for `http` and `sse` backends that follow MCP 2026-07-28, and never adds a session id to a reply on any transport. `docs/transports.md` has a section on protocol revisions and sessions (#288, #121).
+
 ## [0.4.0] - 2026-12-12
 
 This release adds response inspection (`inspection.tool_results`), secret and
@@ -797,7 +911,8 @@ backends. Single static binary, single YAML config.
 - Structured JSON audit logging with `X-Request-ID` correlation.
 - CORS support and hot config reload (SIGHUP + `-watch`).
 
-[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rohitgollarahalli/mcpx/releases/tag/v0.2.0

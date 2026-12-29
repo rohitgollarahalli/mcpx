@@ -33,7 +33,7 @@ Two more rules:
 
 With no policy and no inspection the gateway forwards requests unchanged, with one exception: a batch array, a byte order mark and data after the JSON value are refused with `400` on every server, because the gateway cannot read what they carry (MCP removed batching in the 2025-06-18 revision). A body that is not JSON at all is still forwarded.
 
-The policy rules above are pinned by language-neutral test vectors in [`testdata/conformance`](../testdata/conformance/README.md): each case is a policy, the exact request bytes and the expected decision with a stable reason code. The Go test suite runs all of them, and other implementations of the policy (such as native add-ons) must pass the same set.
+The policy rules above are pinned by language-neutral test vectors in [`testdata/conformance`](https://github.com/rohitgollarahalli/mcpx/blob/main/testdata/conformance/README.md): each case is a policy, the exact request bytes and the expected decision with a stable reason code. The Go test suite runs all of them, and other implementations of the policy (such as native add-ons) must pass the same set.
 
 ## Argument-Level Rules
 

@@ -22,3 +22,14 @@ func ScopeFor(hdr http.Header) string {
 	r.Header = hdr
 	return requestScope(r)
 }
+
+// WrapBackendTransport puts wrap around the transport the gateway uses for
+// the named http or sse server, so a test can watch the reply on its way in.
+func WrapBackendTransport(g *Gateway, name string, wrap func(http.RoundTripper) http.RoundTripper) {
+	p := g.servers[name].Proxy
+	rt := p.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	p.Transport = wrap(rt)
+}

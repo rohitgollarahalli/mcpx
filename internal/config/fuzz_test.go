@@ -15,6 +15,10 @@ func FuzzLoad(f *testing.F) {
 	f.Add([]byte("servers: []\n"))
 	f.Add([]byte("servers:\n  - name: a\n    command: echo\n"))
 	f.Add([]byte("auth: {enabled: true, type: oauth}\n"))
+	const oauthBase = "auth:\n  enabled: true\n  type: oauth\n  oauth:\n    jwks_uri: https://auth.example.com/jwks\n    resource: "
+	for _, resource := range []string{"https://localhost/mcp?team=red", "https://localhost/mcp#tools", `https://localhost/mcp?a="b`, `https://localhost/mcp?a=\b`, "https://localhost/a/../b", "https://localhost//mcp"} {
+		f.Add([]byte(oauthBase + "'" + resource + "'\n"))
+	}
 	f.Add([]byte("\x00\xff: [\n"))
 	f.Add([]byte("listen: :8080\n---\nauth: {enabled: true, type: none}\n"))
 	f.Add([]byte("---\nlisten: :8080\n---\n# end\n"))

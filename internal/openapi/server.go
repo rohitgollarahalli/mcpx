@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/rohitgollarahalli/mcpx/internal/redact"
 )
 
 // Options configures a Server.
@@ -76,11 +78,14 @@ func New(spec *Spec, opts Options) (*Server, error) {
 		return nil, errors.New("openapi: nil spec")
 	}
 	base, err := url.Parse(opts.BaseURL)
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return nil, fmt.Errorf("openapi: base url %q must be an absolute http(s) URL", opts.BaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("openapi: base url is not a valid URL: %s", redact.ParseError(err))
+	}
+	if base.Scheme == "" || base.Host == "" {
+		return nil, fmt.Errorf("openapi: base url %q must be an absolute http(s) URL", redact.ConfigURL(opts.BaseURL))
 	}
 	if base.Scheme != "http" && base.Scheme != "https" {
-		return nil, fmt.Errorf("openapi: base url %q must use http or https", opts.BaseURL)
+		return nil, fmt.Errorf("openapi: base url %q must use http or https", redact.ConfigURL(opts.BaseURL))
 	}
 	base.Path = strings.TrimRight(base.Path, "/")
 	base.RawQuery, base.Fragment = "", ""
@@ -378,12 +383,13 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 	query := url.Values{}
 	headers := http.Header{}
 
-	for _, p := range op.params {
-		known[p.name] = true
-		v, present := args[p.name]
+	for i, p := range op.params {
+		arg := t.argNames[i]
+		known[arg] = true
+		v, present := args[arg]
 		if !present || v == nil {
 			if p.required {
-				return nil, fmt.Errorf("missing required argument %q", p.name)
+				return nil, fmt.Errorf("missing required argument %q", arg)
 			}
 			continue
 		}
@@ -391,26 +397,26 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 		case "path":
 			sv, err := scalarString(v)
 			if err != nil {
-				return nil, fmt.Errorf("argument %q: %v", p.name, err)
+				return nil, fmt.Errorf("argument %q: %v", arg, err)
 			}
 			// A path parameter value is escaped (a slash becomes %2F) and may not
 			// hold a dot part: a hop that decodes %2F and then normalises the
 			// path would let "../x" walk to another endpoint.
 			if sv == "" || badPathValue(sv) || hasDotPart(sv) {
-				return nil, fmt.Errorf("argument %q: invalid path segment %q", p.name, sv)
+				return nil, fmt.Errorf("argument %q: invalid path segment %q", arg, sv)
 			}
 			path = strings.ReplaceAll(path, "{"+p.name+"}", url.PathEscape(sv))
 		case "query":
-			if err := addQuery(query, p, v); err != nil {
+			if err := addQuery(query, p, arg, v); err != nil {
 				return nil, err
 			}
 		case "header":
 			sv, err := scalarString(v)
 			if err != nil {
-				return nil, fmt.Errorf("argument %q: %v", p.name, err)
+				return nil, fmt.Errorf("argument %q: %v", arg, err)
 			}
 			if !validHeaderValue(sv) {
-				return nil, fmt.Errorf("argument %q: header values must not contain control characters other than tab", p.name)
+				return nil, fmt.Errorf("argument %q: header values must not contain control characters other than tab", arg)
 			}
 			headers.Set(p.name, sv)
 		}
@@ -469,7 +475,10 @@ func (s *Server) buildRequest(ctx context.Context, t *Tool, args map[string]any)
 	}
 	u := *s.base
 	u.Path, u.RawPath = decoded, escaped
-	u.RawQuery = query.Encode()
+	// url.Values.Encode writes a space as '+' (a literal '+' becomes %2B).
+	// Use %20 instead, as the OpenAPI style examples do: strict servers do
+	// not read '+' as a space, and every server decodes %20.
+	u.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
 
 	req, err := http.NewRequestWithContext(ctx, op.method, u.String(), body)
 	if err != nil {
@@ -512,36 +521,40 @@ func escapeTemplate(p string) string {
 	return b.String()
 }
 
-func addQuery(q url.Values, p param, v any) error {
+func addQuery(q url.Values, p param, arg string, v any) error {
 	switch x := v.(type) {
 	case []any:
 		vals := make([]string, 0, len(x))
 		for _, item := range x {
 			sv, err := scalarString(item)
 			if err != nil {
-				return fmt.Errorf("argument %q: %v", p.name, err)
+				return fmt.Errorf("argument %q: %v", arg, err)
 			}
 			vals = append(vals, sv)
 		}
-		if p.explode {
+		switch {
+		case p.explode:
 			for _, sv := range vals {
 				q.Add(p.name, sv)
 			}
-		} else {
-			q.Set(p.name, strings.Join(vals, ","))
+		case len(vals) > 0:
+			q.Set(p.name, strings.Join(vals, p.sep))
+		default:
+			// An empty array is omitted, as the exploded form sends no
+			// value either, rather than sent as "name=".
 		}
 	case map[string]any:
 		// Deep-object styles vary between APIs; send the object as JSON,
 		// which is unambiguous and widely accepted.
 		b, err := json.Marshal(x)
 		if err != nil {
-			return fmt.Errorf("argument %q: %v", p.name, err)
+			return fmt.Errorf("argument %q: %v", arg, err)
 		}
 		q.Set(p.name, string(b))
 	default:
 		sv, err := scalarString(v)
 		if err != nil {
-			return fmt.Errorf("argument %q: %v", p.name, err)
+			return fmt.Errorf("argument %q: %v", arg, err)
 		}
 		q.Set(p.name, sv)
 	}

@@ -15,9 +15,9 @@ inputs:
     required: false
     default: high
   version:
-    description: mcpx release to install, for example v0.4.0. The archive is verified against the release checksums. Use `source` to build the action's own commit with the Go toolchain on the runner.
+    description: mcpx release to install, for example v0.5.0. The archive is verified against the release checksums. Use `source` to build the action's own commit with the Go toolchain on the runner.
     required: false
-    default: v0.4.0
+    default: v0.5.0
   baseline:
     description: Baseline file of tool hashes (committed to the repo). Created on the first run; later runs flag changed tools (rug pulls).
     required: false
@@ -69,7 +69,7 @@ runs:
 
     - name: Upload SARIF to code scanning
       if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif == 'true' }}
-      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       with:
         sarif_file: ${{ steps.scan.outputs.sarif-file }}
         category: ${{ inputs.category }}

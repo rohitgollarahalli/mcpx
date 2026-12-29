@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInternal(t *testing.T) {
@@ -169,6 +170,115 @@ func TestDialContext(t *testing.T) {
 	c, err := g.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
 		t.Fatalf("dial to trusted host: %v", err)
+	}
+	_ = c.Close()
+}
+
+// fakeDNSConn is a DNS server over a memory pipe for the pure-Go resolver,
+// which treats a non-PacketConn as a stream and frames messages with a
+// two-byte length prefix. Every A query is answered with 127.0.0.1, every
+// other query with nothing.
+type fakeDNSConn struct {
+	buf  []byte // partial query frame
+	resp []byte // framed response, consumed by Read
+	off  int
+}
+
+func (c *fakeDNSConn) Write(b []byte) (int, error) {
+	c.buf = append(c.buf, b...)
+	if len(c.buf) < 2 {
+		return len(b), nil
+	}
+	l := int(c.buf[0])<<8 | int(c.buf[1])
+	if len(c.buf) < 2+l {
+		return len(b), nil // frame incomplete
+	}
+	msg := c.buf[2 : 2+l]
+	// Scan the question name (length-prefixed labels) to find the qtype;
+	// the question ends four bytes later, and the response copies only up
+	// to there so the answer does not land behind the EDNS0 additional
+	// record the resolver appends to its queries.
+	i := 12
+	for i < len(msg) && msg[i] != 0 {
+		i += 1 + int(msg[i])
+	}
+	qtype := uint16(msg[i+1])<<8 | uint16(msg[i+2])
+	resp := append([]byte(nil), msg[:i+5]...)
+	resp[2], resp[3] = 0x81, 0x80 // standard response, recursion available
+	resp[8], resp[9] = 0, 0       // nscount
+	resp[10], resp[11] = 0, 0     // arcount
+	switch qtype {
+	case 1: // A: 127.0.0.1
+		resp[6], resp[7] = 0, 1 // ancount
+		resp = append(resp,
+			0xc0, 0x0c, // name: pointer to the question
+			0x00, 0x01, // type A
+			0x00, 0x01, // class IN
+			0x00, 0x00, 0x00, 0x00, // TTL
+			0x00, 0x04, // rdlength
+			127, 0, 0, 1,
+		)
+	case 28: // AAAA: ::1
+		resp[6], resp[7] = 0, 1 // ancount
+		resp = append(resp,
+			0xc0, 0x0c, // name: pointer to the question
+			0x00, 0x1c, // type AAAA
+			0x00, 0x01, // class IN
+			0x00, 0x00, 0x00, 0x00, // TTL
+			0x00, 0x10, // rdlength
+		)
+		resp = append(resp, make([]byte, 15)...)
+		resp = append(resp, 1)
+	}
+	c.resp = []byte{byte(len(resp) >> 8), byte(len(resp))}
+	c.resp = append(c.resp, resp...)
+	return len(b), nil
+}
+
+func (c *fakeDNSConn) Read(b []byte) (int, error) {
+	if c.off >= len(c.resp) {
+		return 0, errors.New("fakeDNSConn: read before write")
+	}
+	n := copy(b, c.resp[c.off:])
+	c.off += n
+	return n, nil
+}
+
+func (c *fakeDNSConn) Close() error                       { return nil }
+func (c *fakeDNSConn) LocalAddr() net.Addr                { return nil }
+func (c *fakeDNSConn) RemoteAddr() net.Addr               { return nil }
+func (c *fakeDNSConn) SetDeadline(_ time.Time) error      { return nil }
+func (c *fakeDNSConn) SetReadDeadline(_ time.Time) error  { return nil }
+func (c *fakeDNSConn) SetWriteDeadline(_ time.Time) error { return nil }
+
+func TestDialContext_internalRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	_, port, _ := net.SplitHostPort(u.Host)
+	ctx := context.Background()
+
+	// rebind.test is not a literal and not a localhost name, so it passes
+	// CheckLiteral; the resolver seam answers 127.0.0.1, so only the
+	// Control hook on the connection attempt can stop the dial.
+	g := &Guard{Resolver: &net.Resolver{
+		PreferGo: true,
+		Dial: func(_ context.Context, _, _ string) (net.Conn, error) {
+			return &fakeDNSConn{}, nil
+		},
+	}}
+	if _, err := g.DialContext(ctx, "tcp", "rebind.test:"+port); !errors.Is(err, ErrInternal) {
+		t.Errorf("dial rebind.test: err = %v, want ErrInternal", err)
+	}
+
+	// Trusted, the same dial succeeds, so it was the Control hook and not
+	// CheckLiteral that refused it.
+	g.Trust("rebind.test")
+	c, err := g.DialContext(ctx, "tcp", "rebind.test:"+port)
+	if err != nil {
+		t.Fatalf("dial to trusted rebind.test: %v", err)
 	}
 	_ = c.Close()
 }

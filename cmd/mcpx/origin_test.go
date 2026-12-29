@@ -221,27 +221,68 @@ func TestOriginRejectReason(t *testing.T) {
 }
 
 func TestOAuthMetadataRouteIsGuarded(t *testing.T) {
+	const origin = "https://app.example.com"
 	cfg := &config.Config{
 		Listen: "127.0.0.1:8080",
-		Auth:   &config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "https://gw.example.com"}},
-		CORS:   &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://app.example.com"}},
+		Auth:   &config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "https://gw.example.com/mcp"}},
+		CORS:   &config.CORSConfig{Enabled: true, AllowedOrigins: []string{origin}},
 	}
 	h, _ := testHandler(t, cfg)
-	path := "/.well-known/oauth-protected-resource"
-	if w := get(h, path, "localhost", nil); w.Code != http.StatusOK {
-		t.Fatalf("good host: %d %s", w.Code, w.Body.String())
-	}
-	if w := get(h, path, "attacker.example", nil); w.Code != http.StatusForbidden {
-		t.Fatalf("bad host: %d", w.Code)
-	}
-	if w := get(h, path, "localhost", map[string]string{"Origin": "https://evil.example"}); w.Code != http.StatusForbidden {
-		t.Fatalf("bad origin: %d", w.Code)
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		t.Run(path, func(t *testing.T) {
+			for _, method := range []string{http.MethodGet, http.MethodOptions} {
+				t.Run(method, func(t *testing.T) {
+					for _, tc := range []struct {
+						name, host, origin, forwardedHost, wantCode string
+					}{
+						{name: "allowed host without origin", host: "localhost"},
+						{name: "allowed host and origin", host: "localhost", origin: origin},
+						{name: "bad host without origin", host: "attacker.example", wantCode: "host_not_allowed"},
+						{name: "bad host with allowed origin and forged forwarded host", host: "attacker.example", origin: origin, forwardedHost: "localhost", wantCode: "host_not_allowed"},
+						{name: "bad origin", host: "localhost", origin: "https://evil.example", wantCode: "origin_not_allowed"},
+					} {
+						t.Run(tc.name, func(t *testing.T) {
+							r := httptest.NewRequest(method, path, nil)
+							r.Host = tc.host
+							if tc.origin != "" {
+								r.Header.Set("Origin", tc.origin)
+							}
+							if tc.forwardedHost != "" {
+								r.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+							}
+							if method == http.MethodOptions {
+								r.Header.Set("Access-Control-Request-Method", "GET")
+							}
+							w := httptest.NewRecorder()
+							h.ServeHTTP(w, r)
+							wantStatus := http.StatusOK
+							if method == http.MethodOptions {
+								wantStatus = http.StatusNoContent
+							}
+							if tc.wantCode != "" {
+								wantStatus = http.StatusForbidden
+							}
+							if w.Code != wantStatus {
+								t.Fatalf("status = %d, want %d; body: %s", w.Code, wantStatus, w.Body.String())
+							}
+							if tc.wantCode != "" {
+								if !strings.Contains(w.Body.String(), `"code":"`+tc.wantCode+`"`) {
+									t.Errorf("missing refusal code %q: %s", tc.wantCode, w.Body.String())
+								}
+								if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+									t.Errorf("refused request allows CORS: %q", got)
+								}
+							}
+						})
+					}
+				})
+			}
+		})
 	}
 }
 
 func TestOAuthDiscoveryCORS(t *testing.T) {
 	const origin = "https://app.example.com"
-	const metadataPath = "/.well-known/oauth-protected-resource"
 	for _, tc := range []struct {
 		name       string
 		cors       *config.CORSConfig
@@ -254,49 +295,57 @@ func TestOAuthDiscoveryCORS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{
 				Listen: "127.0.0.1:8080",
-				Auth:   &config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "https://gw.example.com"}},
+				Auth:   &config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "https://gw.example.com/mcp"}},
 				CORS:   tc.cors,
 			}
 			h, _ := testHandler(t, cfg)
-			t.Run("metadata GET without credentials", func(t *testing.T) {
-				w := get(h, metadataPath, "localhost", map[string]string{"Origin": origin})
-				if w.Code != http.StatusOK {
-					t.Fatalf("status = %d, want 200", w.Code)
-				}
-				if got := w.Header().Get("Access-Control-Allow-Origin"); got != tc.wantOrigin {
-					t.Errorf("Allow-Origin = %q, want %q", got, tc.wantOrigin)
-				}
-				if !strings.Contains(w.Body.String(), `"resource":"https://gw.example.com"`) {
-					t.Errorf("missing resource metadata: %s", w.Body.String())
-				}
-			})
-			t.Run("metadata preflight", func(t *testing.T) {
-				r := httptest.NewRequest(http.MethodOptions, metadataPath, nil)
-				r.Host = "localhost"
-				r.Header.Set("Origin", origin)
-				r.Header.Set("Access-Control-Request-Method", "GET")
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
-				if w.Code != http.StatusNoContent {
-					t.Fatalf("status = %d, want 204", w.Code)
-				}
-				if got := w.Header().Get("Access-Control-Allow-Origin"); got != tc.wantOrigin {
-					t.Errorf("Allow-Origin = %q, want %q", got, tc.wantOrigin)
-				}
-				if got := w.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "GET") {
-					t.Errorf("GET not allowed: %q", got)
-				}
-				if w.Body.Len() != 0 {
-					t.Error("preflight must not return the metadata document")
-				}
-			})
+			for _, metadataPath := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+				t.Run(metadataPath, func(t *testing.T) {
+					t.Run("metadata GET without credentials", func(t *testing.T) {
+						w := get(h, metadataPath, "localhost", map[string]string{"Origin": origin})
+						if w.Code != http.StatusOK {
+							t.Fatalf("status = %d, want 200", w.Code)
+						}
+						if got := w.Header().Get("Access-Control-Allow-Origin"); got != tc.wantOrigin {
+							t.Errorf("Allow-Origin = %q, want %q", got, tc.wantOrigin)
+						}
+						if !strings.Contains(w.Body.String(), `"resource":"https://gw.example.com/mcp"`) {
+							t.Errorf("missing resource metadata: %s", w.Body.String())
+						}
+					})
+					t.Run("metadata preflight", func(t *testing.T) {
+						r := httptest.NewRequest(http.MethodOptions, metadataPath, nil)
+						r.Host = "localhost"
+						r.Header.Set("Origin", origin)
+						r.Header.Set("Access-Control-Request-Method", "GET")
+						w := httptest.NewRecorder()
+						h.ServeHTTP(w, r)
+						if w.Code != http.StatusNoContent {
+							t.Fatalf("status = %d, want 204", w.Code)
+						}
+						if got := w.Header().Get("Access-Control-Allow-Origin"); got != tc.wantOrigin {
+							t.Errorf("Allow-Origin = %q, want %q", got, tc.wantOrigin)
+						}
+						if got := w.Header().Get("Access-Control-Allow-Methods"); !strings.Contains(got, "GET") {
+							t.Errorf("GET not allowed: %q", got)
+						}
+						if w.Body.Len() != 0 {
+							t.Error("preflight must not return the metadata document")
+						}
+					})
+				})
+			}
 			t.Run("401 exposes OAuth challenge", func(t *testing.T) {
 				w := get(h, "/mcp/demo", "localhost", map[string]string{"Origin": origin})
 				if w.Code != http.StatusUnauthorized {
 					t.Fatalf("status = %d, want 401", w.Code)
 				}
-				if w.Header().Get("WWW-Authenticate") == "" {
-					t.Error("missing OAuth challenge")
+				const wantChallenge = `Bearer resource_metadata="https://gw.example.com/.well-known/oauth-protected-resource/mcp"`
+				if got := w.Header().Get("WWW-Authenticate"); got != wantChallenge {
+					t.Errorf("WWW-Authenticate = %q, want %q", got, wantChallenge)
+				}
+				if got := w.Header().Get("Access-Control-Allow-Origin"); got != tc.wantOrigin {
+					t.Errorf("Allow-Origin = %q, want %q", got, tc.wantOrigin)
 				}
 				if got := w.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "WWW-Authenticate") {
 					t.Errorf("OAuth challenge not exposed: %q", got)
@@ -315,43 +364,47 @@ func TestOAuthDiscoveryCORS(t *testing.T) {
 }
 
 func TestOAuthMetadataRefusedOriginIsAudited(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodOptions} {
-		t.Run(method, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "audit.log")
-			cfg := &config.Config{
-				Listen: "127.0.0.1:8080",
-				Auth: &config.AuthConfig{Enabled: true, Type: "oauth",
-					OAuth: &config.OAuthConfig{Resource: "https://gw.example.com"}},
-				CORS:  &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://app.example.com"}},
-				Audit: &config.AuditConfig{Enabled: true, Output: "file", Path: path},
-			}
-			h, _ := testHandler(t, cfg)
-			const origin = "https://evil.example"
-			r := httptest.NewRequest(method, "/.well-known/oauth-protected-resource", nil)
-			r.Host = "localhost"
-			r.Header.Set("Origin", origin)
-			if method == http.MethodOptions {
-				r.Header.Set("Access-Control-Request-Method", "GET")
-			}
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, r)
-			if w.Code != http.StatusForbidden {
-				t.Fatalf("status = %d, want 403", w.Code)
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, want := range []string{
-				`"allowed":false`,
-				`"status_code":403`,
-				`"method":"` + method + `"`,
-				`"reason":"origin_not_allowed: `,
-				origin,
-			} {
-				if !strings.Contains(string(data), want) {
-					t.Errorf("want audit log to contain %q, got %s", want, data)
-				}
+	for _, metadataPath := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		t.Run(metadataPath, func(t *testing.T) {
+			for _, method := range []string{http.MethodGet, http.MethodOptions} {
+				t.Run(method, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "audit.log")
+					cfg := &config.Config{
+						Listen: "127.0.0.1:8080",
+						Auth: &config.AuthConfig{Enabled: true, Type: "oauth",
+							OAuth: &config.OAuthConfig{Resource: "https://gw.example.com/mcp"}},
+						CORS:  &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://app.example.com"}},
+						Audit: &config.AuditConfig{Enabled: true, Output: "file", Path: path},
+					}
+					h, _ := testHandler(t, cfg)
+					const origin = "https://evil.example"
+					r := httptest.NewRequest(method, metadataPath, nil)
+					r.Host = "localhost"
+					r.Header.Set("Origin", origin)
+					if method == http.MethodOptions {
+						r.Header.Set("Access-Control-Request-Method", "GET")
+					}
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					if w.Code != http.StatusForbidden {
+						t.Fatalf("status = %d, want 403", w.Code)
+					}
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, want := range []string{
+						`"allowed":false`,
+						`"status_code":403`,
+						`"method":"` + method + `"`,
+						`"reason":"origin_not_allowed: `,
+						origin,
+					} {
+						if !strings.Contains(string(data), want) {
+							t.Errorf("want audit log to contain %q, got %s", want, data)
+						}
+					}
+				})
 			}
 		})
 	}
