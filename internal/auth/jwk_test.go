@@ -36,16 +36,16 @@ func TestParseJWK_badExponentAndBase64(t *testing.T) {
 	b64 := base64.RawURLEncoding
 	n2048 := b64.EncodeToString(new(big.Int).Sub(big.NewInt(1).Lsh(big.NewInt(1), 2048), big.NewInt(1)).Bytes())
 	cases := []struct {
-		name  string
-		k     jwk
-		want  string
+		name string
+		k    jwk
+		want string
 	}{
 		{"valid RSA with e=AQAB", jwk{Kty: "RSA", N: n2048, E: "AQAB"}, ""},
 		{"e = base64url(0)", jwk{Kty: "RSA", N: n2048, E: "AA"}, "invalid RSA exponent"},
 		{"e = base64url(1)", jwk{Kty: "RSA", N: n2048, E: "AQ"}, "invalid RSA exponent"},
 		{"e = base64url(2)", jwk{Kty: "RSA", N: n2048, E: "Ag"}, "invalid RSA exponent"},
 		{"e = base64url(2^31)", jwk{Kty: "RSA", N: n2048, E: "gAAAAA"}, "invalid RSA exponent"},
-		{"e longer than 8 bytes", jwk{Kty: "RSA", N: n2048, E: "AQAAAAAAAAAA"}, "invalid RSA exponent"},
+		{"e longer than 8 bytes", jwk{Kty: "RSA", N: n2048, E: "AQAAAAAAAQAB"}, "invalid RSA exponent"},
 		{"n with + character", jwk{Kty: "RSA", N: "A+", E: "AQAB"}, "illegal base64 data"},
 		{"e with = character", jwk{Kty: "RSA", N: "AQAB", E: "A="}, "illegal base64 data"},
 	}
