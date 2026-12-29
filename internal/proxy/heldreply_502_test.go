@@ -210,7 +210,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // read by whoever holds the body.
 type firstReadSignal struct {
 	io.ReadCloser
-	signal chan struct{}
+	signal chan<- struct{}
 	done   bool
 }
 
@@ -223,6 +223,83 @@ func (b *firstReadSignal) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// signalHeld returns a channel that gets one signal per backend reply, when
+// the gateway reads the first bytes of a 200 reply from server "up" while on
+// reports true. For a cached tool that is the moment the gateway is holding
+// the reply.
+func signalHeld(gw *proxy.Gateway, on func() bool) <-chan struct{} {
+	held := make(chan struct{}, 1)
+	proxy.WrapBackendTransport(gw, "up", func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			resp, err := rt.RoundTrip(r)
+			if err == nil && resp.StatusCode == http.StatusOK && on() {
+				resp.Body = &firstReadSignal{ReadCloser: resp.Body, signal: held}
+			}
+			return resp, err
+		})
+	})
+	return held
+}
+
+// heldBackstop only turns a hang into a failure, so a regression cannot stall
+// the whole package until go test's own timeout. It never decides a pass: every
+// wait that uses it is for a signal that comes at once when the code is right.
+const heldBackstop = 30 * time.Second
+
+func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(heldBackstop):
+		t.Fatalf("still waiting for %s after %v", what, heldBackstop)
+	}
+}
+
+// abandonHeld sends the cached search call to front, waits until the gateway
+// is holding the reply, and then leaves by cancelling the request. It fails
+// the test if the client is answered instead.
+func abandonHeld(t *testing.T, front string, held <-chan struct{}, call int) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, front+"/mcp/up", strings.NewReader(searchCall))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "")
+	type answer struct {
+		status int
+		raw    string
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			done <- answer{err: err}
+			return
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		done <- answer{status: resp.StatusCode, raw: string(b)}
+	}()
+	select {
+	case <-held: // the gateway has the first bytes and is holding the reply
+	case a := <-done:
+		t.Fatalf("call %d: answered before the gateway held the reply: %d %q (err %v)", call, a.status, a.raw, a.err)
+	case <-time.After(heldBackstop):
+		t.Fatalf("call %d: the gateway never held the reply within %v", call, heldBackstop)
+	}
+	cancel() // the client leaves
+	select {
+	case a := <-done:
+		if !errors.Is(a.err, context.Canceled) {
+			t.Fatalf("call %d: want the client to have left (context canceled), got %d %q (err %v)", call, a.status, a.raw, a.err)
+		}
+	case <-time.After(heldBackstop):
+		t.Fatalf("call %d: the client did not return within %v of cancelling", call, heldBackstop)
+	}
+}
+
 // The client leaves while the reply is held: nothing to answer, nothing counted
 // against the backend, and the gateway keeps serving.
 //
@@ -232,10 +309,15 @@ func (b *firstReadSignal) Read(p []byte) (int, error) {
 // moment by cancelling its request context, and the test then waits for the
 // backend to see the cancel and for the gateway's handler to return, which is
 // when the outcome has been recorded.
+//
+// Waiting for the handler also keeps the two abandoned calls apart. The old
+// version sent the second identical call while the first one's handler could
+// still be running, so the second became a cache follower. When the leader
+// gave up, the follower made its own call, which is not held, and the
+// backend's 200 headers reached the client before its 300 ms timeout.
 func TestHeldReplyAbandonedByClientIsNotABackendFailure(t *testing.T) {
 	var broken atomic.Bool
 	broken.Store(true)
-	held := make(chan struct{}, 1)
 	gone := make(chan struct{}, 1)
 	stop := make(chan struct{})
 	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -271,15 +353,7 @@ func TestHeldReplyAbandonedByClientIsNotABackendFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy.WrapBackendTransport(gw, "up", func(rt http.RoundTripper) http.RoundTripper {
-		return roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			resp, err := rt.RoundTrip(r)
-			if err == nil && resp.StatusCode == http.StatusOK && broken.Load() {
-				resp.Body = &firstReadSignal{ReadCloser: resp.Body, signal: held}
-			}
-			return resp, err
-		})
-	})
+	held := signalHeld(gw, broken.Load)
 	// handled is signalled when the gateway has finished with a request, that
 	// is, after it has recorded the outcome for the circuit breaker.
 	handled := make(chan struct{}, 8)
@@ -292,26 +366,9 @@ func TestHeldReplyAbandonedByClientIsNotABackendFailure(t *testing.T) {
 	// Twice, so that counting an abandoned reply as a failure would open the
 	// circuit (failure_threshold is 2).
 	for i := 0; i < 2; i++ {
-		ctx, cancel := context.WithCancel(context.Background())
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, front.URL+"/mcp/up", strings.NewReader(searchCall))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "")
-		done := make(chan error, 1)
-		go func() {
-			resp, err := http.DefaultClient.Do(req)
-			if err == nil {
-				resp.Body.Close()
-			}
-			done <- err
-		}()
-		<-held   // the gateway has the first bytes and is holding the reply
-		cancel() // the client leaves
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("call %d: want the client to have left (context canceled), got %v", i, err)
-		}
-		<-gone    // the gateway passed the cancel on to the backend
-		<-handled // the gateway has finished with the request
+		abandonHeld(t, front.URL, held, i)
+		awaitSignal(t, gone, "the backend to see the cancel")
+		awaitSignal(t, handled, "the gateway to finish the request")
 	}
 	if body := metricsBody(t, mc); strings.Contains(body, "mcpx_breaker_trips_total 1") {
 		t.Fatalf("an abandoned reply opened the circuit:\n%s", body)
@@ -482,17 +539,17 @@ func TestHeldReplyAbandonedByClientIsNotAuditedAs502(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	held := signalHeld(gw, func() bool { return true })
 	ts := httptest.NewServer(gw)
 	t.Cleanup(ts.Close)
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp/up", strings.NewReader(searchCall))
-	req.Header.Set("Content-Type", "application/json")
-	if resp, err := (&http.Client{Timeout: 200 * time.Millisecond}).Do(req); err == nil {
-		resp.Body.Close()
-		t.Fatal("expected the client to time out")
-	}
+	// The client leaves once the gateway is holding the reply, not after a
+	// fixed client timeout (#318).
+	abandonHeld(t, ts.URL, held, 0)
+	// The deadline is only a backstop: the entry is written when the gateway
+	// finishes the request, soon after the cancel reaches it.
 	var entry map[string]any
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(heldBackstop)
 	for entry == nil && time.Now().Before(deadline) {
 		raw, _ := os.ReadFile(path)
 		for _, l := range strings.Split(string(raw), "\n") {
@@ -504,7 +561,7 @@ func TestHeldReplyAbandonedByClientIsNotAuditedAs502(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if entry == nil {
-		t.Fatal("no audit entry within 5s")
+		t.Fatalf("no audit entry within %v", heldBackstop)
 	}
 	if entry["status_code"] == float64(http.StatusBadGateway) {
 		t.Errorf("a client that left was audited as a 502: %v", entry)
