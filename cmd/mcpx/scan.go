@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -213,15 +214,14 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 	if err == nil {
 		err = out.err
 	}
-	if err != nil {
-		fmt.Fprintf(stderr, "mcpx scan: writing output: %v\n", err)
-		return scanExitError
-	}
-
 	if o.markdownOut != "" {
 		if mdErr := writeMarkdownFile(rep, o.markdownOut, scan.MarkdownOptions{MinSeverity: o.minSeverity}); mdErr != nil {
 			fmt.Fprintf(stderr, "mcpx scan: writing --markdown-out %s: %v\n", scan.SafeText(o.markdownOut), mdErr)
 		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "mcpx scan: writing output: %v\n", err)
+		return scanExitError
 	}
 
 	// An incomplete scan is reported even when findings already fail the
@@ -250,19 +250,25 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 	return scanExitOK
 }
 
-// writeMarkdownFile writes the Markdown report to path using the same renderer
-// as --format markdown.
+// writeMarkdownFile writes the Markdown report atomically via a temp file and
+// rename using the same renderer as --format markdown.
 func writeMarkdownFile(rep *scan.Report, path string, opts scan.MarkdownOptions) error {
-	f, err := os.Create(path) //nolint:gosec // user-specified output path
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*") //nolint:gosec // user-specified output path
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }() // no-op after a successful rename
+
 	writeErr := rep.WriteMarkdown(f, opts)
 	closeErr := f.Close()
 	if writeErr != nil {
 		return writeErr
 	}
-	return closeErr
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp, path) //nolint:gosec // user-specified output path
 }
 
 // errLine formats a scan.Run error; it can carry config or baseline paths.

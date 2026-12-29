@@ -3,6 +3,7 @@ package scan
 import (
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 )
 
@@ -12,10 +13,11 @@ type MarkdownOptions struct {
 	MinSeverity Severity
 }
 
-// mdReplacer escapes characters that can break out of a GFM table cell or
-// inject Markdown links or HTML tags. Backslashes are replaced first so later
-// replacements are not double-escaped.
+// mdReplacer escapes characters that can break out of a GFM table cell,
+// inject Markdown/HTML, or trigger GFM autolinks, mentions, and issue links.
+// & and \ are replaced first so later replacements are not double-escaped.
 var mdReplacer = strings.NewReplacer(
+	`&`, `&amp;`,
 	`\`, `\\`,
 	`|`, `\|`,
 	"`", "\\`",
@@ -23,10 +25,21 @@ var mdReplacer = strings.NewReplacer(
 	`>`, `&gt;`,
 	`[`, `\[`,
 	`]`, `\]`,
+	`@`, `&#64;`,
+	`#`, `&#35;`,
+	`:`, `&#58;`,
+)
+
+var (
+	mdWWW = regexp.MustCompile(`(?i)\b(www)\.`)
+	mdGH  = regexp.MustCompile(`(?i)\b(gh)-(\d)`)
 )
 
 func mdCell(s string) string {
-	return mdReplacer.Replace(SafeText(s))
+	out := mdReplacer.Replace(SafeText(s))
+	out = mdWWW.ReplaceAllString(out, `$1&#46;`)
+	out = mdGH.ReplaceAllString(out, `$1&#45;$2`)
+	return out
 }
 
 // mdCode wraps untrusted text in a GFM inline code span using a fence longer
@@ -34,6 +47,9 @@ func mdCell(s string) string {
 // backticks and HTML cannot break out.
 func mdCode(s string) string {
 	s = SafeText(s)
+	if s == "" {
+		return "(none)"
+	}
 	maxRun, cur := 0, 0
 	for i := 0; i < len(s); i++ {
 		if s[i] == '`' {
@@ -71,13 +87,13 @@ func (e *mdErrWriter) Write(p []byte) (int, error) {
 // WriteMarkdown renders the report as GitHub-Flavored Markdown with no ANSI
 // color codes. Untrusted text from scanned configs and servers is passed
 // through SafeText and escaped so it cannot break table structure or inject
-// links or HTML.
+// links, mentions, or HTML.
 func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 	out := &mdErrWriter{w: w}
 	fmt.Fprintln(out, "## mcpx scan")
 	fmt.Fprintln(out)
 
-	if len(r.Configs) == 0 && len(r.Servers) == 0 && len(r.Findings) == 0 {
+	if len(r.Configs) == 0 && len(r.Servers) == 0 && len(r.AgentFiles) == 0 && len(r.Findings) == 0 {
 		fmt.Fprintln(out, "No MCP client configs found.")
 		return out.err
 	}
@@ -100,6 +116,12 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 			unreadable++
 		}
 	}
+	skippedAgent := 0
+	for _, af := range r.AgentFiles {
+		if af.Skipped != "" {
+			skippedAgent++
+		}
+	}
 	var parts []string
 	for s := SevCritical; s >= SevInfo; s-- {
 		if c[s] > 0 {
@@ -115,6 +137,9 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 	}
 	if unreadable > 0 {
 		gaps = append(gaps, plural(unreadable, "config file")+" unreadable")
+	}
+	if skippedAgent > 0 {
+		gaps = append(gaps, plural(skippedAgent, "agent instruction file")+" skipped")
 	}
 	var tail string
 	switch {
@@ -225,31 +250,39 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 		fmt.Fprintln(out, "\n</details>")
 	}
 
-	var failures []string
+	var notes []string
 	for _, cf := range r.Configs {
 		if cf.Servers < 0 {
 			reason := "unreadable"
 			if cf.Error != "" {
 				reason = mdCell(cf.Error)
 			}
-			failures = append(failures, fmt.Sprintf("Config could not be read: %s (%s)", mdCode(tildify(cf.Path)), reason))
+			notes = append(notes, fmt.Sprintf("Config could not be read: %s (%s)", mdCode(tildify(cf.Path)), reason))
 		}
 	}
 	for _, s := range r.Servers {
-		if s.Error != "" {
-			failures = append(failures, fmt.Sprintf("Server could not be scanned: %s (%s)", mdCode(s.Name), mdCell(s.Error)))
+		switch {
+		case s.Skip != "":
+			notes = append(notes, fmt.Sprintf("Server skipped: %s (%s)", mdCode(s.Name), mdCell(s.Skip)))
+		case s.Error != "":
+			notes = append(notes, fmt.Sprintf("Server could not be scanned: %s (%s)", mdCode(s.Name), mdCell(s.Error)))
 		}
 	}
-	if len(failures) > 0 {
+	for _, af := range r.AgentFiles {
+		if af.Skipped != "" {
+			notes = append(notes, fmt.Sprintf("Agent instruction file skipped: %s (%s)", mdCode(tildify(af.Path)), mdCell(af.Skipped)))
+		}
+	}
+	if len(notes) > 0 {
 		fmt.Fprintln(out)
-		for _, line := range failures {
+		for _, line := range notes {
 			fmt.Fprintf(out, "- %s\n", line)
 		}
 	}
 
 	if hidden > 0 {
 		fmt.Fprintln(out)
-		fmt.Fprintf(out, "_%s hidden; show with `--min-severity info`._\n", plural(hidden, "lower-severity finding"))
+		fmt.Fprintf(out, "_%s below `--min-severity %s` hidden._\n", plural(hidden, "lower-severity finding"), o.MinSeverity)
 	}
 
 	return out.err

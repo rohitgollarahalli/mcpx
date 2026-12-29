@@ -10,6 +10,30 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/scan"
 )
 
+func TestWriteScanReportMarkdownOutStillWrittenOnStdoutError(t *testing.T) {
+	rep := &scan.Report{
+		Configs: []scan.ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 1}},
+		Servers: []scan.ServerResult{{Server: scan.Server{Name: "ok"}, Tools: []string{"ping"}}},
+	}
+	mdPath := filepath.Join(t.TempDir(), "mcpx.md")
+	var stderr bytes.Buffer
+	code := writeScanReport(rep, failingWriter{}, &stderr, scanOutput{
+		format:        "json",
+		markdownOut:   mdPath,
+		failThreshold: scan.SevHigh,
+	})
+	if code != scanExitError {
+		t.Fatalf("exit = %d, want %d", code, scanExitError)
+	}
+	got, err := os.ReadFile(mdPath) //nolint:gosec // temp file in test
+	if err != nil {
+		t.Fatalf("read markdown-out: %v", err)
+	}
+	if !strings.HasPrefix(string(got), "## mcpx scan\n") {
+		t.Errorf("markdown-out missing heading:\n%s", got)
+	}
+}
+
 func TestWriteScanReportMarkdownFormat(t *testing.T) {
 	rep := &scan.Report{
 		Configs: []scan.ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 1}},

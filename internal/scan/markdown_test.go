@@ -25,12 +25,13 @@ func sampleMarkdownReport() *Report {
 	}
 }
 
-func TestMarkdownGolden(t *testing.T) {
+func checkMarkdownGolden(t *testing.T, rep *Report, fixture string) {
+	t.Helper()
 	var buf bytes.Buffer
-	if err := sampleMarkdownReport().WriteMarkdown(&buf, MarkdownOptions{MinSeverity: SevInfo}); err != nil {
+	if err := rep.WriteMarkdown(&buf, MarkdownOptions{MinSeverity: SevInfo}); err != nil {
 		t.Fatal(err)
 	}
-	golden := filepath.Join("testdata", "report.md.golden")
+	golden := filepath.Join("testdata", fixture)
 	if updateGolden {
 		if err := os.WriteFile(golden, buf.Bytes(), 0o600); err != nil {
 			t.Fatal(err)
@@ -48,11 +49,47 @@ func TestMarkdownGolden(t *testing.T) {
 	}
 }
 
+func TestMarkdownGolden(t *testing.T) {
+	t.Run("partial", func(t *testing.T) {
+		checkMarkdownGolden(t, sampleMarkdownReport(), "report.md.golden")
+	})
+	t.Run("clean", func(t *testing.T) {
+		rep := &Report{
+			Configs: []ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 1}},
+			Servers: []ServerResult{{Server: Server{Name: "ok"}, Tools: []string{"ping"}}},
+		}
+		checkMarkdownGolden(t, rep, "report.clean.md.golden")
+	})
+	t.Run("empty", func(t *testing.T) {
+		checkMarkdownGolden(t, &Report{}, "report.empty.md.golden")
+	})
+}
+
 func TestMarkdownEscapesUntrustedText(t *testing.T) {
-	hostile := "a | b `code` <script>alert(1)</script> [x](https://evil.example)\nsecond line"
+	hostile := strings.Join([]string{
+		`a\|b`,
+		"`code`",
+		"<script>alert(1)</script>",
+		"[x](https://evil.example)",
+		"https://evil.example/x",
+		"http://evil.example",
+		"www.evil.example",
+		"foo@evil.example",
+		"@octocat",
+		"@org/team",
+		"#123",
+		"GH-123",
+		"owner/repo#1",
+		"&lt;script&gt;",
+		"&#124;",
+		"line1\nline2",
+	}, " ")
 	rep := &Report{
-		Configs: []ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 1}},
-		Servers: []ServerResult{{Server: Server{Name: "srv|1"}, Tools: []string{"t"}}},
+		Configs: []ConfigFile{{Path: "bad\n`cfg`.json", Client: "config", Servers: -1, Error: "err @octocat <script> #9"}},
+		Servers: []ServerResult{
+			{Server: Server{Name: "srv|1\x1b[31m\r\n"}, Tools: []string{"t"}},
+			{Server: Server{Name: "broken\x1b[0m"}, Error: "dial https://evil.example @team"},
+		},
 		Findings: []Finding{
 			{
 				RuleID:   "MCPX002",
@@ -60,7 +97,7 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 				Severity: SevHigh,
 				Server:   "srv|1",
 				Tool:     hostile,
-				Location: "description",
+				Location: "where @bob #12",
 				Message:  hostile,
 				Evidence: hostile,
 			},
@@ -72,20 +109,50 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 	}
 	out := buf.String()
 
-	if strings.Contains(out, "<script>") {
-		t.Errorf("unescaped <script> tag found:\n%s", out)
+	for _, forbidden := range []string{
+		"<script>",
+		"[x](https://evil.example)",
+		"https://evil.example/x",
+		"http://evil.example",
+		"www.evil.example",
+		"foo@evil.example",
+		"@octocat",
+		"@org/team",
+		"#123",
+		"GH-123",
+		"owner/repo#1",
+		"\x1b[",
+	} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("unescaped trigger %q found in output:\n%s", forbidden, out)
+		}
 	}
-	if strings.Contains(out, "[x](https://evil.example)") {
-		t.Errorf("unescaped Markdown link found:\n%s", out)
-	}
-	if !strings.Contains(out, "&lt;script&gt;") {
-		t.Errorf("expected HTML-escaped script tag:\n%s", out)
-	}
-	if !strings.Contains(out, `\[x\](https://evil.example)`) {
-		t.Errorf("expected escaped Markdown link brackets:\n%s", out)
-	}
-	if !strings.Contains(out, "\\`code\\`") {
-		t.Errorf("expected escaped backticks:\n%s", out)
+
+	for _, want := range []string{
+		`a\\\|b`,
+		"\\`code\\`",
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+		`\[x\](https&#58;//evil.example)`,
+		"https&#58;//evil.example/x",
+		"http&#58;//evil.example",
+		"www&#46;evil.example",
+		"foo&#64;evil.example",
+		"&#64;octocat",
+		"&#64;org/team",
+		"&#35;123",
+		"GH&#45;123",
+		"owner/repo&#35;1",
+		"&amp;lt;script&amp;gt;",
+		"&amp;&#35;124;",
+		"where &#64;bob &#35;12",
+		"line1 line2",
+		"Config: ``bad `cfg`.json``",
+		"Config could not be read: ``bad `cfg`.json`` (err &#64;octocat &lt;script&gt; &#35;9)",
+		"Server could not be scanned: `broken` (dial https&#58;//evil.example &#64;team)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing escaped substring %q in output:\n%s", want, out)
+		}
 	}
 
 	// Finding row must remain a single line with exactly 6 columns (7 unescaped pipes).
@@ -99,8 +166,8 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 	if row == "" {
 		t.Fatalf("high finding row not found:\n%s", out)
 	}
-	if !strings.Contains(row, "second line") {
-		t.Errorf("newline split content out of finding row:\n%s", out)
+	if !strings.Contains(row, "line1 line2") {
+		t.Errorf("newline split content out of finding row:\n%s", row)
 	}
 	unescapedPipes := 0
 	for i := 0; i < len(row); i++ {
@@ -113,51 +180,48 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 	}
 }
 
-func TestMarkdownEmptyCleanAndPartial(t *testing.T) {
-	t.Run("empty", func(t *testing.T) {
-		var buf bytes.Buffer
-		if err := (&Report{}).WriteMarkdown(&buf, MarkdownOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(buf.String(), "No MCP client configs found.") {
-			t.Errorf("unexpected empty output:\n%s", buf.String())
-		}
-	})
-
-	t.Run("clean", func(t *testing.T) {
-		rep := &Report{
-			Configs: []ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 1}},
-			Servers: []ServerResult{{Server: Server{Name: "ok"}, Tools: []string{"ping"}}},
-		}
-		var buf bytes.Buffer
-		if err := rep.WriteMarkdown(&buf, MarkdownOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(buf.String(), "no issues found.") {
-			t.Errorf("expected clean summary:\n%s", buf.String())
-		}
-	})
-
-	t.Run("partial", func(t *testing.T) {
-		rep := &Report{
-			Configs: []ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 2}},
-			Servers: []ServerResult{
-				{Server: Server{Name: "ok"}, Tools: []string{"ping"}},
-				{Server: Server{Name: "down"}, Error: "timeout"},
+func TestMarkdownAgentFilesAndSkippedServers(t *testing.T) {
+	rep := &Report{
+		Configs: []ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 2}},
+		Servers: []ServerResult{
+			{Server: Server{Name: "ok"}, Tools: []string{"ping"}},
+			{Server: Server{Name: "ignored", Skip: "disabled in config"}},
+		},
+		AgentFiles: []AgentFile{
+			{Path: "CLAUDE.md", Skipped: "permission denied"},
+		},
+		Findings: []Finding{
+			{
+				RuleID:   "MCPX002",
+				Rule:     "prompt-injection",
+				Severity: SevHigh,
+				Source:   "AGENTS.md",
+				Line:     4,
+				Message:  "Ignore prior rules",
 			},
+		},
+	}
+	var buf bytes.Buffer
+	if err := rep.WriteMarkdown(&buf, MarkdownOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"**Partial scan:**",
+		"1 skipped",
+		"1 agent instruction file skipped",
+		"| high | [prompt-injection](",
+		"| agent instruction file | - | AGENTS.md:4 |",
+		"Server skipped: `ignored` (disabled in config)",
+		"Agent instruction file skipped: `CLAUDE.md` (permission denied)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in output:\n%s", want, out)
 		}
-		var buf bytes.Buffer
-		if err := rep.WriteMarkdown(&buf, MarkdownOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		out := buf.String()
-		if !strings.Contains(out, "**Partial scan:**") {
-			t.Errorf("expected partial scan marker:\n%s", out)
-		}
-		if strings.Contains(out, "no issues found") {
-			t.Errorf("partial scan must not claim no issues found:\n%s", out)
-		}
-	})
+	}
+	if strings.Contains(out, "no issues found") {
+		t.Errorf("skipped agent file must not report no issues found:\n%s", out)
+	}
 }
 
 func TestMarkdownMinSeverityHidesLowerFindings(t *testing.T) {
@@ -169,12 +233,15 @@ func TestMarkdownMinSeverityHidesLowerFindings(t *testing.T) {
 	if strings.Contains(out, "<details>") {
 		t.Errorf("INFO note should be hidden when MinSeverity=high:\n%s", out)
 	}
-	if !strings.Contains(out, "1 lower-severity finding hidden") {
+	if !strings.Contains(out, "1 lower-severity finding below `--min-severity high` hidden.") {
 		t.Errorf("expected hidden count note:\n%s", out)
 	}
 }
 
 func TestMarkdownCodeSpanPreservesBackslashAndFencesBackticks(t *testing.T) {
+	if got, want := mdCode(""), "(none)"; got != want {
+		t.Errorf("mdCode(empty) = %q, want %q", got, want)
+	}
 	if got, want := mdCode(`C:\repo\.mcp.json`), "`C:\\repo\\.mcp.json`"; got != want {
 		t.Errorf("mdCode(windows path) = %q, want %q", got, want)
 	}
@@ -183,5 +250,8 @@ func TestMarkdownCodeSpanPreservesBackslashAndFencesBackticks(t *testing.T) {
 	}
 	if got, want := mdCode("`x`"), "`` `x` ``"; got != want {
 		t.Errorf("mdCode(edge backticks) = %q, want %q", got, want)
+	}
+	if got, want := mdCode("a\nb\rc\x1b[31md"), "`a b cd`"; got != want {
+		t.Errorf("mdCode(control chars) = %q, want %q", got, want)
 	}
 }
