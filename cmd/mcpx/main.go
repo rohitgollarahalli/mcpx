@@ -835,10 +835,13 @@ func metricsMiddleware(mc *metrics.Collector, configured map[string]bool, next h
 
 		method := metricMethod(r, true)
 
-		// An SSE stream stays open for minutes, so its lifetime is not a
-		// request latency: it would land in +Inf and trip McpxSlowRequests.
-		// Streams still count in mcpx_requests_total.
-		if rw.stream {
+		// A standalone GET event stream stays open for minutes, so its
+		// lifetime is not a request latency: it would land in +Inf and trip
+		// McpxSlowRequests. A POST answered over SSE is different: the
+		// server should close that stream once it has sent the JSON-RPC
+		// response, so its duration is the call's latency and is observed.
+		// Skipped streams still count in mcpx_requests_total.
+		if rw.stream && r.Method == http.MethodGet {
 			mc.RecordRequestCount(server, method, rw.statusCode)
 		} else {
 			mc.RecordRequest(server, method, rw.statusCode, time.Since(start))

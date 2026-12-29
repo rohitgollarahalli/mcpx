@@ -9,9 +9,11 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/metrics"
 )
 
-// #287: an open SSE stream lasts minutes and would land in the +Inf bucket of
-// mcpx_request_duration_ms. Streams are counted in mcpx_requests_total but
-// left out of the latency histogram.
+// #287: a standalone GET SSE stream lasts minutes and would land in the +Inf
+// bucket of mcpx_request_duration_ms. Such streams are counted in
+// mcpx_requests_total but left out of the latency histogram. A POST answered
+// over SSE is a tool call whose stream ends with the response, so it is still
+// observed.
 func TestMetricsMiddlewareSkipsStreamsInLatency(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -23,7 +25,8 @@ func TestMetricsMiddlewareSkipsStreamsInLatency(t *testing.T) {
 	}{
 		{"json call", http.MethodPost, "application/json", 200, true, true},
 		{"sse get", http.MethodGet, "text/event-stream", 200, true, false},
-		{"sse streamed post reply", http.MethodPost, "text/event-stream", 200, true, false},
+		{"sse streamed post reply", http.MethodPost, "text/event-stream", 200, true, true},
+		{"sse post reply implicit header", http.MethodPost, "text/event-stream; charset=utf-8", 200, false, true},
 		{"sse with charset", http.MethodGet, "text/event-stream; charset=utf-8", 200, true, false},
 		{"sse upper case", http.MethodGet, "Text/Event-Stream", 200, true, false},
 		{"sse implicit header", http.MethodGet, "text/event-stream", 200, false, false},
