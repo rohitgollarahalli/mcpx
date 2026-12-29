@@ -1233,3 +1233,78 @@ func TestMaxFailedAttemptsPerMinute(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDenyInternalURLs(t *testing.T) {
+	wrap := func(list string) string {
+		return `
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        fetch:
+          deny_internal_urls: ` + list + `
+`
+	}
+	cfg, err := loadFromStringErr(wrap(`[url, "uri", endpoint]`))
+	if err != nil {
+		t.Fatalf("valid deny_internal_urls rejected: %v", err)
+	}
+	got := cfg.Servers[0].Policy.ToolRules["fetch"].DenyInternalURLs
+	if len(got) != 3 || got[0] != "url" || got[1] != "uri" || got[2] != "endpoint" {
+		t.Errorf("DenyInternalURLs = %v", got)
+	}
+
+	for name, list := range map[string]string{
+		"empty name":         `["url", ""]`,
+		"blank name":         `["  "]`,
+		"integer entry":      `[url, 8080]`,
+		"bool entry":         `[true]`,
+		"null entry":         `[~]`,
+		"nested list":        `[[url]]`,
+		"mapping entry":      `[{a: b}]`,
+		"scalar not a list":  `url`,
+		"mapping not a list": `{url: true}`,
+		"duplicate name":     `[url, url]`,
+		"empty list":         `[]`,
+	} {
+		if _, err := loadFromStringErr(wrap(list)); err == nil {
+			t.Errorf("%s: expected an error for deny_internal_urls: %s", name, list)
+		}
+	}
+}
+
+func TestDenyInternalURLsOnClientPolicy(t *testing.T) {
+	cfg, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+clients:
+  bot:
+    servers:
+      web:
+        tool_rules:
+          fetch:
+            deny_internal_urls: [url]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Clients["bot"].Servers["web"].ToolRules["fetch"].DenyInternalURLs; len(got) != 1 {
+		t.Errorf("client override lost deny_internal_urls: %v", got)
+	}
+	if _, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+clients:
+  bot:
+    servers:
+      web:
+        tool_rules:
+          fetch:
+            deny_internal_urls: [""]
+`); err == nil {
+		t.Error("empty name accepted in a client override")
+	}
+}

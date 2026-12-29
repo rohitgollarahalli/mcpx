@@ -40,6 +40,10 @@ servers:
         read_file:
           args:
             path: { prefix: "/data/" }
+        # Refuse a URL argument that points at localhost, a private or
+        # metadata address (no DNS lookup; see docs/policy.md).
+        # fetch:
+        #   deny_internal_urls: [url]
 
   - name: database
     url: http://localhost:3002

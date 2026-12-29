@@ -28,6 +28,13 @@ const (
 	// CodeArgNumberUnsupported: a rule targets a number whose decimal exponent
 	// is outside -400..400, which the engine will not expand and compare.
 	CodeArgNumberUnsupported Code = "arg_number_unsupported"
+	// CodeArgInternalURL: an argument named in deny_internal_urls points at a
+	// loopback, private, link-local, unspecified or cloud-metadata address,
+	// or at localhost. The value is never echoed.
+	CodeArgInternalURL Code = "arg_internal_url"
+	// CodeArgURLUnparseable: an argument named in deny_internal_urls is not a
+	// string, or is not readable as a URL with a host (fail closed).
+	CodeArgURLUnparseable Code = "arg_url_unparseable"
 	// CodeToolSchemaChanged: inspection.tool_integrity is enforce and the
 	// tool's latest advertised schema differs from its pin. Raised by the
 	// gateway's integrity store, not the policy engine, so no conformance

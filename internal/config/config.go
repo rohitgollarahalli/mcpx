@@ -737,6 +737,32 @@ type Policy struct {
 // ToolRule constrains the arguments a tool may be called with.
 type ToolRule struct {
 	Args map[string]ArgRule `yaml:"args"`
+	// DenyInternalURLs names top-level arguments that hold a URL. A call is
+	// refused when such an argument points at a loopback, private,
+	// link-local, unspecified or cloud-metadata address, or cannot be read as
+	// a URL with a host. See docs/policy.md.
+	DenyInternalURLs ArgNames `yaml:"deny_internal_urls"`
+}
+
+// ArgNames is a list of argument names. Every entry must be a YAML string:
+// an unquoted 8080 or true is rejected instead of silently becoming "8080",
+// which would name an argument the operator did not mean.
+type ArgNames []string
+
+// UnmarshalYAML decodes a sequence of strings and rejects any other node.
+func (a *ArgNames) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return fmt.Errorf("line %d: expected a list of argument names", n.Line)
+	}
+	out := make(ArgNames, 0, len(n.Content))
+	for _, c := range n.Content {
+		if c.Kind != yaml.ScalarNode || c.Tag != "!!str" {
+			return fmt.Errorf("line %d: argument names must be strings", c.Line)
+		}
+		out = append(out, c.Value)
+	}
+	*a = out
+	return nil
 }
 
 // ArgRule is a deterministic constraint on a single top-level tool argument.
@@ -1540,6 +1566,9 @@ func validatePolicy(p *Policy, where string) error {
 		return nil
 	}
 	for tool, tr := range p.ToolRules {
+		if err := validateArgNames(tr.DenyInternalURLs, fmt.Sprintf("%s: tool_rules.%s.deny_internal_urls", where, tool)); err != nil {
+			return err
+		}
 		for arg, ar := range tr.Args {
 			if ar.Equals == nil && len(ar.OneOf) == 0 && ar.Prefix == "" && ar.Suffix == "" && ar.Regex == "" && !ar.Required {
 				return fmt.Errorf("%s: tool_rules.%s.args.%s: at least one constraint (equals, one_of, prefix, suffix, regex, required) is required", where, tool, arg)
@@ -1550,6 +1579,30 @@ func validatePolicy(p *Policy, where string) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// validateArgNames checks a deny_internal_urls list: when present it must name
+// at least one argument, every name must be non-blank and none may repeat. A
+// name cannot be checked against the tool's schema because mcpx does not see
+// it at load time; a name that matches no argument simply never applies.
+func validateArgNames(names ArgNames, where string) error {
+	if names == nil {
+		return nil
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%s: list at least one argument name, or remove the key", where)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, n := range names {
+		if strings.TrimSpace(n) == "" {
+			return fmt.Errorf("%s: argument names must not be empty", where)
+		}
+		if seen[n] {
+			return fmt.Errorf("%s: duplicate argument name %q", where, n)
+		}
+		seen[n] = true
 	}
 	return nil
 }
