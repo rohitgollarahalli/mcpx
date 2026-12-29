@@ -14,7 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `mcpx scan --format markdown` renders findings as GitHub-Flavored Markdown (escaped against table breaks, Markdown links, and HTML injection, with INFO findings folded in `<details>` and partial-scan coverage called out). `--markdown-out <path>` writes the same Markdown report to a file alongside any stdout format without running a second scan; write errors warn on stderr and leave the exit code unchanged (#215).
+- `mcpx scan --format markdown` renders findings as GitHub-Flavored Markdown (untrusted text is wrapped in code spans with escaped pipes so GitHub leaves it literal; INFO findings fold into `<details>`). `--markdown-out <path>` writes the same Markdown report to a file alongside any stdout format without running a second scan; write errors warn on stderr and leave the exit code unchanged (#215).
 
 - Warn at startup and on reload when `cors.allowed_origins` is set while `cors.enabled` is not `true` (#219).
 

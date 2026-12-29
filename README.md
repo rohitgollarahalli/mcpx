@@ -79,7 +79,7 @@ What each rule means and how to fix a finding: [docs/scan-rules.md](docs/scan-ru
 ```bash
 mcpx scan ~/.cursor/mcp.json                 # one config
 mcpx scan --baseline .mcpx-baseline.json     # pin tool hashes; later scans flag rug pulls
-mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning (also text and json)
+mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning (also text, json and markdown)
 mcpx scan --fail-on medium                   # CI gate: exit 1 at or above this severity
 ```
 

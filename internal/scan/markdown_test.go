@@ -63,6 +63,12 @@ func TestMarkdownGolden(t *testing.T) {
 	t.Run("empty", func(t *testing.T) {
 		checkMarkdownGolden(t, &Report{}, "report.empty.md.golden")
 	})
+	t.Run("unreadable", func(t *testing.T) {
+		rep := &Report{
+			Configs: []ConfigFile{{Path: "/repo/broken.json", Client: "config", Servers: -1, Error: "invalid character '}'"}},
+		}
+		checkMarkdownGolden(t, rep, "report.unreadable.md.golden")
+	})
 }
 
 func TestMarkdownEscapesUntrustedText(t *testing.T) {
@@ -74,6 +80,7 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 		"https://evil.example/x",
 		"http://evil.example",
 		"www.evil.example",
+		"_www.evil.example",
 		"foo@evil.example",
 		"@octocat",
 		"@org/team",
@@ -101,6 +108,14 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 				Message:  hostile,
 				Evidence: hostile,
 			},
+			{
+				RuleID:   "MCPX002",
+				Rule:     "prompt-injection",
+				Severity: SevMedium,
+				Server:   "srv",
+				Location: "config",
+				Message:  "server-level finding",
+			},
 		},
 	}
 	var buf bytes.Buffer
@@ -109,49 +124,26 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 	}
 	out := buf.String()
 
-	for _, forbidden := range []string{
-		"<script>",
-		"[x](https://evil.example)",
-		"https://evil.example/x",
-		"http://evil.example",
-		"www.evil.example",
-		"foo@evil.example",
-		"@octocat",
-		"@org/team",
-		"#123",
-		"GH-123",
-		"owner/repo#1",
-		"\x1b[",
-	} {
-		if strings.Contains(out, forbidden) {
-			t.Errorf("unescaped trigger %q found in output:\n%s", forbidden, out)
-		}
+	if strings.Contains(out, "\x1b[") {
+		t.Errorf("ANSI escape found in output:\n%s", out)
+	}
+
+	// Hostile text contains single backticks, so mdCodeCell must wrap it in a
+	// double-backtick span with pipes escaped and newlines flattened.
+	wantSpan := "``" + strings.ReplaceAll(strings.ReplaceAll(hostile, "\n", " "), `a\|b`, `a\\\|b`) + "``"
+	wantRow := "| high | [prompt-injection](https://rohitgollarahalli.github.io/mcpx/rules/MCPX002/) | `srv\\|1` | " + wantSpan + " | `where @bob #12` | " + wantSpan + " — " + wantSpan + " |"
+	if !strings.Contains(out, wantRow) {
+		t.Errorf("finding row does not match single-code-span output:\nwant: %s\ngot:\n%s", wantRow, out)
 	}
 
 	for _, want := range []string{
-		`a\\\|b`,
-		"\\`code\\`",
-		"&lt;script&gt;alert(1)&lt;/script&gt;",
-		`\[x\](https&#58;//evil.example)`,
-		"https&#58;//evil.example/x",
-		"http&#58;//evil.example",
-		"www&#46;evil.example",
-		"foo&#64;evil.example",
-		"&#64;octocat",
-		"&#64;org/team",
-		"&#35;123",
-		"GH&#45;123",
-		"owner/repo&#35;1",
-		"&amp;lt;script&amp;gt;",
-		"&amp;&#35;124;",
-		"where &#64;bob &#35;12",
-		"line1 line2",
+		"| medium | [prompt-injection](https://rohitgollarahalli.github.io/mcpx/rules/MCPX002/) | `srv` | - | `config` | `server-level finding` |",
 		"Config: ``bad `cfg`.json``",
-		"Config could not be read: ``bad `cfg`.json`` (err &#64;octocat &lt;script&gt; &#35;9)",
-		"Server could not be scanned: `broken` (dial https&#58;//evil.example &#64;team)",
+		"Config could not be read: ``bad `cfg`.json`` (`err @octocat <script> #9`)",
+		"Server could not be scanned: `broken` (`dial https://evil.example @team`)",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("missing escaped substring %q in output:\n%s", want, out)
+			t.Errorf("missing %q in output:\n%s", want, out)
 		}
 	}
 
@@ -165,9 +157,6 @@ func TestMarkdownEscapesUntrustedText(t *testing.T) {
 	}
 	if row == "" {
 		t.Fatalf("high finding row not found:\n%s", out)
-	}
-	if !strings.Contains(row, "line1 line2") {
-		t.Errorf("newline split content out of finding row:\n%s", row)
 	}
 	unescapedPipes := 0
 	for i := 0; i < len(row); i++ {
@@ -211,9 +200,9 @@ func TestMarkdownAgentFilesAndSkippedServers(t *testing.T) {
 		"1 skipped",
 		"1 agent instruction file skipped",
 		"| high | [prompt-injection](",
-		"| agent instruction file | - | AGENTS.md:4 |",
-		"Server skipped: `ignored` (disabled in config)",
-		"Agent instruction file skipped: `CLAUDE.md` (permission denied)",
+		"| agent instruction file | - | `AGENTS.md:4` |",
+		"Server skipped: `ignored` (`disabled in config`)",
+		"Agent instruction file skipped: `CLAUDE.md` (`permission denied`)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in output:\n%s", want, out)
@@ -222,6 +211,29 @@ func TestMarkdownAgentFilesAndSkippedServers(t *testing.T) {
 	if strings.Contains(out, "no issues found") {
 		t.Errorf("skipped agent file must not report no issues found:\n%s", out)
 	}
+
+	t.Run("no configs with agent finding", func(t *testing.T) {
+		agentOnly := &Report{
+			AgentFiles: []AgentFile{{Path: "AGENTS.md"}},
+			Findings: []Finding{
+				{
+					RuleID:   "MCPX002",
+					Rule:     "prompt-injection",
+					Severity: SevHigh,
+					Source:   "AGENTS.md",
+					Line:     2,
+					Message:  "Ignore prior rules",
+				},
+			},
+		}
+		var b bytes.Buffer
+		if err := agentOnly.WriteMarkdown(&b, MarkdownOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), "No MCP client configs found.") {
+			t.Errorf("expected no-configs lead line, got:\n%s", b.String())
+		}
+	})
 }
 
 func TestMarkdownMinSeverityHidesLowerFindings(t *testing.T) {

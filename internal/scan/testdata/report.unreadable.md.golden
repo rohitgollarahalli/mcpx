@@ -1,0 +1,5 @@
+## mcpx scan
+
+**Partial scan:** 1 config file unreadable — no tools were inspected. Config: `/repo/broken.json`
+
+- Config could not be read: `/repo/broken.json` (`invalid character '}'`)

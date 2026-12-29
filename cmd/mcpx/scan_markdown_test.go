@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -130,4 +131,49 @@ func TestWriteScanReportMarkdownOutUnwritableWarnsAndKeepsExitCode(t *testing.T)
 	if !strings.Contains(stderr.String(), "--markdown-out") {
 		t.Errorf("expected warning on stderr, got: %q", stderr.String())
 	}
+}
+
+func TestWriteMarkdownFileModeAndCleanup(t *testing.T) {
+	rep := &scan.Report{
+		Configs: []scan.ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 1}},
+		Servers: []scan.ServerResult{{Server: scan.Server{Name: "ok"}, Tools: []string{"ping"}}},
+	}
+
+	t.Run("preserves 0644 on overwrite", func(t *testing.T) {
+		mdPath := filepath.Join(t.TempDir(), "scan.md")
+		if err := os.WriteFile(mdPath, []byte("old"), 0o644); err != nil { //nolint:gosec // test fixture
+			t.Fatal(err)
+		}
+		if err := writeMarkdownFile(rep, mdPath, scan.MarkdownOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			return
+		}
+		fi, err := os.Stat(mdPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm(); got != 0o644 {
+			t.Errorf("mode = %o, want 644", got)
+		}
+	})
+
+	t.Run("cleans up temp file on rename failure", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "existing-dir")
+		if err := os.Mkdir(target, 0o755); err != nil { //nolint:gosec // test fixture
+			t.Fatal(err)
+		}
+		if err := writeMarkdownFile(rep, target, scan.MarkdownOptions{}); err == nil {
+			t.Fatal("expected error when target is a directory")
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "existing-dir" {
+			t.Errorf("unexpected leftover entries in %s: %v", dir, entries)
+		}
+	})
 }

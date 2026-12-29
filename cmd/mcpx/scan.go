@@ -260,6 +260,10 @@ func writeMarkdownFile(rep *scan.Report, path string, opts scan.MarkdownOptions)
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }() // no-op after a successful rename
 
+	if err := f.Chmod(0o644); err != nil { //nolint:gosec // report file, not secret
+		_ = f.Close()
+		return err
+	}
 	writeErr := rep.WriteMarkdown(f, opts)
 	closeErr := f.Close()
 	if writeErr != nil {

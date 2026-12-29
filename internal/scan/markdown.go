@@ -3,7 +3,6 @@ package scan
 import (
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 )
 
@@ -13,43 +12,55 @@ type MarkdownOptions struct {
 	MinSeverity Severity
 }
 
-// mdReplacer escapes characters that can break out of a GFM table cell,
-// inject Markdown/HTML, or trigger GFM autolinks, mentions, and issue links.
-// & and \ are replaced first so later replacements are not double-escaped.
-var mdReplacer = strings.NewReplacer(
-	`&`, `&amp;`,
-	`\`, `\\`,
-	`|`, `\|`,
-	"`", "\\`",
-	`<`, `&lt;`,
-	`>`, `&gt;`,
-	`[`, `\[`,
-	`]`, `\]`,
-	`@`, `&#64;`,
-	`#`, `&#35;`,
-	`:`, `&#58;`,
-)
+// escapeCellPipes keeps an odd number of backslashes before every '|' so the
+// GFM table parser cannot split the cell even inside a code span.
+func escapeCellPipes(s string) string {
+	if !strings.ContainsRune(s, '|') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	backslashes := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			backslashes++
+			b.WriteByte('\\')
+		case '|':
+			if backslashes%2 == 1 {
+				b.WriteByte('\\')
+			}
+			b.WriteString(`\|`)
+			backslashes = 0
+		default:
+			backslashes = 0
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
 
-var (
-	mdWWW = regexp.MustCompile(`(?i)\b(www)\.`)
-	mdGH  = regexp.MustCompile(`(?i)\b(gh)-(\d)`)
-)
-
-func mdCell(s string) string {
-	out := mdReplacer.Replace(SafeText(s))
-	out = mdWWW.ReplaceAllString(out, `$1&#46;`)
-	out = mdGH.ReplaceAllString(out, `$1&#45;$2`)
-	return out
+// mdCodeCell wraps untrusted table-cell text in a single GFM inline code span
+// with pipes escaped for the table parser.
+func mdCodeCell(s string) string {
+	s = SafeText(s)
+	if s == "" {
+		return "(none)"
+	}
+	return mdCodeRaw(escapeCellPipes(s))
 }
 
 // mdCode wraps untrusted text in a GFM inline code span using a fence longer
-// than any backtick run inside the text, so backslashes stay literal while
-// backticks and HTML cannot break out.
+// than any backtick run inside it, so backticks, HTML, and autolinks stay literal.
 func mdCode(s string) string {
 	s = SafeText(s)
 	if s == "" {
 		return "(none)"
 	}
+	return mdCodeRaw(s)
+}
+
+func mdCodeRaw(s string) string {
 	maxRun, cur := 0, 0
 	for i := 0; i < len(s); i++ {
 		if s[i] == '`' {
@@ -156,6 +167,8 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 		fmt.Fprintf(out, "**Partial scan:** %s — no tools were inspected.", strings.Join(gaps, ", "))
 	case len(gaps) > 0:
 		fmt.Fprintf(out, "**Partial scan:** %s — %s inspected in the rest: %s.", strings.Join(gaps, ", "), plural(okTools, "tool"), tail)
+	case len(r.Configs) == 0:
+		fmt.Fprint(out, "No MCP client configs found.")
 	case okTools == 0:
 		fmt.Fprintf(out, "**%s:** no tools were inspected.", plural(len(r.Servers), "server"))
 	case len(parts) == 0:
@@ -182,34 +195,34 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 	}
 	ruleCell := func(f Finding) string {
 		if ru, ok := ruleMap[f.RuleID]; ok {
-			return "[" + mdCell(ru.Name) + "](" + RuleHelpURI(ru) + ")"
+			return "[" + ru.Name + "](" + RuleHelpURI(ru) + ")"
 		}
-		return mdCell(f.Rule)
+		return mdCodeCell(f.Rule)
 	}
 	findingCell := func(f Finding) string {
-		msg := mdCell(f.Message)
+		msg := mdCodeCell(f.Message)
 		if f.Evidence != "" {
-			msg += " — " + mdCell(f.Evidence)
+			msg += " — " + mdCodeCell(f.Evidence)
 		}
 		return msg
 	}
 	targetCells := func(f Finding) (server, tool, where string) {
 		if f.isAgentFile() {
-			where = mdCell(tildify(f.Source))
+			where = tildify(f.Source)
 			if f.Line > 0 {
 				where = fmt.Sprintf("%s:%d", where, f.Line)
 			}
-			return "agent instruction file", "-", where
+			return "agent instruction file", "-", mdCodeCell(where)
 		}
-		tool = mdCell(f.Tool)
-		if tool == "" {
-			tool = "-"
+		tool = "-"
+		if f.Tool != "" {
+			tool = mdCodeCell(f.Tool)
 		}
-		where = mdCell(f.Location)
-		if where == "" {
-			where = "-"
+		where = "-"
+		if f.Location != "" {
+			where = mdCodeCell(f.Location)
 		}
-		return mdCell(f.Server), tool, where
+		return mdCodeCell(f.Server), tool, where
 	}
 
 	var mainFindings, infoFindings []Finding
@@ -255,7 +268,7 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 		if cf.Servers < 0 {
 			reason := "unreadable"
 			if cf.Error != "" {
-				reason = mdCell(cf.Error)
+				reason = mdCode(cf.Error)
 			}
 			notes = append(notes, fmt.Sprintf("Config could not be read: %s (%s)", mdCode(tildify(cf.Path)), reason))
 		}
@@ -263,14 +276,14 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 	for _, s := range r.Servers {
 		switch {
 		case s.Skip != "":
-			notes = append(notes, fmt.Sprintf("Server skipped: %s (%s)", mdCode(s.Name), mdCell(s.Skip)))
+			notes = append(notes, fmt.Sprintf("Server skipped: %s (%s)", mdCode(s.Name), mdCode(s.Skip)))
 		case s.Error != "":
-			notes = append(notes, fmt.Sprintf("Server could not be scanned: %s (%s)", mdCode(s.Name), mdCell(s.Error)))
+			notes = append(notes, fmt.Sprintf("Server could not be scanned: %s (%s)", mdCode(s.Name), mdCode(s.Error)))
 		}
 	}
 	for _, af := range r.AgentFiles {
 		if af.Skipped != "" {
-			notes = append(notes, fmt.Sprintf("Agent instruction file skipped: %s (%s)", mdCode(tildify(af.Path)), mdCell(af.Skipped)))
+			notes = append(notes, fmt.Sprintf("Agent instruction file skipped: %s (%s)", mdCode(tildify(af.Path)), mdCode(af.Skipped)))
 		}
 	}
 	if len(notes) > 0 {
