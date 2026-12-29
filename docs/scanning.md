@@ -100,6 +100,8 @@ mcpx scan --baseline .mcpx-baseline.json     # pin tool hashes; later scans flag
 mcpx scan --clean-env                       # start stdio servers with only PATH, HOME and their own env
 mcpx scan --format json                      # machine-readable output
 mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning / any SARIF viewer
+mcpx scan --format markdown > scan.md        # GitHub-Flavored Markdown (PR comments, job summaries)
+mcpx scan --format sarif --markdown-out scan.md > mcpx.sarif  # write both from one scan
 mcpx scan --fail-on medium                   # CI gate (exit 1 at or above this severity)
 mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that blocks every tool with a high or critical finding
 ```
@@ -110,9 +112,10 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--format` | `text` | Output format: `text`, `json` or `sarif` |
+| `--format` | `text` | Output format: `text`, `json`, `sarif` or `markdown` |
+| `--markdown-out` | none | Also write a Markdown report to this file from the same scan result (write failures warn on stderr without changing exit status) |
 | `--fail-on` | `high` | Exit 1 when a finding is at or above this severity: `info`, `low`, `medium`, `high`, `critical` or `none` |
-| `--min-severity` | `info` | Text output only: hide findings below this severity (they still count in the summary) |
+| `--min-severity` | `info` | Text and Markdown output: hide findings below this severity (they still count in the summary) |
 | `--baseline` | none | Baseline file of tool hashes and per-server sizes (`toolCount`, `bytes`). Created on the first run; later scans flag changed tools (rug pulls) and report size deltas |
 | `--update-baseline` | off | With `--baseline`: re-pin changed tools and update stored sizes to their current definitions. The run still reports changed tools (marked "baseline updated"), so it can still exit 1 |
 | `--emit-config` | off | Write an `mcpx.yaml` that fronts the scanned servers and denies tools with a high or critical finding, instead of a report |

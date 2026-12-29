@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `mcpx scan --format markdown` renders findings as GitHub-Flavored Markdown (escaped against table breaks, Markdown links, and HTML injection, with INFO findings folded in `<details>` and partial-scan coverage called out). `--markdown-out <path>` writes the same Markdown report to a file alongside any stdout format without running a second scan; write errors warn on stderr and leave the exit code unchanged (#215).
+
 - Warn at startup and on reload when `cors.allowed_origins` is set while `cors.enabled` is not `true` (#219).
 
 - `mcpx scan` also checks agent instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md` in the current directory and its parents up to the repo root, plus `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`) with the hidden-unicode, prompt-injection, sensitive-file-access, exfiltration, encoded-payload and hidden-padding rules. Findings point at the file and line. Directive-language is off for these files. `--no-agent-files` turns it off; the full path list is in docs/scanning.md (#385). `mcpx scan` can now exit 1 because of an instruction file; `--no-agent-files` restores the old behaviour.

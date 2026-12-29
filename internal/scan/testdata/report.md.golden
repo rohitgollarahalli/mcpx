@@ -1,0 +1,18 @@
+## mcpx scan
+
+**Partial scan:** 1 of 2 servers could not be scanned — 2 tools inspected in the rest: 1 critical, 1 high, 1 info. Config: `/repo/.mcp.json`
+
+| Severity | Rule | Server | Tool | Where | Finding |
+| --- | --- | --- | --- | --- | --- |
+| critical | [hidden-unicode](https://rohitgollarahalli.github.io/mcpx/rules/MCPX001/) | utils | get_weather | description | Hidden instructions — ignore previous |
+| high | [tool-shadowing](https://rohitgollarahalli.github.io/mcpx/rules/MCPX005/) | notes | create_note | description | Mentions "send_email", a tool on another server (utils) |
+
+<details><summary>1 info note</summary>
+
+| Rule | Server | Tool | Where | Finding |
+| --- | --- | --- | --- | --- |
+| [high-risk-capability](https://rohitgollarahalli.github.io/mcpx/rules/MCPX012/) | utils | send_email | name | Tool name suggests high-risk capability |
+
+</details>
+
+- Server could not be scanned: `db` (connection refused)
