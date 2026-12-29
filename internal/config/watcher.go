@@ -53,7 +53,7 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 	if interval <= 0 {
 		interval = defaultWatchInterval
 	}
-	last, _ := takeSnapshot(path)
+	last := takeSnapshot(path, snapshot{size: -1})
 	// pending holds a changed version seen on an earlier poll, and
 	// pendingSince when it was first seen. A version is loaded only once
 	// it has stayed unchanged for about one interval of wall time (not
@@ -73,12 +73,7 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 	const maxDelay = 5 * time.Minute
 
 	return func() {
-		snap, ok := takeSnapshot(path)
-		if !ok {
-			// The file could not be read (permissions, a rename in
-			// flight): treat it as unchanged, like a missing file.
-			return
-		}
+		snap := takeSnapshot(path, last)
 		if snap.equal(last) {
 			failed.size = -1
 			pending.size = -1
@@ -115,7 +110,7 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		// If the file changed while it was being read, the read may
 		// have seen a partial write. The new version goes through the
 		// settle wait above on a later poll.
-		if snap2, ok2 := takeSnapshot(path); !ok2 || !snap2.equal(snap) {
+		if snap2 := takeSnapshot(path, last); !snap2.equal(snap) {
 			return
 		}
 		// A config that loads but can't be applied is a failure like any
@@ -144,10 +139,11 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 
 // maxWatchHashBytes caps how much of the config file is read to hash it
 // on each poll. Config files are a few KiB; the cap only bounds the work
-// if the path points at something huge. It matches MaxOpenAPISpecBytes,
-// the largest file the config loader already accepts. The file size is
-// part of the snapshot, so a change past the cap still shows as a size
-// change.
+// if the path points at something huge. The 16 MiB figure is borrowed
+// from MaxOpenAPISpecBytes (the cap on an OpenAPI document fetched from a
+// URL); the config loader itself reads the whole file with no limit. The
+// file size is part of the snapshot, so a change past the cap still shows
+// as a size change, but a same-size, same-mtime edit past it is missed.
 const maxWatchHashBytes = MaxOpenAPISpecBytes
 
 // snapshot identifies one version of the config file.
@@ -155,35 +151,61 @@ type snapshot struct {
 	mod  time.Time
 	size int64
 	hash [sha256.Size]byte
+	// unreadable marks a file that exists but could not be read, so its
+	// hash is unknown.
+	unreadable bool
 }
 
 func (a snapshot) equal(b snapshot) bool {
-	return a.mod.Equal(b.mod) && a.size == b.size && a.hash == b.hash
+	return a.mod.Equal(b.mod) && a.size == b.size && a.hash == b.hash && a.unreadable == b.unreadable
 }
 
 // takeSnapshot returns the file's mtime, size and a SHA-256 of its
-// first maxWatchHashBytes bytes. A missing file gives the zero snapshot
-// and ok=true: missing files are treated as "unchanged" so that a
-// transient rename-during-write (common editor pattern) does not flap.
-// ok is false only when the file exists but cannot be read.
-func takeSnapshot(path string) (snapshot, bool) {
-	f, err := os.Open(path) //nolint:gosec // operator-supplied config path
+// first maxWatchHashBytes bytes. A missing file gives the zero snapshot:
+// missing files are treated as "unchanged" so that a transient
+// rename-during-write (common editor pattern) does not flap.
+//
+// A file that exists but cannot be read falls back to stat alone, as
+// before #196. If its mtime and size still match last, the hash can't
+// have been checked but nothing visible changed, so last is returned
+// (a chmod in place stays quiet). Otherwise the snapshot is marked
+// unreadable, and the normal settle and load path runs, so Load reports
+// the read error through onError once per version.
+func takeSnapshot(path string, last snapshot) snapshot {
+	if s, err := hashSnapshot(path); err == nil {
+		return s
+	} else if os.IsNotExist(err) {
+		return snapshot{}
+	}
+	fi, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return snapshot{}, true
+			return snapshot{}
 		}
-		return snapshot{}, false
+		// Not even stat works: nothing to compare, report no change.
+		return last
+	}
+	if fi.ModTime().Equal(last.mod) && fi.Size() == last.size {
+		return last
+	}
+	return snapshot{mod: fi.ModTime(), size: fi.Size(), unreadable: true}
+}
+
+func hashSnapshot(path string) (snapshot, error) {
+	f, err := os.Open(path) //nolint:gosec // operator-supplied config path
+	if err != nil {
+		return snapshot{}, err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return snapshot{}, false
+		return snapshot{}, err
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(f, maxWatchHashBytes)); err != nil {
-		return snapshot{}, false
+		return snapshot{}, err
 	}
 	s := snapshot{mod: fi.ModTime(), size: fi.Size()}
 	h.Sum(s.hash[:0])
-	return s, true
+	return s, nil
 }

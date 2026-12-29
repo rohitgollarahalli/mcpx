@@ -488,8 +488,9 @@ func TestWatch_SameSizeSameMtimeEditsStillSettle(t *testing.T) {
 	}
 }
 
-// A file that cannot be read is treated as unchanged: no reload, no error.
-func TestWatch_UnreadableFileIsNotAReload(t *testing.T) {
+// A chmod in place leaves mtime and size alone, so the unreadable file
+// looks unchanged: no reload and no error, as before #196.
+func TestWatch_ChmodInPlaceStaysQuiet(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root can read any file")
 	}
@@ -506,5 +507,52 @@ func TestWatch_UnreadableFileIsNotAReload(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		poll()
 		now = now.Add(time.Second)
+	}
+}
+
+// A new version that mcpx can't read (renamed over the config with no
+// read permission) must be reported through onError, once, and not
+// applied. Hashing must not turn it into a silent no-op.
+func TestWatch_UnreadableNewVersionIsReported(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read any file")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcpx.yaml")
+	writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, "old-token-0000000000"))
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(0, 0)
+	var errs []error
+	poll := configPoller(path, time.Second, func() time.Time { return now }, Load, func(*Config) error {
+		t.Errorf("reload of an unreadable file")
+		return nil
+	}, func(err error) { errs = append(errs, err) })
+
+	tmp := filepath.Join(dir, "mcpx.yaml.tmp")
+	writeFile(t, tmp, fmt.Sprintf(tokenYAMLFmt, "new-token-1111111111"))
+	later := fi.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(tmp, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tmp, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 5; i++ {
+		poll()
+		now = now.Add(time.Second)
+	}
+	if len(errs) != 1 {
+		t.Fatalf("onError called %d times (%v), want once", len(errs), errs)
+	}
+	if !errors.Is(errs[0], os.ErrPermission) {
+		t.Fatalf("error %v, want a permission error", errs[0])
 	}
 }
