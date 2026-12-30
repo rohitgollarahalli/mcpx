@@ -1,4 +1,4 @@
-# MCPX017 unrestricted-bash
+# MCPX020 unrestricted-bash
 
 ## What it flags
 

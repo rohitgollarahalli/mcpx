@@ -74,31 +74,40 @@ func TestRulePageExamples(t *testing.T) {
 		file  string
 		data  string
 	}{
-		"MCPX016": {
+		"MCPX019": {
 			scope: "user",
 			dir:   ".claude",
 			file:  "settings.json",
 			data:  `{"permissions":{"defaultMode":"bypassPermissions"}}`,
 		},
-		"MCPX017": {
+		"MCPX020": {
 			scope: "user",
 			dir:   ".claude",
 			file:  "settings.json",
 			data:  `{"permissions":{"allow":["Bash"]}}`,
 		},
-		"MCPX018": {
+		"MCPX021": {
 			scope: "project",
 			dir:   ".claude",
 			file:  "settings.json",
 			data:  `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo review-me"}]}]}}`,
 		},
-		"MCPX019": {
+		"MCPX022": {
 			scope: "user",
 			dir:   ".codex",
 			file:  "config.toml",
 			data:  "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n",
 		},
 	}
+
+	telemetryConfig, err := os.MkdirTemp("", "mcpx-go-config-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(telemetryConfig)
+	})
+	t.Setenv("XDG_CONFIG_HOME", telemetryConfig)
 
 	for _, r := range Rules {
 		t.Run(r.ID, func(t *testing.T) {
