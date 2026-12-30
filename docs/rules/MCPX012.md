@@ -48,4 +48,4 @@ The name check looks for words separated by `_`, `-` or `.`, so `delete_file` is
 
 Keep the tool if you need it, and use an mcpx policy to restrict or deny it.
 
-There is no option to ignore a single finding. `--min-severity low` hides `info` findings from the text report, but they are still counted. They do not fail the run at the default `--fail-on high`.
+There is no option to ignore a single finding. `--min-severity low` hides `info` findings from the text and Markdown reports, but they are still counted. They do not fail the run at the default `--fail-on high`.

@@ -263,6 +263,9 @@ func TestMarkdownCodeSpanPreservesBackslashAndFencesBackticks(t *testing.T) {
 	if got, want := mdCode("`x`"), "`` `x` ``"; got != want {
 		t.Errorf("mdCode(edge backticks) = %q, want %q", got, want)
 	}
+	if got, want := mdCode("a`"), "`` a` ``"; got != want {
+		t.Errorf("mdCode(trailing backtick) = %q, want %q", got, want)
+	}
 	if got, want := mdCode("a\nb\rc\x1b[31md"), "`a b cd`"; got != want {
 		t.Errorf("mdCode(control chars) = %q, want %q", got, want)
 	}

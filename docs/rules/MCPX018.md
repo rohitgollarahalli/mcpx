@@ -45,4 +45,4 @@ validation.
 Add accurate standard annotations where they help clients understand tool
 behavior. Do not treat annotations as a security boundary. There is no
 per-finding suppression option; `--min-severity low` hides info findings from
-the text report without changing the underlying scan result.
+the text and Markdown reports without changing the underlying scan result.

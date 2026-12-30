@@ -212,6 +212,7 @@ Notes:
   scanned) fails instead of passing as clean.
 - Scanning starts the servers in your config the way your client does, so only
   scan configs you would run anyway.
+- `--format markdown` wraps untrusted text in code spans and pads backslashes before `|` so table cells cannot split on GitHub (e.g. `a\|b` displays as `a\\|b`).
 - Rule ids and fixes are in [docs/scan-rules.md](scan-rules.md).
 
 Without the action, use the CLI directly: `mcpx scan --format sarif --fail-on high .mcp.json > mcpx.sarif`.

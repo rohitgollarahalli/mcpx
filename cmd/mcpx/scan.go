@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -8,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -250,29 +250,20 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 	return scanExitOK
 }
 
-// writeMarkdownFile writes the Markdown report atomically via a temp file and
-// rename using the same renderer as --format markdown.
+// writeMarkdownFile renders the Markdown report into memory first so a render
+// error never touches path, then writes directly to preserve symlinks and modes.
 func writeMarkdownFile(rep *scan.Report, path string, opts scan.MarkdownOptions) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*") //nolint:gosec // user-specified output path
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer func() { _ = os.Remove(tmp) }() // no-op after a successful rename
+	return writeMarkdownWith(path, func(w io.Writer) error {
+		return rep.WriteMarkdown(w, opts)
+	})
+}
 
-	if err := f.Chmod(0o644); err != nil { //nolint:gosec // report file, not secret
-		_ = f.Close()
+func writeMarkdownWith(path string, render func(io.Writer) error) error {
+	var buf bytes.Buffer
+	if err := render(&buf); err != nil {
 		return err
 	}
-	writeErr := rep.WriteMarkdown(f, opts)
-	closeErr := f.Close()
-	if writeErr != nil {
-		return writeErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(tmp, path) //nolint:gosec // user-specified output path
+	return os.WriteFile(path, buf.Bytes(), 0o644) //nolint:gosec // user-specified output path
 }
 
 // errLine formats a scan.Run error; it can carry config or baseline paths.

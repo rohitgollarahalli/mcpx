@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -133,15 +135,15 @@ func TestWriteScanReportMarkdownOutUnwritableWarnsAndKeepsExitCode(t *testing.T)
 	}
 }
 
-func TestWriteMarkdownFileModeAndCleanup(t *testing.T) {
+func TestWriteMarkdownFileBehavior(t *testing.T) {
 	rep := &scan.Report{
 		Configs: []scan.ConfigFile{{Path: ".mcp.json", Client: "config", Servers: 1}},
 		Servers: []scan.ServerResult{{Server: scan.Server{Name: "ok"}, Tools: []string{"ping"}}},
 	}
 
-	t.Run("preserves 0644 on overwrite", func(t *testing.T) {
+	t.Run("preserves 0600 on overwrite", func(t *testing.T) {
 		mdPath := filepath.Join(t.TempDir(), "scan.md")
-		if err := os.WriteFile(mdPath, []byte("old"), 0o644); err != nil { //nolint:gosec // test fixture
+		if err := os.WriteFile(mdPath, []byte("old"), 0o600); err != nil { //nolint:gosec // test fixture
 			t.Fatal(err)
 		}
 		if err := writeMarkdownFile(rep, mdPath, scan.MarkdownOptions{}); err != nil {
@@ -154,26 +156,59 @@ func TestWriteMarkdownFileModeAndCleanup(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fi.Mode().Perm(); got != 0o644 {
-			t.Errorf("mode = %o, want 644", got)
+		if got := fi.Mode().Perm(); got != 0o600 {
+			t.Errorf("mode = %o, want 600", got)
 		}
 	})
 
-	t.Run("cleans up temp file on rename failure", func(t *testing.T) {
+	t.Run("follows symlink", func(t *testing.T) {
 		dir := t.TempDir()
-		target := filepath.Join(dir, "existing-dir")
-		if err := os.Mkdir(target, 0o755); err != nil { //nolint:gosec // test fixture
+		realPath := filepath.Join(dir, "real.md")
+		linkPath := filepath.Join(dir, "link.md")
+		if err := os.WriteFile(realPath, []byte("old"), 0o600); err != nil { //nolint:gosec // test fixture
 			t.Fatal(err)
 		}
-		if err := writeMarkdownFile(rep, target, scan.MarkdownOptions{}); err == nil {
-			t.Fatal("expected error when target is a directory")
+		if err := os.Symlink(realPath, linkPath); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			t.Fatal(err)
 		}
-		entries, err := os.ReadDir(dir)
+		if err := writeMarkdownFile(rep, linkPath, scan.MarkdownOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Lstat(linkPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(entries) != 1 || entries[0].Name() != "existing-dir" {
-			t.Errorf("unexpected leftover entries in %s: %v", dir, entries)
+		if fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s was replaced instead of following symlink", linkPath)
+		}
+		got, err := os.ReadFile(realPath) //nolint:gosec // test fixture
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(got), "## mcpx scan\n") {
+			t.Errorf("symlink target not updated: %q", got)
+		}
+	})
+
+	t.Run("leaves existing file unchanged on render error", func(t *testing.T) {
+		mdPath := filepath.Join(t.TempDir(), "scan.md")
+		if err := os.WriteFile(mdPath, []byte("original"), 0o600); err != nil { //nolint:gosec // test fixture
+			t.Fatal(err)
+		}
+		wantErr := errors.New("render failed")
+		err := writeMarkdownWith(mdPath, func(io.Writer) error { return wantErr })
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		got, err := os.ReadFile(mdPath) //nolint:gosec // test fixture
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "original" {
+			t.Errorf("file changed on render error: got %q, want %q", got, "original")
 		}
 	})
 }
