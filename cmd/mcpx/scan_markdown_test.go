@@ -212,3 +212,22 @@ func TestWriteMarkdownFileBehavior(t *testing.T) {
 		}
 	})
 }
+
+func TestRunScanMarkdownFlags(t *testing.T) {
+	mdPath := filepath.Join(t.TempDir(), "mcpx.md")
+	var stdout, stderr bytes.Buffer
+	code := runScan([]string{"--demo", "--format", "markdown", "--markdown-out", mdPath, "--min-severity", "critical"}, &stdout, &stderr)
+	if code != scanExitFindings {
+		t.Fatalf("exit = %d, want %d (stderr=%s)", code, scanExitFindings, stderr.String())
+	}
+	got, err := os.ReadFile(mdPath) //nolint:gosec // temp file in test
+	if err != nil {
+		t.Fatalf("read markdown-out: %v", err)
+	}
+	if !bytes.Equal(stdout.Bytes(), got) {
+		t.Errorf("--markdown-out differs from stdout:\nstdout:\n%s\nfile:\n%s", stdout.String(), got)
+	}
+	if !strings.Contains(string(got), "below `--min-severity critical` hidden.") {
+		t.Errorf("expected --min-severity critical note in output:\n%s", got)
+	}
+}

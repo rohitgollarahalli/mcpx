@@ -126,6 +126,8 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 | `--no-agent-files` | off | Do not check agent instruction files (see below) |
 | `--no-color` | off | Disable colored text output |
 
+`--format markdown` wraps untrusted text in code spans and pads backslashes before `|` so table cells cannot split on GitHub (e.g. `a\|b` displays as `a\\|b`).
+
 The scanner only runs the MCP handshake and `tools/list`, and **never calls a tool**. `mcpx scan` starts every stdio server it lists, just as your client would start it, and connects to every http server, to read its tools, so only scan configs you would run anyway.
 
 Server arguments, URLs and the command are masked in the text and JSON output, and in error messages such as a failed connection (and in the target stored in a `--baseline` file; an existing baseline entry is rewritten with the masked target the next time you run the scan): the value of a name that looks secret becomes `REDACTED`, wherever it sits in an argument (`-e GITHUB_TOKEN=...`, `--api-key=...`, `--password ...`, the whole value of an `Authorization`, `Proxy-Authorization` or `Cookie` header, `{"token":"..."}` in a JSON argument (a string, array or object value is masked whole), curl-style `-u user:password` (only when the command is curl, wget, http, https or xh; `--proxy-user` always), `Password=...;` in a connection string), and in a URL the password in `user:password@` (with or without a scheme), every query parameter value and the fragment become `REDACTED`. Host, path and parameter names stay, so you can still tell the servers apart. The same masking is applied to the error messages, to the lines a server writes to stderr or non-JSON stdout (also with `-v`), and to the secret-named env and header values of the server, as a best effort on what the server prints; error text keeps the command, and values shorter than 3 characters are not scrubbed from it. Not masked: a secret in a URL path (`/mcp/<token>/sse`), a bare positional token, an argument whose name gives no hint, a value that starts with a dash after a secret flag (`--token -x`), and a short flag such as `-p` that is also used for ports. `--emit-config` copies arguments and URLs as written, so treat its file like your client config.
@@ -212,7 +214,6 @@ Notes:
   scanned) fails instead of passing as clean.
 - Scanning starts the servers in your config the way your client does, so only
   scan configs you would run anyway.
-- `--format markdown` wraps untrusted text in code spans and pads backslashes before `|` so table cells cannot split on GitHub (e.g. `a\|b` displays as `a\\|b`).
 - Rule ids and fixes are in [docs/scan-rules.md](scan-rules.md).
 
 Without the action, use the CLI directly: `mcpx scan --format sarif --fail-on high .mcp.json > mcpx.sarif`.

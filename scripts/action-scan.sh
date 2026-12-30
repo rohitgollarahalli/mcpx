@@ -7,11 +7,18 @@
 # server that could not be scanned), 130 interrupted.
 #
 # Environment: SCAN_PATHS (space or newline separated, empty = auto-discover),
-# FAIL_ON, SARIF_FILE, BASELINE (optional), GITHUB_OUTPUT (optional).
+# FAIL_ON, SARIF_FILE, BASELINE (optional), GITHUB_OUTPUT (optional),
+# GITHUB_STEP_SUMMARY (optional), RUNNER_TEMP (optional).
 set -u
 
 : "${SARIF_FILE:?SARIF_FILE is required}"
 FAIL_ON="${FAIL_ON:-high}"
+
+md_file=""
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "${RUNNER_TEMP:-}" ]; then
+	md_file="$RUNNER_TEMP/mcpx.md"
+	rm -f "$md_file"
+fi
 
 # Paths come from the workflow, so split on whitespace only; never glob.
 set -f
@@ -19,19 +26,29 @@ set -f
 set -- ${SCAN_PATHS:-}
 set +f
 
-# "--" ends flag parsing, so a path that starts with "-" is never a flag.
-if [ -n "${BASELINE:-}" ]; then
-	if [ $# -gt 0 ]; then
-		mcpx scan --format sarif --fail-on "$FAIL_ON" --baseline "$BASELINE" -- "$@" >"$SARIF_FILE"
+run_scan() {
+	if [ -n "${BASELINE:-}" ] && [ -n "$md_file" ]; then
+		mcpx scan --format sarif --fail-on "$FAIL_ON" --baseline "$BASELINE" --markdown-out "$md_file" "$@"
+	elif [ -n "${BASELINE:-}" ]; then
+		mcpx scan --format sarif --fail-on "$FAIL_ON" --baseline "$BASELINE" "$@"
+	elif [ -n "$md_file" ]; then
+		mcpx scan --format sarif --fail-on "$FAIL_ON" --markdown-out "$md_file" "$@"
 	else
-		mcpx scan --format sarif --fail-on "$FAIL_ON" --baseline "$BASELINE" >"$SARIF_FILE"
+		mcpx scan --format sarif --fail-on "$FAIL_ON" "$@"
 	fi
-elif [ $# -gt 0 ]; then
-	mcpx scan --format sarif --fail-on "$FAIL_ON" -- "$@" >"$SARIF_FILE"
+}
+
+# "--" ends flag parsing, so a path that starts with "-" is never a flag.
+if [ $# -gt 0 ]; then
+	run_scan -- "$@" >"$SARIF_FILE"
 else
-	mcpx scan --format sarif --fail-on "$FAIL_ON" >"$SARIF_FILE"
+	run_scan >"$SARIF_FILE"
 fi
 code=$?
+
+if [ -n "$md_file" ] && [ -s "$md_file" ]; then
+	cat "$md_file" >>"$GITHUB_STEP_SUMMARY"
+fi
 
 if [ -s "$SARIF_FILE" ]; then
 	has_sarif=true

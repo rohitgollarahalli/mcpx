@@ -13,8 +13,9 @@ import (
 )
 
 // writeFakeMcpx puts an `mcpx` on PATH that records its arguments, prints a
-// SARIF stub (unless silent) and exits with code.
-func writeFakeMcpx(t *testing.T, code int, silent bool) (binDir, argsFile string) {
+// SARIF stub (unless silent), writes a Markdown stub when mdFile is set, and
+// exits with code.
+func writeFakeMcpx(t *testing.T, code int, silent bool, mdFile string) (binDir, argsFile string) {
 	t.Helper()
 	binDir = t.TempDir()
 	argsFile = filepath.Join(binDir, "args")
@@ -22,7 +23,10 @@ func writeFakeMcpx(t *testing.T, code int, silent bool) (binDir, argsFile string
 	if !silent {
 		body += "echo '{\"version\":\"2.1.0\"}'\n"
 	}
-	body += "exit " + string(rune('0'+code)) + "\n"
+	if mdFile != "" {
+		body += "echo '## mcpx scan' > '" + mdFile + "'\n"
+	}
+	body += "exit " + strconv.Itoa(code) + "\n"
 	if err := os.WriteFile(filepath.Join(binDir, "mcpx"), []byte(body), 0o700); err != nil { //nolint:gosec // test stub must be executable
 		t.Fatal(err)
 	}
@@ -54,7 +58,7 @@ func TestActionScanScript(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, argsFile := writeFakeMcpx(t, tc.code, tc.silent)
+			bin, argsFile := writeFakeMcpx(t, tc.code, tc.silent, "")
 			dir := t.TempDir()
 			out := filepath.Join(dir, "out")
 			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
@@ -80,6 +84,53 @@ func TestActionScanScript(t *testing.T) {
 			a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
 			if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != tc.wantArgs {
 				t.Errorf("args = %q, want %q", gotArgs, tc.wantArgs)
+			}
+		})
+	}
+}
+
+func TestActionScanScriptSummary(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "action-scan.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []int{0, 1, 2} {
+		t.Run("exit_"+strconv.Itoa(code), func(t *testing.T) {
+			dir := t.TempDir()
+			runnerTemp := t.TempDir()
+			mdFile := filepath.Join(runnerTemp, "mcpx.md")
+			summary := filepath.Join(dir, "summary.md")
+			binDir, argsFile := writeFakeMcpx(t, code, false, mdFile)
+			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"SCAN_PATHS=.mcp.json",
+				"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
+				"RUNNER_TEMP="+runnerTemp,
+				"GITHUB_STEP_SUMMARY="+summary,
+			)
+			err := cmd.Run()
+			got := 0
+			if ee, ok := err.(*exec.ExitError); ok {
+				got = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != code {
+				t.Errorf("exit = %d, want %d", got, code)
+			}
+			a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
+			wantArgs := "scan|--format|sarif|--fail-on|high|--markdown-out|" + mdFile + "|--|.mcp.json"
+			if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != wantArgs {
+				t.Errorf("args = %q, want %q", gotArgs, wantArgs)
+			}
+			sum, err := os.ReadFile(summary) //nolint:gosec // temp file
+			if err != nil {
+				t.Fatalf("read GITHUB_STEP_SUMMARY: %v", err)
+			}
+			if string(sum) != "## mcpx scan\n" {
+				t.Errorf("GITHUB_STEP_SUMMARY = %q, want %q", sum, "## mcpx scan\n")
 			}
 		})
 	}
