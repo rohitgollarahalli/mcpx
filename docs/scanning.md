@@ -206,6 +206,7 @@ jobs:
 | `version` | pinned release | mcpx release to install (checksum verified), such as `v0.5.0`, or `source` to build the action's own commit (needs Go on the runner). |
 | `baseline` | none | Baseline file of tool hashes, to flag changed tools (rug pulls). **Commit the file**: if it is not in the checkout, every run creates a new one, records the tools as they are now, and detects nothing. |
 | `upload-sarif` | `true` | Upload to code scanning. Private repositories need GitHub Code Security; set `false` otherwise. |
+| `job-summary` | `true` | Append a Markdown scan report to the job summary when the installed `mcpx` supports `--markdown-out`. |
 
 Notes:
 

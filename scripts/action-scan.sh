@@ -7,17 +7,21 @@
 # server that could not be scanned), 130 interrupted.
 #
 # Environment: SCAN_PATHS (space or newline separated, empty = auto-discover),
-# FAIL_ON, SARIF_FILE, BASELINE (optional), GITHUB_OUTPUT (optional),
-# GITHUB_STEP_SUMMARY (optional), RUNNER_TEMP (optional).
+# FAIL_ON, SARIF_FILE, BASELINE (optional), JOB_SUMMARY (optional, default
+# true), GITHUB_OUTPUT (optional), GITHUB_STEP_SUMMARY (optional),
+# RUNNER_TEMP (optional).
 set -u
 
 : "${SARIF_FILE:?SARIF_FILE is required}"
 FAIL_ON="${FAIL_ON:-high}"
+JOB_SUMMARY="${JOB_SUMMARY:-true}"
 
 md_file=""
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "${RUNNER_TEMP:-}" ]; then
-	md_file="$RUNNER_TEMP/mcpx.md"
-	rm -f "$md_file"
+if [ "$JOB_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "${RUNNER_TEMP:-}" ]; then
+	if mcpx scan --help 2>&1 | grep -q -- '--markdown-out'; then
+		md_file="$RUNNER_TEMP/mcpx.md"
+		rm -f "$md_file"
+	fi
 fi
 
 # Paths come from the workflow, so split on whitespace only; never glob.

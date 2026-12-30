@@ -12,14 +12,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// writeFakeMcpx puts an `mcpx` on PATH that records its arguments, prints a
-// SARIF stub (unless silent), writes a Markdown stub when mdFile is set, and
-// exits with code.
-func writeFakeMcpx(t *testing.T, code int, silent bool, mdFile string) (binDir, argsFile string) {
+// writeFakeMcpx puts an `mcpx` on PATH that responds to `scan --help`, records
+// its scan arguments, prints a SARIF stub (unless silent), writes a Markdown
+// stub when mdFile is set, and exits with code.
+func writeFakeMcpx(t *testing.T, code int, silent bool, mdFile string, supportsMarkdown bool) (binDir, argsFile string) {
 	t.Helper()
 	binDir = t.TempDir()
 	argsFile = filepath.Join(binDir, "args")
-	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n"
+	helpLine := "  --format string\n"
+	if supportsMarkdown {
+		helpLine += "  --markdown-out string\n"
+	}
+	body := "#!/bin/sh\n" +
+		"if [ \"${1:-}\" = \"scan\" ] && [ \"${2:-}\" = \"--help\" ]; then\n" +
+		"  printf '%s' '" + helpLine + "' >&2\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"printf '%s\\n' \"$@\" > '" + argsFile + "'\n"
 	if !silent {
 		body += "echo '{\"version\":\"2.1.0\"}'\n"
 	}
@@ -58,7 +67,7 @@ func TestActionScanScript(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			bin, argsFile := writeFakeMcpx(t, tc.code, tc.silent, "")
+			bin, argsFile := writeFakeMcpx(t, tc.code, tc.silent, "", false)
 			dir := t.TempDir()
 			out := filepath.Join(dir, "out")
 			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
@@ -66,7 +75,8 @@ func TestActionScanScript(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(dir, "a.json"), nil, 0o600) // the glob test must not expand to this
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
 				"SCAN_PATHS="+tc.paths, "BASELINE="+tc.baseline, "FAIL_ON="+tc.failOn,
-				"SARIF_FILE="+filepath.Join(dir, "r.sarif"), "GITHUB_OUTPUT="+out)
+				"SARIF_FILE="+filepath.Join(dir, "r.sarif"), "GITHUB_OUTPUT="+out,
+				"GITHUB_STEP_SUMMARY=", "RUNNER_TEMP=", "JOB_SUMMARY=")
 			err := cmd.Run()
 			got := 0
 			if ee, ok := err.(*exec.ExitError); ok {
@@ -100,7 +110,10 @@ func TestActionScanScriptSummary(t *testing.T) {
 			runnerTemp := t.TempDir()
 			mdFile := filepath.Join(runnerTemp, "mcpx.md")
 			summary := filepath.Join(dir, "summary.md")
-			binDir, argsFile := writeFakeMcpx(t, code, false, mdFile)
+			if err := os.WriteFile(summary, []byte("prior\n"), 0o600); err != nil { //nolint:gosec // test fixture
+				t.Fatal(err)
+			}
+			binDir, argsFile := writeFakeMcpx(t, code, false, mdFile, true)
 			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(),
@@ -109,6 +122,7 @@ func TestActionScanScriptSummary(t *testing.T) {
 				"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
 				"RUNNER_TEMP="+runnerTemp,
 				"GITHUB_STEP_SUMMARY="+summary,
+				"JOB_SUMMARY=true",
 			)
 			err := cmd.Run()
 			got := 0
@@ -129,8 +143,85 @@ func TestActionScanScriptSummary(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read GITHUB_STEP_SUMMARY: %v", err)
 			}
-			if string(sum) != "## mcpx scan\n" {
-				t.Errorf("GITHUB_STEP_SUMMARY = %q, want %q", sum, "## mcpx scan\n")
+			if string(sum) != "prior\n## mcpx scan\n" {
+				t.Errorf("GITHUB_STEP_SUMMARY = %q, want %q", sum, "prior\n## mcpx scan\n")
+			}
+		})
+	}
+
+	t.Run("baseline_and_stale_file_cleared", func(t *testing.T) {
+		dir := t.TempDir()
+		runnerTemp := t.TempDir()
+		mdFile := filepath.Join(runnerTemp, "mcpx.md")
+		summary := filepath.Join(dir, "summary.md")
+		if err := os.WriteFile(mdFile, []byte("stale\n"), 0o600); err != nil { //nolint:gosec // test fixture
+			t.Fatal(err)
+		}
+		// mdFile argument is "" so the fake mcpx does not rewrite mcpx.md;
+		// verifying the stale file is removed and not appended.
+		binDir, argsFile := writeFakeMcpx(t, 0, false, "", true)
+		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"SCAN_PATHS=.mcp.json",
+			"BASELINE=bl.json",
+			"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
+			"RUNNER_TEMP="+runnerTemp,
+			"GITHUB_STEP_SUMMARY="+summary,
+			"JOB_SUMMARY=true",
+		)
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
+		wantArgs := "scan|--format|sarif|--fail-on|high|--baseline|bl.json|--markdown-out|" + mdFile + "|--|.mcp.json"
+		if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != wantArgs {
+			t.Errorf("args = %q, want %q", gotArgs, wantArgs)
+		}
+		if _, err := os.Stat(summary); !os.IsNotExist(err) {
+			t.Errorf("expected stale markdown file not to be appended to summary, stat err = %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name       string
+		jobSummary string
+		runnerTemp string
+		supportsMD bool
+	}{
+		{"unsupported_binary", "true", "set", false},
+		{"job_summary_false", "false", "set", true},
+		{"no_runner_temp", "true", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			runnerTemp := ""
+			if tc.runnerTemp != "" {
+				runnerTemp = t.TempDir()
+			}
+			summary := filepath.Join(dir, "summary.md")
+			binDir, argsFile := writeFakeMcpx(t, 0, false, "", tc.supportsMD)
+			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"SCAN_PATHS=.mcp.json",
+				"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
+				"RUNNER_TEMP="+runnerTemp,
+				"GITHUB_STEP_SUMMARY="+summary,
+				"JOB_SUMMARY="+tc.jobSummary,
+			)
+			if err := cmd.Run(); err != nil {
+				t.Fatal(err)
+			}
+			a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
+			wantArgs := "scan|--format|sarif|--fail-on|high|--|.mcp.json"
+			if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != wantArgs {
+				t.Errorf("args = %q, want %q", gotArgs, wantArgs)
+			}
+			if _, err := os.Stat(summary); !os.IsNotExist(err) {
+				t.Errorf("expected no summary file, stat err = %v", err)
 			}
 		})
 	}
@@ -162,7 +253,7 @@ func TestActionYAML(t *testing.T) {
 	if a.Name == "" || a.Runs.Using != "composite" {
 		t.Fatalf("name/using: %q %q", a.Name, a.Runs.Using)
 	}
-	for _, in := range []string{"paths", "fail-on", "version", "upload-sarif", "baseline"} {
+	for _, in := range []string{"paths", "fail-on", "version", "upload-sarif", "job-summary", "baseline"} {
 		if a.Inputs[in]["description"] == nil {
 			t.Errorf("input %q missing or undocumented", in)
 		}

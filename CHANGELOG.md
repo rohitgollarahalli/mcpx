@@ -18,6 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The GitHub Action now appends the Markdown scan report to `$GITHUB_STEP_SUMMARY` when the installed `mcpx` supports `--markdown-out` (skipping it on older releases without the flag). Set `job-summary: false` to turn it off (#215).
+
 - `mcpx scan --format markdown` renders findings as GitHub-Flavored Markdown (untrusted text is wrapped in code spans with escaped pipes so GitHub leaves it literal; INFO findings fold into `<details>`). `--markdown-out <path>` writes the same Markdown report to a file alongside any stdout format without running a second scan; write errors warn on stderr and leave the exit code unchanged (#215).
 
 - Warn at startup and on reload when `cors.allowed_origins` is set while `cors.enabled` is not `true` (#219).
