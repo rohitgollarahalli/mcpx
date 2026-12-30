@@ -83,7 +83,7 @@ mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning (also text, 
 mcpx scan --fail-on medium                   # CI gate: exit 1 at or above this severity
 ```
 
-A GitHub Action runs the scan in CI and posts results to code scanning and the job summary ([Scanning](docs/scanning.md#scan-your-mcp-configs-in-ci)).
+A GitHub Action runs the scan in CI and posts results to code scanning and the job summary ([Scanning](docs/scanning.md#scan-your-mcp-configs-in-ci); the summary needs a release after v0.5.0 or `version: source`).
 
 ## Gateway: what to do about findings
 

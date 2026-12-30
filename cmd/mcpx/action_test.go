@@ -19,9 +19,9 @@ func writeFakeMcpx(t *testing.T, code int, silent bool, mdFile string, supportsM
 	t.Helper()
 	binDir = t.TempDir()
 	argsFile = filepath.Join(binDir, "args")
-	helpLine := "  --format string\n"
+	helpLine := "  -format string\n"
 	if supportsMarkdown {
-		helpLine += "  --markdown-out string\n"
+		helpLine += "  -markdown-out string\n"
 	}
 	body := "#!/bin/sh\n" +
 		"if [ \"${1:-}\" = \"scan\" ] && [ \"${2:-}\" = \"--help\" ]; then\n" +
@@ -119,6 +119,8 @@ func TestActionScanScriptSummary(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"PATH="+binDir+":"+os.Getenv("PATH"),
 				"SCAN_PATHS=.mcp.json",
+				"BASELINE=",
+				"FAIL_ON=",
 				"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
 				"RUNNER_TEMP="+runnerTemp,
 				"GITHUB_STEP_SUMMARY="+summary,
@@ -166,6 +168,7 @@ func TestActionScanScriptSummary(t *testing.T) {
 			"PATH="+binDir+":"+os.Getenv("PATH"),
 			"SCAN_PATHS=.mcp.json",
 			"BASELINE=bl.json",
+			"FAIL_ON=",
 			"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
 			"RUNNER_TEMP="+runnerTemp,
 			"GITHUB_STEP_SUMMARY="+summary,
@@ -207,6 +210,8 @@ func TestActionScanScriptSummary(t *testing.T) {
 			cmd.Env = append(os.Environ(),
 				"PATH="+binDir+":"+os.Getenv("PATH"),
 				"SCAN_PATHS=.mcp.json",
+				"BASELINE=",
+				"FAIL_ON=",
 				"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
 				"RUNNER_TEMP="+runnerTemp,
 				"GITHUB_STEP_SUMMARY="+summary,
@@ -225,6 +230,57 @@ func TestActionScanScriptSummary(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("real_scan_help_output", func(t *testing.T) {
+		dir := t.TempDir()
+		realBin := filepath.Join(dir, "mcpx-real")
+		build := exec.Command("go", "build", "-o", realBin, ".") //nolint:gosec // builds current package in test
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build mcpx: %v\n%s", err, out)
+		}
+		binDir := t.TempDir()
+		runnerTemp := t.TempDir()
+		mdFile := filepath.Join(runnerTemp, "mcpx.md")
+		summary := filepath.Join(dir, "summary.md")
+		argsFile := filepath.Join(binDir, "args")
+		wrapper := "#!/bin/sh\n" +
+			"if [ \"${1:-}\" = \"scan\" ] && [ \"${2:-}\" = \"--help\" ]; then\n" +
+			"  exec '" + realBin + "' scan --help\n" +
+			"fi\n" +
+			"printf '%s\\n' \"$@\" > '" + argsFile + "'\n" +
+			"echo '{\"version\":\"2.1.0\"}'\n" +
+			"echo '## mcpx scan' > '" + mdFile + "'\n"
+		if err := os.WriteFile(filepath.Join(binDir, "mcpx"), []byte(wrapper), 0o700); err != nil { //nolint:gosec // test stub must be executable
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"SCAN_PATHS=.mcp.json",
+			"BASELINE=",
+			"FAIL_ON=",
+			"SARIF_FILE="+filepath.Join(dir, "r.sarif"),
+			"RUNNER_TEMP="+runnerTemp,
+			"GITHUB_STEP_SUMMARY="+summary,
+			"JOB_SUMMARY=true",
+		)
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
+		wantArgs := "scan|--format|sarif|--fail-on|high|--markdown-out|" + mdFile + "|--|.mcp.json"
+		if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != wantArgs {
+			t.Errorf("args = %q, want %q", gotArgs, wantArgs)
+		}
+		sum, err := os.ReadFile(summary) //nolint:gosec // temp file
+		if err != nil {
+			t.Fatalf("read GITHUB_STEP_SUMMARY: %v", err)
+		}
+		if string(sum) != "## mcpx scan\n" {
+			t.Errorf("GITHUB_STEP_SUMMARY = %q, want %q", sum, "## mcpx scan\n")
+		}
+	})
 }
 
 // TestActionYAML checks action.yml structure and that every third-party
@@ -241,9 +297,11 @@ func TestActionYAML(t *testing.T) {
 		Runs   struct {
 			Using string `yaml:"using"`
 			Steps []struct {
-				Uses  string `yaml:"uses"`
-				Shell string `yaml:"shell"`
-				Run   string `yaml:"run"`
+				ID    string            `yaml:"id"`
+				Uses  string            `yaml:"uses"`
+				Shell string            `yaml:"shell"`
+				Env   map[string]string `yaml:"env"`
+				Run   string            `yaml:"run"`
 			} `yaml:"steps"`
 		} `yaml:"runs"`
 	}
@@ -261,9 +319,19 @@ func TestActionYAML(t *testing.T) {
 	if a.Inputs["fail-on"]["default"] != "high" {
 		t.Errorf("fail-on default = %v, want high (the CLI default)", a.Inputs["fail-on"]["default"])
 	}
+	if a.Inputs["job-summary"]["default"] != "true" {
+		t.Errorf("job-summary default = %v, want true", a.Inputs["job-summary"]["default"])
+	}
 	sha := regexp.MustCompile(`^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$`)
 	uploads := 0
+	foundScan := false
 	for _, s := range a.Runs.Steps {
+		if s.ID == "scan" {
+			foundScan = true
+			if s.Env["JOB_SUMMARY"] != "${{ inputs.job-summary }}" {
+				t.Errorf("scan step JOB_SUMMARY = %q, want ${{ inputs.job-summary }}", s.Env["JOB_SUMMARY"])
+			}
+		}
 		if s.Uses != "" {
 			if !sha.MatchString(s.Uses) {
 				t.Errorf("action %q is not pinned to a commit SHA", s.Uses)
@@ -278,6 +346,9 @@ func TestActionYAML(t *testing.T) {
 		if strings.Contains(s.Run, "${{") {
 			t.Errorf("expression interpolated into run script (script injection risk): %q", s.Run)
 		}
+	}
+	if !foundScan {
+		t.Error("want a step with id: scan")
 	}
 	if uploads != 1 {
 		t.Errorf("want exactly one upload-sarif step, got %d", uploads)

@@ -206,7 +206,7 @@ jobs:
 | `version` | pinned release | mcpx release to install (checksum verified), such as `v0.5.0`, or `source` to build the action's own commit (needs Go on the runner). |
 | `baseline` | none | Baseline file of tool hashes, to flag changed tools (rug pulls). **Commit the file**: if it is not in the checkout, every run creates a new one, records the tools as they are now, and detects nothing. |
 | `upload-sarif` | `true` | Upload to code scanning. Private repositories need GitHub Code Security; set `false` otherwise. |
-| `job-summary` | `true` | Append a Markdown scan report to the job summary when the installed `mcpx` supports `--markdown-out`. |
+| `job-summary` | `true` | Append a Markdown scan report to the job summary when the installed `mcpx` supports `--markdown-out` (needs a release after v0.5.0 or `version: source`). |
 
 Notes:
 
@@ -215,6 +215,9 @@ Notes:
   scanned) fails instead of passing as clean.
 - Scanning starts the servers in your config the way your client does, so only
   scan configs you would run anyway.
+- The job summary includes finding evidence and server stderr and is visible to
+  anyone who can see the run; set `job-summary: false` if your servers are chatty
+  or might print sensitive text.
 - Rule ids and fixes are in [docs/scan-rules.md](scan-rules.md).
 
 Without the action, use the CLI directly: `mcpx scan --format sarif --fail-on high .mcp.json > mcpx.sarif`.

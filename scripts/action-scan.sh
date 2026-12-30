@@ -18,7 +18,7 @@ JOB_SUMMARY="${JOB_SUMMARY:-true}"
 
 md_file=""
 if [ "$JOB_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "${RUNNER_TEMP:-}" ]; then
-	if mcpx scan --help 2>&1 | grep -q -- '--markdown-out'; then
+	if mcpx scan --help 2>&1 | grep -q -- '-markdown-out'; then
 		md_file="$RUNNER_TEMP/mcpx.md"
 		rm -f "$md_file"
 	fi
