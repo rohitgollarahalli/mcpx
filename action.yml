@@ -1,5 +1,5 @@
 name: mcpx scan
-description: Scan MCP server configs for tool poisoning, prompt injection, hidden Unicode and rug pulls, and show the findings in GitHub code scanning.
+description: Scan MCP server configs for tool poisoning, prompt injection, hidden Unicode and rug pulls, and show the findings in GitHub code scanning and the job summary.
 author: rohitgollarahalli
 branding:
   icon: shield
@@ -24,6 +24,10 @@ inputs:
     default: ""
   upload-sarif:
     description: Upload the SARIF report to GitHub code scanning. Needs the security-events write permission; private repositories need GitHub Code Security.
+    required: false
+    default: "true"
+  job-summary:
+    description: Append a Markdown scan report to the GitHub Actions job summary when the installed mcpx supports --markdown-out.
     required: false
     default: "true"
   category:
@@ -59,6 +63,7 @@ runs:
         SCAN_PATHS: ${{ inputs.paths }}
         FAIL_ON: ${{ inputs.fail-on }}
         BASELINE: ${{ inputs.baseline }}
+        JOB_SUMMARY: ${{ inputs.job-summary }}
         SARIF_FILE: ${{ runner.temp }}/mcpx.sarif
         ACTION_PATH: ${{ github.action_path }}
       run: |

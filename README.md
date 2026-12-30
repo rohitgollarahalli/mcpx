@@ -83,7 +83,7 @@ mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning (also text, 
 mcpx scan --fail-on medium                   # CI gate: exit 1 at or above this severity
 ```
 
-A GitHub Action runs the scan in CI ([Scanning](docs/scanning.md#scan-your-mcp-configs-in-ci)).
+A GitHub Action runs the scan in CI and posts results to code scanning and the job summary ([Scanning](docs/scanning.md#scan-your-mcp-configs-in-ci); the summary needs a release after v0.5.0 or `version: source`).
 
 ## Gateway: what to do about findings
 
@@ -98,7 +98,7 @@ Setup from scratch: [Running the gateway](docs/gateway.md).
 
 ## Features
 
-- Scanner: 18 rules, text, JSON and SARIF output, exit codes for CI, `--baseline` to catch tools that change after you approved them.
+- Scanner: 18 rules, text, JSON, SARIF and Markdown output, exit codes for CI, `--baseline` to catch tools that change after you approved them.
 - Auth: token, API key or OAuth 2.1 JWT.
 - Policy: allow and deny lists per server, per client and per argument.
 - Tool pinning: notices when a server quietly changes an approved tool.
