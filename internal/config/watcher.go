@@ -207,7 +207,7 @@ func hashSnapshot(path string) (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read-only; a close error changes nothing
 	fi, err := f.Stat()
 	if err != nil {
 		return snapshot{}, err
