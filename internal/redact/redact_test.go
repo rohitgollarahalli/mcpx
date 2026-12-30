@@ -381,6 +381,8 @@ func TestOrdinaryTextUnchanged(t *testing.T) {
 		"dial http://localhost:8080: connection refused; mail ops@example.com",
 		"http://[::1]:8080 a@b.com",
 		"http://[::1]:8080, a@b.com",
+		"http://[2001:db8::1]:8080 a@b.com",
+		"dial http://[fe80::1]:9 a@b.com",
 		"http://localhost:8080. Contact a@b.com",
 		"http://localhost:8080; a@b.com",
 		"(http://localhost:8080) a@b.com",
