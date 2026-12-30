@@ -165,8 +165,8 @@ Findings in these files count toward `--fail-on` and the exit code like any othe
 
 Add `.github/workflows/mcpx-scan.yml` to your repository (also kept, and
 linted, as [examples/ci/mcpx-scan.yml](https://github.com/rohitgollarahalli/mcpx/blob/main/examples/ci/mcpx-scan.yml)). Findings show
-up in the Security tab (code scanning), and the job fails when a finding is at
-or above `fail-on`.
+up in the Security tab (code scanning) and the job summary, and the job fails
+when a finding is at or above `fail-on`.
 
 ```yaml
 name: mcpx scan
