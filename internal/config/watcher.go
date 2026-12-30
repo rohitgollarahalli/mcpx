@@ -21,9 +21,10 @@ const defaultWatchInterval = 2 * time.Second
 // with a freshly validated Config each time the file changes on disk.
 // A changed file (by modification time, size or content hash) is loaded
 // only after all three have stayed the same for about one interval, so a
-// reload follows a save by one to two intervals. Only regular files are
-// hashed; a named pipe or device is compared by size and modification time. A file that keeps changing more often
-// than that is not loaded until it stops (SIGHUP still reloads it).
+// reload follows a save by one to two intervals. A file that keeps
+// changing more often than once per interval is not loaded until it stops
+// (SIGHUP still reloads it). Only regular files are hashed; a named pipe
+// or device is compared by size and modification time.
 //
 // Polling is used (instead of fsnotify) to preserve mcpx's zero-dependency
 // promise. The default interval is 2 seconds when interval <= 0.
