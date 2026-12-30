@@ -441,7 +441,7 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 	// reloads, so /health and mcpx_uptime_seconds agree (#298).
 	checker := health.NewChecker(healthServers, version, mc.StartTime())
 
-	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Body limit -> Per-tool rate limit -> Gateway.
+	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Body limit -> Concurrency tracking -> Per-tool rate limit -> Gateway.
 	var handler http.Handler
 	if gw != nil {
 		handler = gw
@@ -453,15 +453,19 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 
 	// Rate limiting is split around the body cap: the global limit runs first
 	// and never reads the body, so a throttled request costs no body read (and
-	// an oversized one still costs a token); the per-tool limit needs the
-	// parsed body, so it runs after the cap. gw is nil when the gateway failed
-	// to build, and then no body is read at all.
+	// an oversized one still costs a token). Concurrency tracking classifies
+	// the bounded body before admission, then the per-tool limit reads it.
+	// gw is nil when the gateway failed to build; then no body is read at all.
 	var rl *ratelimit.Limiter
 	if cfg.RateLimit != nil && cfg.RateLimit.Enabled {
 		rl = limiters.For(*cfg.RateLimit)
 		handler = rl.PerTool()(handler)
 	}
 	if gw != nil {
+		// Track calls even while enforcement is off, so enabling a cap on
+		// reload includes active requests. Uploads and control messages do
+		// not occupy slots needed by running calls.
+		handler = limiters.InFlight(cfg.RateLimit)(handler)
 		handler = gw.LimitRequestBody(handler)
 	}
 	if rl != nil {

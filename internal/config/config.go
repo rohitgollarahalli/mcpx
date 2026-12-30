@@ -846,12 +846,13 @@ type AuditConfig struct {
 
 // RateLimitConfig defines rate limiting settings.
 type RateLimitConfig struct {
-	Enabled   bool    `yaml:"enabled"`
-	RPS       float64 `yaml:"rps"`
-	Burst     int     `yaml:"burst"`
-	PerTool   bool    `yaml:"per_tool"`
-	ToolRPS   float64 `yaml:"tool_rps"`
-	ToolBurst int     `yaml:"tool_burst"`
+	Enabled     bool    `yaml:"enabled"`
+	RPS         float64 `yaml:"rps"`
+	Burst       int     `yaml:"burst"`
+	MaxInFlight int     `yaml:"max_in_flight"` // 0 disables the concurrency cap
+	PerTool     bool    `yaml:"per_tool"`
+	ToolRPS     float64 `yaml:"tool_rps"`
+	ToolBurst   int     `yaml:"tool_burst"`
 }
 
 // CORSConfig defines CORS settings for browser-based MCP clients.
@@ -1173,6 +1174,9 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.RateLimit != nil && c.RateLimit.MaxInFlight < 0 {
+		return fmt.Errorf("rate_limit.max_in_flight must not be negative (got %d)", c.RateLimit.MaxInFlight)
+	}
 	if c.RateLimit != nil && c.RateLimit.Enabled {
 		// NaN and infinity are checked first: NaN fails no <= comparison,
 		// so it would slip past the positive check below, and infinity is

@@ -117,7 +117,16 @@ A stdio server has no URL to probe, so `/health` reports the state of its child 
 
 ## Audit Logging
 
-Every request that reaches the gateway is logged as one JSON object with the server name, method, tool name, authenticated client, client IP, policy decision (`allowed`, with a `reason` when denied), cache outcome, status code and latency. A tool name, JSON-RPC method, reason, path or HTTP method longer than 128, 128, 512, 512 or 32 bytes is cut so that the value is at most that long, ending in `...` (on a character boundary). An entry also carries `path` when the request went to a sub-path of the server's URL, and `http_method` when it was not a JSON-RPC message. With `inspection.dlp` on, an entry that had findings also carries `dlp`, a count per rule id (`"dlp":{"aws_access_key_id":1}`); the matched text is never logged. Requests rejected earlier in the chain are not audited: an authentication failure (`401`) or a rate-limit rejection (`429`) shows up only in the metrics (`mcpx_auth_failures_total`, `mcpx_rate_limit_hits_total`). Every response carries an `X-Request-ID` for correlation. All gateway-generated errors share one JSON envelope, `{"error":{"code":...,"message":...}}`, or a JSON-RPC error when the request carried a parseable message.
+Every request that reaches the gateway is logged as one JSON object with the server name, method, tool name, authenticated client, client IP, policy decision (`allowed`, with a `reason` when denied), cache outcome, status code and latency. A tool name, JSON-RPC method, reason, path or HTTP method longer than 128, 128, 512, 512 or 32 bytes is cut so that the value is at most that long, ending in `...` (on a character boundary). An entry also carries `path` when the request went to a sub-path of the server's URL, and `http_method` when it was not a JSON-RPC message. With `inspection.dlp` on, an entry that had findings also carries `dlp`, a count per rule id (`"dlp":{"aws_access_key_id":1}`); the matched text is never logged. Requests rejected earlier in the chain are not audited: an authentication failure (`401`) or a rate-limit rejection (`429`) shows up only in the metrics (`mcpx_auth_failures_total`, `mcpx_rate_limit_hits_total`). A GET-body rejection (`400`) also happens before the gateway and is not audited. Every response carries an `X-Request-ID` for correlation.
+
+All gateway-generated errors use either the plain JSON
+envelope `{"error":{"code":...,"message":...}}` or a
+JSON-RPC error. Refusals before body reading, including
+authentication and global token-bucket rate limiting,
+use the plain envelope. Concurrency-limit rejections
+(`429`) and GET-with-body rejections (`400`) also use
+the plain envelope, even though the bounded request
+body has already been read.
 
 ```yaml
 audit:

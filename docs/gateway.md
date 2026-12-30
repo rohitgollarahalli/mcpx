@@ -10,7 +10,7 @@ mcpx is a gateway that sits in front of your MCP servers and closes that gap:
 
 - **Auth:** only clients with a valid token, API key or OAuth 2.1 JWT get in.
 - **Policy:** you decide which tools each client may call, and with which arguments.
-- **Rate limiting:** global and per-tool limits on calls.
+- **Rate limiting:** global and per-tool request rates, plus an optional global concurrency cap.
 - **Audit and metrics:** a JSON log of who called what and whether it was allowed, plus Prometheus metrics and OpenTelemetry traces.
 - **Tool integrity:** mcpx notices when a server quietly changes a tool you already approved (a "rug pull").
 
@@ -131,7 +131,7 @@ No Go? `docker compose up --build` starts the same demo, with the mock and gatew
 | Per-client policies | Each caller gets an identity and a narrower policy | [Policy](policy.md#per-client-policies) |
 | Tool integrity pinning | Hashes each tool's full schema and flags or drops changes | [Policy](policy.md#tool-integrity-pinning) |
 | Secret and PII detection | Opt-in: finds known token formats, private keys and checksummed numbers in tool arguments and results; block, redact or warn | [Configuration](configuration.md#secret-and-pii-detection) |
-| Rate limiting | Global and per-tool token buckets | [Configuration](configuration.md#rate-limiting) |
+| Rate limiting | Global and per-tool token buckets, plus an optional global concurrency cap | [Configuration](configuration.md#rate-limiting) |
 | Circuit breaker | Fails fast with `503` when a backend keeps failing | [Configuration](configuration.md#circuit-breaker) |
 | Response caching | Opt-in per tool, never caches errors or anything a client may not call | [Configuration](configuration.md#response-caching) |
 | Streaming | Streamable HTTP (SSE) passes through unbuffered | [Transports](transports.md#streaming-sse) |

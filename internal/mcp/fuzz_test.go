@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 )
@@ -17,7 +18,17 @@ func FuzzParseRequest(f *testing.F) {
 	f.Add([]byte(`[{"jsonrpc":"2.0","id":"a","method":"ping"}]`))
 	f.Add([]byte(`{"id":12345678901234567890,"method":"tools/list"}`))
 	f.Add([]byte(``))
+	f.Add([]byte(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"example"}}`))
+	f.Add([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}`))
+	f.Add([]byte(`{"jsonrpc":"2.0","id":1,"result":{"method":"tools/call","id":2}}`))
+	f.Add([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"invalid params"}}`))
+	f.Add([]byte(`[{"jsonrpc":"2.0","id":1,"result":{}},{"jsonrpc":"2.0","method":"tools/call"}]`))
+	f.Add([]byte(`{"jsonrpc":"2.0","method":"Notifications/cancelled"}`))
+	f.Add([]byte(`{"jsonrpc":"2.0","method":"notifications/progress","method":"notifications/cancelled"}`))
+	f.Add([]byte("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"\xff\"}"))
+	f.Add([]byte(`[]`))
 	f.Fuzz(func(t *testing.T, data []byte) {
+		checkInFlightClassification(t, data)
 		req, err := ParseRequest(data)
 		if err != nil && req != nil {
 			t.Fatalf("ParseRequest returned both a request and an error for %q", data)
@@ -41,6 +52,54 @@ func FuzzParseRequest(f *testing.F) {
 		}
 		_ = RawID(data)
 	})
+}
+
+// Exercise classification before ParseRequest's early returns so malformed
+// inputs, responses and batches receive fuzz coverage too. The generated
+// envelopes have fixed semantics; arbitrary input is payload, never an oracle.
+func checkInFlightClassification(t *testing.T, data []byte) {
+	t.Helper()
+	before := bytes.Clone(data)
+	want := RequiresInFlightSlot(data)
+	if !bytes.Equal(data, before) {
+		t.Fatal("classification modified the input body")
+	}
+	padded := append([]byte(" \t"), data...)
+	padded = append(padded, '\r', '\n')
+	if RequiresInFlightSlot(padded) != want {
+		t.Fatal("JSON whitespace changed classification")
+	}
+
+	params := map[string]any{"name": "example", "arguments": map[string]any{"data": string(data)}}
+	call := map[string]any{"jsonrpc": "2.0", "method": "tools/call", "params": params}
+	request := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+	// Include a request-looking object in control payloads to catch a
+	// classifier that searches recursively instead of judging the envelope.
+	payload := map[string]any{"data": string(data), "request": call}
+	notification := map[string]any{"jsonrpc": "2.0", "method": "notifications/custom", "params": payload}
+	response := map[string]any{"jsonrpc": "2.0", "id": 1, "result": payload}
+	errorResponse := map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]any{"code": -32602, "message": "invalid params", "data": payload}}
+	for _, tc := range []struct {
+		name    string
+		message any
+		want    bool
+	}{
+		{"request", request, true},
+		{"idless call", call, true},
+		{"notification", notification, false},
+		{"result response", response, false},
+		{"error response", errorResponse, false},
+		{"batch with idless call", []any{response, notification, call}, true},
+		{"control-only batch", []any{response, notification, errorResponse}, false},
+	} {
+		body, err := json.Marshal(tc.message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := RequiresInFlightSlot(body); got != tc.want {
+			t.Fatalf("%s: RequiresInFlightSlot() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func FuzzParseToolsListResult(f *testing.F) {

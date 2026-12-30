@@ -823,6 +823,41 @@ rate_limit:
 	}
 }
 
+func TestRateLimitMaxInFlight(t *testing.T) {
+	for _, enabled := range []string{"true", "false"} {
+		t.Run("enabled="+enabled, func(t *testing.T) {
+			base := "servers:\n  - name: test\n    url: http://localhost:3001\nrate_limit:\n  enabled: " + enabled + "\n  rps: 100\n  burst: 20\n"
+			for _, tc := range []struct {
+				name    string
+				setting string
+				want    int
+				wantErr string
+			}{
+				{name: "omitted"},
+				{name: "zero", setting: "  max_in_flight: 0\n"},
+				{name: "positive", setting: "  max_in_flight: 3\n", want: 3},
+				{name: "negative", setting: "  max_in_flight: -1\n", wantErr: "rate_limit.max_in_flight must not be negative (got -1)"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					cfg, err := loadFromStringErr(base + tc.setting)
+					if tc.wantErr != "" {
+						if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+							t.Fatalf("error = %v, want %q", err, tc.wantErr)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := cfg.RateLimit.MaxInFlight; got != tc.want {
+						t.Errorf("MaxInFlight = %d, want %d", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestCORSConfig(t *testing.T) {
 	yaml := `
 servers:

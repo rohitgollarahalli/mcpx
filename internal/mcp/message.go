@@ -271,6 +271,98 @@ func ParseRequest(data []byte) (*Request, error) {
 	return &req, nil
 }
 
+// RequiresInFlightSlot reports whether the body requires a concurrency
+// slot. Empty bodies, clear id-less notifications/ messages and responses
+// are exempt. Other methods count even without an id.
+// Ambiguous or invalid messages are counted conservatively.
+// A batch containing any non-exempt message takes one slot,
+// without adding support for batch execution.
+func RequiresInFlightSlot(body []byte) bool {
+	body = bytes.Trim(body, " \t\r\n")
+
+	if len(body) == 0 {
+		return false
+	}
+
+	if !utf8.Valid(body) {
+		return true
+	}
+
+	if body[0] == '[' {
+		var messages []json.RawMessage
+
+		if err := json.Unmarshal(body, &messages); err != nil ||
+			len(messages) == 0 {
+			return true
+		}
+
+		for _, message := range messages {
+			if !isExemptMessage(message) {
+				return true
+			}
+		}
+
+		return false
+	}
+
+	return !isExemptMessage(body)
+}
+
+// isExemptMessage reports whether a JSON-RPC message is clearly an id-less
+// notifications/ message or a response that needs no concurrency slot.
+func isExemptMessage(body []byte) bool {
+	body = bytes.Trim(body, " \t\r\n")
+
+	if len(body) == 0 || body[0] != '{' {
+		return false
+	}
+
+	var msg struct {
+		JSONRPC string          `json:"jsonrpc"`
+		Method  json.RawMessage `json:"method"`
+		ID      json.RawMessage `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+
+	if err := json.Unmarshal(body, &msg); err != nil ||
+		msg.JSONRPC != "2.0" {
+		return false
+	}
+
+	if CheckExactKeys(body,
+		"jsonrpc", "method", "id",
+		"params", "result", "error",
+	) != nil {
+		return false
+	}
+
+	// Only the notifications/ namespace can be exempt without an id.
+	// Other methods must count even when a client leaves out the id.
+	if len(msg.Method) > 0 {
+		var method string
+
+		return len(msg.ID) == 0 &&
+			len(msg.Result) == 0 &&
+			len(msg.Error) == 0 &&
+			json.Unmarshal(msg.Method, &method) == nil &&
+			ValidMethod(method) &&
+			strings.HasPrefix(method, "notifications/")
+	}
+
+	// A response has a string or numeric id and
+	// exactly one of result or error.
+	id := bytes.TrimSpace(msg.ID)
+
+	hasResponseID := len(id) > 0 &&
+		(id[0] == '"' ||
+			id[0] == '-' ||
+			(id[0] >= '0' && id[0] <= '9'))
+
+	return hasResponseID &&
+		(len(msg.Result) > 0) != (len(msg.Error) > 0)
+}
+
 // RawID returns the id field of a JSON-RPC message as raw bytes, or nil when
 // the message has none (a notification) or does not parse. Unlike Request.ID
 // this preserves the id exactly as sent: decoding into an any would turn a

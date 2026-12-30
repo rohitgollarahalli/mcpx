@@ -20,6 +20,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The GitHub Action now appends the Markdown scan report to `$GITHUB_STEP_SUMMARY` when the installed `mcpx` supports `--markdown-out` (skipping it on older releases without the flag). Set `job-summary: false` to turn it off (#215).
 
+- `rate_limit.max_in_flight` adds an optional global cap on active JSON-RPC calls (0 or unset = off), with admission after the bounded body is read and immediate `429` rejection when full. Responses, id-less `notifications/` messages and bodyless GET/DELETE messages take no slot; other methods count even without an ID. Streamed POST calls hold a slot until they end. Active counts survive reloads, including requests admitted while rate limiting was disabled (#340).
+
 - `mcpx scan --format markdown` renders findings as GitHub-Flavored Markdown (untrusted text is wrapped in code spans with escaped pipes so GitHub leaves it literal; INFO findings fold into `<details>`). `--markdown-out <path>` writes the same Markdown report to a file alongside any stdout format without running a second scan; write errors warn on stderr and leave the exit code unchanged (#215).
 
 - Warn at startup and on reload when `cors.allowed_origins` is set while `cors.enabled` is not `true` (#219).
@@ -49,6 +51,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `mcpx scan` text output lists a documentation page for each rule with a finding shown, and SARIF help links now point to those pages (#66).
 
 ### Changed
+
+- GET requests with a body now get `400` before reaching a backend, even when rate limiting is disabled or the `rate_limit` block is absent (#340).
 
 - A test now pins that `auth.parseJWK` rejects an RSA exponent below 3, above 2^31-1 or longer than 8 bytes, and malformed base64url in `n` or `e` (#267).
 

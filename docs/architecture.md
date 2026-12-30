@@ -21,9 +21,10 @@ Outermost first:
 3. Tracing (only when enabled)
 4. Auth
 5. Global rate limit
-6. Request body limit (`limits.max_request_bytes`)
-7. Per-tool rate limit
-8. Gateway: policy, then cache, then circuit breaker, then proxy to the backend, with an audit entry for the result
+6. Request body limit (`limits.max_request_bytes`): read the complete bounded body
+7. In-flight classification and tracking (`rate_limit.max_in_flight` when enabled; exempts responses, id-less `notifications/` and empty control messages)
+8. Per-tool rate limit
+9. Gateway: policy, then cache, then circuit breaker, then proxy to the backend, with an audit entry for the result
 
 Every request is inspected at the MCP protocol level. The gateway parses the JSON-RPC message to get the method and tool name, evaluates policy before forwarding, and inspects `tools/list` replies for schema integrity and list filtering on the way back.
 
@@ -36,7 +37,7 @@ internal/
 ├── mcp/                    MCP JSON-RPC message types and parsing
 ├── proxy/                  Core reverse proxy, tools/list inspection, size limits
 ├── auth/                   Bearer, API key and OAuth 2.1 (JWT/JWKS) middleware
-├── ratelimit/              Global and per-tool rate limiting
+├── ratelimit/              Global and per-tool rate limiting, shared in-flight tracking
 ├── audit/                  Structured audit logging (slog + JSON)
 ├── policy/                 Tool, argument and per-client policy engine
 ├── integrity/              Full-schema tool pinning (rug-pull detection)
