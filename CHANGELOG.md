@@ -9,7 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - A new `audit.output: file` log is now created with mode `0600`, not `0644`, so other local users can't read client identities and IPs from it. A file that already exists keeps its mode; run `chmod 600` on it to tighten it, or `chmod 644` after upgrading if something else reads the log (#53).
-- `-watch` now notices an edit that keeps the file size and lands in the same modification-time tick (for example a rotated token of the same length on a filesystem with 1 to 2 second timestamps, or cached NFS attributes), by comparing a content hash on every check. Settling behaviour is unchanged (#196).
+
+- `-watch` now notices an edit that keeps the file size and lands in the same modification-time tick (for example a rotated token of the same length on a filesystem with 1 to 2 second timestamps), by comparing a hash of the first 16 MiB of the file on every check. Only regular files are hashed: a named pipe or device is compared by size and modification time only. Settling behaviour is unchanged (#196).
 
 - `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a non-joiner between Arabic-script letters, or a non-joiner (or a joiner after a virama) in Indic scripts (up to 32 per tool definition across all its fields). Old-style Malayalam chillu (a joiner after the virama before a space, punctuation or the end of the text) is accepted. Joiners in Latin words, runs, at the end of a word, or next to other hidden characters are still flagged, and so is every joiner in a tool name or property name (#374).
 

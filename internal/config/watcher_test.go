@@ -556,3 +556,153 @@ func TestWatch_UnreadableNewVersionIsReported(t *testing.T) {
 		t.Fatalf("error %v, want a permission error", errs[0])
 	}
 }
+
+// newTestPoller returns a configPoller driven by a fake clock, with
+// collected reloads and errors. step polls once and advances the clock
+// by one interval (1s).
+type testPoller struct {
+	t       *testing.T
+	now     time.Time
+	reloads []*Config
+	errs    []error
+	poll    func()
+}
+
+func newTestPoller(t *testing.T, path string, load func(string) (*Config, error)) *testPoller {
+	t.Helper()
+	p := &testPoller{t: t, now: time.Unix(1000, 0)}
+	if load == nil {
+		load = Load
+	}
+	p.poll = configPoller(path, time.Second, func() time.Time { return p.now }, load,
+		func(c *Config) error { p.reloads = append(p.reloads, c); return nil },
+		func(err error) { p.errs = append(p.errs, err) })
+	return p
+}
+
+func (p *testPoller) step(n int) {
+	for i := 0; i < n; i++ {
+		p.poll()
+		p.now = p.now.Add(time.Second)
+	}
+}
+
+func (p *testPoller) want(reloads, errs int, what string) {
+	p.t.Helper()
+	if len(p.reloads) != reloads || len(p.errs) != errs {
+		p.t.Errorf("%s: reloads=%d errs=%d (%v), want %d and %d", what, len(p.reloads), len(p.errs), p.errs, reloads, errs)
+	}
+}
+
+// writeKeepMtime writes content and pins the mtime.
+func writeKeepMtime(t *testing.T, path, content string, mtime time.Time) {
+	t.Helper()
+	writeFile(t, path, content)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mtimeOf(t *testing.T, path string) time.Time {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.ModTime()
+}
+
+// A file that changes (same size, same mtime) while Load runs may have
+// been read part way, so that load is not applied. The version that is
+// on disk afterwards goes through the settle wait and is applied instead.
+// This pins the content hash in the post-load re-check.
+func TestWatch_SameSizeSameMtimeChangeDuringLoadIsNotApplied(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, "old-token-0000000000"))
+	mtime := mtimeOf(t, path)
+	first := true
+	p := newTestPoller(t, path, func(s string) (*Config, error) {
+		c, err := Load(s)
+		if first {
+			first = false
+			writeKeepMtime(t, path, fmt.Sprintf(tokenYAMLFmt, "fin-token-2222222222"), mtime)
+		}
+		return c, err
+	})
+	writeKeepMtime(t, path, fmt.Sprintf(tokenYAMLFmt, "mid-token-1111111111"), mtime)
+	p.step(2) // first sight, then settled: Load runs and the file changes under it
+	p.want(0, 0, "changed during load")
+	p.step(3)
+	p.want(1, 0, "final version")
+	if len(p.reloads) == 1 {
+		if tok := p.reloads[0].Auth.Token; tok != "fin-token-2222222222" {
+			t.Fatalf("applied token %q, want the one on disk after the load", tok)
+		}
+	}
+}
+
+// When even stat fails (here: the parent directory is not searchable),
+// there is nothing to compare, so the watcher stays quiet and picks the
+// file up again once stat works.
+func TestWatch_StatFailureStaysQuiet(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can search any directory")
+	}
+	dir := filepath.Join(t.TempDir(), "d")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "mcpx.yaml")
+	writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, "old-token-0000000000"))
+	mtime := mtimeOf(t, path)
+	p := newTestPoller(t, path, nil)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o755) //nolint:errcheck // best effort so TempDir can clean up
+	p.step(5)
+	p.want(0, 0, "parent directory not searchable")
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.step(5)
+	p.want(0, 0, "directory searchable again, file unchanged")
+	writeKeepMtime(t, path, fmt.Sprintf(tokenYAMLFmt, "new-token-1111111111"), mtime)
+	p.step(3)
+	p.want(1, 0, "edit after recovery")
+}
+
+// Only the first 16 MiB are hashed. A same-size, same-mtime edit inside
+// the cap is seen; one past it is not (growth is still seen: the size
+// changes).
+func TestWatch_HashCoversFirst16MiBOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "big.yaml")
+	size := int64(maxWatchHashBytes) + 4096
+	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mtime := mtimeOf(t, path)
+	p := newTestPoller(t, path, func(string) (*Config, error) { return &Config{}, nil })
+	edit := func(off int64) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteAt([]byte{'x'}, off); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(int64(maxWatchHashBytes)) // first byte past the cap
+	p.step(4)
+	p.want(0, 0, "same-size same-mtime edit past the cap is not seen")
+	edit(int64(maxWatchHashBytes) - 1) // last hashed byte
+	p.step(4)
+	p.want(1, 0, "edit at the last hashed byte is seen")
+}

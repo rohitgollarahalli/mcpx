@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"os"
 	"time"
@@ -19,8 +20,9 @@ const defaultWatchInterval = 2 * time.Second
 // Watch polls the config file for modifications and calls onReload
 // with a freshly validated Config each time the file changes on disk.
 // A changed file (by modification time, size or content hash) is loaded
-// only after all three have stayed the same for about one interval, so a reload follows a
-// save by one to two intervals. A file that keeps changing more often
+// only after all three have stayed the same for about one interval, so a
+// reload follows a save by one to two intervals. Only regular files are
+// hashed; a named pipe or device is compared by size and modification time. A file that keeps changing more often
 // than that is not loaded until it stops (SIGHUP still reloads it).
 //
 // Polling is used (instead of fsnotify) to preserve mcpx's zero-dependency
@@ -61,8 +63,7 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 	// quick succession), so a write that pauses for less than that is
 	// not applied half done. A version is its mtime, size and content
 	// hash, so an edit that keeps the size and lands in the same mtime
-	// tick (coarse-timestamp filesystems, cached NFS attributes) is
-	// still seen (#196).
+	// tick (coarse-timestamp filesystems) is still seen (#196).
 	var pending, failed snapshot
 	var pendingSince time.Time
 	pending.size, failed.size = -1, -1
@@ -146,37 +147,37 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 // as a size change, but a same-size, same-mtime edit past it is missed.
 const maxWatchHashBytes = MaxOpenAPISpecBytes
 
-// snapshot identifies one version of the config file.
+// snapshot identifies one version of the config file. A zero hash marks
+// a stat-only snapshot (mtime and size, no content): a readable regular
+// file always has a real SHA-256 here, so the two kinds never compare
+// equal.
 type snapshot struct {
 	mod  time.Time
 	size int64
 	hash [sha256.Size]byte
-	// unreadable marks a file that exists but could not be read, so its
-	// hash is unknown.
-	unreadable bool
 }
 
 func (a snapshot) equal(b snapshot) bool {
-	return a.mod.Equal(b.mod) && a.size == b.size && a.hash == b.hash && a.unreadable == b.unreadable
+	return a.mod.Equal(b.mod) && a.size == b.size && a.hash == b.hash
 }
 
-// takeSnapshot returns the file's mtime, size and a SHA-256 of its
-// first maxWatchHashBytes bytes. A missing file gives the zero snapshot:
-// missing files are treated as "unchanged" so that a transient
-// rename-during-write (common editor pattern) does not flap.
+// takeSnapshot returns the file's mtime, size and, for a regular file, a
+// SHA-256 of its first maxWatchHashBytes bytes. A missing file gives the
+// zero snapshot: missing files are treated as "unchanged" so that a
+// transient rename-during-write (common editor pattern) does not flap.
 //
-// A file that exists but cannot be read falls back to stat alone, as
-// before #196. If its mtime and size still match last, the hash can't
-// have been checked but nothing visible changed, so last is returned
-// (a chmod in place stays quiet). Otherwise the snapshot is marked
-// unreadable, and the normal settle and load path runs, so Load reports
-// the read error through onError once per version.
+// The path is stat'ed first (following symlinks) and only a regular file
+// is opened. Opening a named pipe would block until a writer appears, and
+// reading it would take bytes meant for a SIGHUP reload, so a pipe, device
+// or other non-regular file is compared by mtime and size only, as before
+// #196.
+//
+// A regular file that exists but cannot be read falls back to the same
+// stat-only snapshot. If its mtime and size still match last, nothing
+// visible changed, so last is returned (a chmod in place stays quiet).
+// Otherwise the stat-only snapshot goes through the normal settle and load
+// path, so Load reports the read error through onError once per version.
 func takeSnapshot(path string, last snapshot) snapshot {
-	if s, err := hashSnapshot(path); err == nil {
-		return s
-	} else if os.IsNotExist(err) {
-		return snapshot{}
-	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -185,11 +186,20 @@ func takeSnapshot(path string, last snapshot) snapshot {
 		// Not even stat works: nothing to compare, report no change.
 		return last
 	}
+	if fi.Mode().IsRegular() {
+		if s, err := hashSnapshot(path); err == nil {
+			return s
+		} else if os.IsNotExist(err) {
+			return snapshot{}
+		}
+	}
 	if fi.ModTime().Equal(last.mod) && fi.Size() == last.size {
 		return last
 	}
-	return snapshot{mod: fi.ModTime(), size: fi.Size(), unreadable: true}
+	return snapshot{mod: fi.ModTime(), size: fi.Size()}
 }
+
+var errNotRegular = errors.New("not a regular file")
 
 func hashSnapshot(path string) (snapshot, error) {
 	f, err := os.Open(path) //nolint:gosec // operator-supplied config path
@@ -200,6 +210,11 @@ func hashSnapshot(path string) (snapshot, error) {
 	fi, err := f.Stat()
 	if err != nil {
 		return snapshot{}, err
+	}
+	// The path may have been swapped for a pipe or device since the stat
+	// in takeSnapshot. Don't read it.
+	if !fi.Mode().IsRegular() {
+		return snapshot{}, errNotRegular
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.LimitReader(f, maxWatchHashBytes)); err != nil {
