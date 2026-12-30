@@ -311,3 +311,321 @@ func TestURLNestedUserinfoWithQueryOrAt(t *testing.T) {
 		}
 	}
 }
+
+// Rarer credential-bearing shapes (#394). Every planted marker must go.
+var rareShapes = []string{
+	`https://h/a/\/USERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/%2F%2FUSERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/%2f%2fUSERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/\\USERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a/%2F/USERX:PASSX@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a//USERX:PASSX/more@h2/p?q=QUERYX#FRAGX`,
+	`https://h/a//USERX:PA/SS@h2`,
+	`https://USERX:PASSX PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX"PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX'PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX<PASSX@h/p?q=QUERYX#FRAGX`,
+	`https://USERX:PASSX	PASSX@h/p?q=QUERYX#FRAGX`,
+	`Get "https://USERX:PASSX PASSX@h/p?q=QUERYX#FRAGX": boom`,
+	`failed https://USERX:PASSX PASSX@h/p?q=QUERYX#FRAGX now`,
+}
+
+func TestRareShapesLeakNothing(t *testing.T) {
+	for _, in := range rareShapes {
+		for _, m := range []string{"USERX", "PASSX", "QUERYX", "FRAGX"} {
+			if got := redact.InText(in); strings.Contains(got, m) {
+				t.Errorf("InText(%q) = %q, leaks %s", in, got, m)
+			}
+			if got := redact.Err(errors.New(in)); strings.Contains(got, m) {
+				t.Errorf("Err(%q) = %q, leaks %s", in, got, m)
+			}
+		}
+	}
+}
+
+func TestRareShapesExactOutput(t *testing.T) {
+	cases := map[string]string{
+		`https://h/a/\/USERX:PASSX@h2/p`:   "https://h/a//h2/p",
+		`https://USERX:PA SS@h/p?q=QUERYX`: "https://h/p",
+		`see https://USERX:PA SS@h/p now`:  "see https://h/p now",
+		`https://h/a//USERX:PA/SS@h2`:      "https://h/a//h2",
+	}
+	for in, want := range cases {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Ordinary credential-free text stays as it is. Rule: a nested authority loses
+// its userinfo only when it looks like "user:password@"; a bare "x//b@c" in a
+// path is not a credential.
+func TestOrdinaryTextUnchanged(t *testing.T) {
+	for _, in := range []string{
+		"https://h/a/b@c/d",
+		"https://h/users/@me",
+		"https://h/a/%2F%2Fb@c",
+		`https://h/a/\b@c`,
+		"mail me at bob@example.com about http://h/x",
+		"see https://h/x and email bob@example.com",
+		"clone git@github.com:x/y.git and https://github.com/x/y",
+		"http://localhost:8080 mail a@b.com",
+		"http://localhost: see a@b.com",
+		"https://example.com/a b c@d",
+		"https://example.com: a@b.com",
+		`"https://h/x" then a:b@c`,
+		"https://h/a/b:c",
+		// Prose after a host:port or an IPv6 host is not a password (#394 review).
+		"dial http://localhost:8080, contact admin@x.com",
+		"get https://example.com:443: a@b.com failed",
+		"dial http://localhost:8080: connection refused; mail ops@example.com",
+		"http://[::1]:8080 a@b.com",
+		"http://[::1]:8080, a@b.com",
+		"http://[2001:db8::1]:8080 a@b.com",
+		"dial http://[fe80::1]:9 a@b.com",
+		"http://localhost:8080. Contact a@b.com",
+		"http://localhost:8080; a@b.com",
+		"(http://localhost:8080) a@b.com",
+		"http://localhost:8080' a@b.com",
+		"http://localhost:8080<a@b.com",
+		"http://localhost:8080\ta@b.com",
+		"http://localhost: a@b.com",
+		"http://example.com:abc, contact a@b.com",
+		"http://example.com:abc and then a b c@d",
+	} {
+		if got := redact.InText(in); got != in {
+			t.Errorf("InText(%q) = %q, want unchanged", in, got)
+		}
+	}
+}
+
+func FuzzInTextNoCredentialLeak(f *testing.F) {
+	for _, pw := range []string{"", " x", "/y", "\\z", "%2F", `"q`, "'q", "<q", "a@b", "?#", "\tt"} {
+		f.Add(pw, "?q=", "#f")
+	}
+	const marks = "USERX PASSX QUERYX FRAGX"
+	f.Fuzz(func(t *testing.T, pw, query, frag string) {
+		// Shapes the package promises to clean: the password may hold any
+		// character except "/", "\\", "%" (kept out so the fuzzer cannot end
+		// the authority or forge a separator) and line breaks. It always starts
+		// with PASSX, so it is never a bare port.
+		if strings.ContainsAny(pw+query+frag, "/\\%\r\n") {
+			return
+		}
+		// White space or a quote in an unquoted query or fragment ends the URL
+		// in InText; that is documented behaviour, not the subject here.
+		if strings.ContainsAny(query+frag, " \t\"'<>") {
+			return
+		}
+		// A top-level password run holds at most one break and no "," or ";"
+		// when it holds one (textUserinfo); more is prose and ends the URL.
+		if n := strings.Count(pw, " ") + strings.Count(pw, "\t") + strings.Count(pw, "\"") + strings.Count(pw, "'") + strings.Count(pw, "<") + strings.Count(pw, ">"); n > 1 || (n == 1 && strings.ContainsAny(pw, ",;")) {
+			return
+		}
+		pass := "PASSX" + pw
+		q, fr := "?QUERYX"+query, "#FRAGX"+frag
+		shapes := []string{"https://USERX:" + pass + "@h/p" + q + fr}
+		if !strings.ContainsAny(pw, ",;") { // the opening quote is a break
+			shapes = append(shapes, `https://USERX:"`+pass+"@h/p"+q+fr)
+		}
+		if !strings.ContainsAny(pass, " \t\"'<>") {
+			shapes = append(shapes,
+				"http://http://USERX"+pass+"@h/x"+q+fr,
+				"https://h/https://USERX"+pass+"@h2/p"+q+fr,
+				`https://h/a/\/USERX:`+pass+"@h2/p"+q+fr,
+				"https://h/a/%2F%2FUSERX:"+pass+"@h2/p"+q+fr,
+				"https://h/a//USERX:"+pass+"@h2/p"+q+fr,
+				"https://h/a//USERX"+pass+"@h2/p"+q+fr,
+				"https://h/a//:"+pass+"@h2/p"+q+fr)
+		}
+		for _, in := range shapes {
+			for _, got := range []string{redact.InText(in), redact.Err(errors.New(in))} {
+				for _, m := range strings.Fields(marks) {
+					if strings.Contains(got, m) {
+						t.Fatalf("%q -> %q leaks %s", in, got, m)
+					}
+				}
+			}
+		}
+	})
+}
+
+// A nested token with no password after a scheme was cut before #394 and must
+// stay cut, through InText and through the URL of a *url.Error.
+func TestNestedTokenAfterScheme(t *testing.T) {
+	cases := map[string]string{
+		"http://http://TOKX@h/x":                  "http://http://h/x",
+		"https://h/https://TOKX@h2/p":             "https://h/https://h2/p",
+		`https://h/https:\\TOKX@h2/p`:             "https://h/https://h2/p",
+		"https://h/https%3A%2F%2FTOKX@h2/p":       "https://h/https%3A//h2/p",
+		"see http://http://TOKX@h/x?q=QUERYX now": "see http://http://h/x now",
+	}
+	for in, want := range cases {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+		if got := redact.Err(errors.New(in)); strings.Contains(got, "TOKX") {
+			t.Errorf("Err(%q) = %q, leaks TOKX", in, got)
+		}
+	}
+	for _, raw := range []string{"http://http://TOKX@h/x", "https://h/https://TOKX@h2/p"} {
+		got := redact.Err(&url.Error{Op: "Get", URL: raw, Err: errors.New("boom")})
+		if strings.Contains(got, "TOKX") {
+			t.Errorf("Err(url.Error %q) = %q, leaks TOKX", raw, got)
+		}
+	}
+	if got := redact.Err(&url.Error{Op: "Get", URL: "http://http://TOKX@h/x", Err: errors.New("boom")}); got != `Get "http://http://h/x": boom` {
+		t.Errorf("Err(url.Error) = %q", got)
+	}
+}
+
+// A top-level password that starts with a quote or "<" is cut. One that
+// starts with white space, or with 1-5 digits then white space or a quote,
+// reads as host:port followed by prose and is documented as not cut.
+func TestTopLevelPasswordLeadingQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		`https://USERX:"PASSX"@h/p`:     "https://h/p",
+		`https://USERX:'PASSX'@h/p`:     "https://h/p",
+		`https://USERX:<PASSX>@h/p`:     "https://h/p",
+		`see https://USERX:"PA SS"@h/p`: "see https://h/p",
+	} {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{
+		"https://USERX: PASSX@h/p",
+		"https://USERX:12345 PASSX@h/p",
+	} {
+		if got := redact.InText(in); got != in {
+			t.Errorf("InText(%q) = %q, documented as unchanged; update the doc comment on textUserinfo and the CHANGELOG if this changed", in, got)
+		}
+	}
+}
+
+// Everything origin/main cut must still be cut (security floor). Each input
+// plants USERX/PASSX/TOKX; none may survive InText or Err.
+func TestNothingMainRedactedLeaks(t *testing.T) {
+	for _, in := range []string{
+		"https://h/a//:PASSX@h2/p",
+		"https://h/x//:PASSX@h2",
+		"https://h/a//TOKX@h2/p",
+		"https://h/a//TOKX@h2",
+		"https://h/a//TOKX\fz@h2/p",
+		`https://h/a//TOKX\z@h2`,
+		"https://h/a//USERX:PASSX@h2/p",
+		"https://h/a///TOKX@h2/p",
+		"http://http://TOKX@h/x",
+		"http://http://USERX:PASSX@h/x",
+		"https://h//USERX:PASSX?x@h2/",
+		"https://h/a//TOKX@h2/p?q=PASSX#PASSX",
+		"x https://h/a//TOKX@h2/p y",
+		`Get "https://h/a//TOKX@h2/p": boom`,
+	} {
+		for _, m := range []string{"USERX", "PASSX", "TOKX"} {
+			if got := redact.InText(in); strings.Contains(got, m) {
+				t.Errorf("InText(%q) = %q, leaks %s", in, got, m)
+			}
+			if got := redact.Err(errors.New(in)); strings.Contains(got, m) {
+				t.Errorf("Err(%q) = %q, leaks %s", in, got, m)
+			}
+		}
+	}
+}
+
+// Honest side effect, same as origin/main: after a bare "//" in a path, text
+// before an "@" is cut as a token.
+func TestBareSlashesTokenCutLikeMain(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://h/a//b@c":       "https://h/a//c",
+		"https://h/a//TOKX@h2/p": "https://h/a//h2/p",
+		"https://h/a//b@c/d@e":   "https://h/a//c/d@e",
+	} {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Documented over-cut: a path with "//", a ":" and a later "@" reads as
+// userinfo with a password that holds "/".
+func TestPathColonOverCutIsDocumented(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://example.com/docs//x:y/z@w": "https://example.com/docs//w",
+		"https://h/a//10:30/meeting@home":   "https://h/a//home",
+	} {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPercent5CSeparators(t *testing.T) {
+	for _, in := range []string{
+		"https://h/a/%5C%5CUSERX:PASSX@h2/p",
+		"https://h/a/%5c%5cUSERX:PASSX@h2/p",
+		"https://h/a/%5C/USERX:PASSX@h2/p",
+		`https://h/a/\/:PASSX@h2/p`,
+		"https://h/a/%2F%5C:PASSX@h2/p",
+		"https://h/https%3A%5C%5CTOKX@h2/p",
+	} {
+		for _, m := range []string{"USERX", "PASSX", "TOKX"} {
+			if got := redact.InText(in); strings.Contains(got, m) {
+				t.Errorf("InText(%q) = %q, leaks %s", in, got, m)
+			}
+		}
+	}
+}
+
+// Port rule of textUserinfo: 1-5 digits ending at a non-password character is
+// a port; six digits are a password; a quote ends a port.
+func TestPortRuleBoundaries(t *testing.T) {
+	cut := map[string]string{
+		"https://USERX:123456 PASSX@h/p":   "https://h/p",
+		"https://USERX:1234567 PASSX@h/p":  "https://h/p",
+		"https://USERX:123456\"PASSX@h/p":  "https://h/p",
+		"https://USERX:12345678 PASSX@h/p": "https://h/p",
+		"https://USERX:PASSX1 PASSX@h/p":   "https://h/p",
+	}
+	for in, want := range cut {
+		if got := redact.InText(in); got != want {
+			t.Errorf("InText(%q) = %q, want %q", in, got, want)
+		}
+	}
+	kept := []string{
+		"https://USERX:12345 PASSX@h/p",
+		"https://USERX:1 PASSX@h/p",
+		"https://USERX:80'PASSX@h/p",
+		"https://USERX:80\"PASSX@h/p",
+		"https://USERX:80<PASSX@h/p",
+		"https://USERX:80>PASSX@h/p",
+		"https://USERX:80, PASSX@h/p",
+		"https://USERX:80; PASSX@h/p",
+		"https://USERX:80) PASSX@h/p",
+		"https://USERX:80. PASSX@h/p",
+	}
+	for _, in := range kept {
+		if got := redact.InText(in); got != in {
+			t.Errorf("InText(%q) = %q, documented as unchanged (port rule)", in, got)
+		}
+	}
+}
+
+// The password run may hold one break, not more, and no "," or ";": these are
+// prose and end the URL at the first white space (documented, as in main).
+func TestPasswordRunLimits(t *testing.T) {
+	for _, in := range []string{
+		"see http://u:a b c@h/p",
+		"see http://u:a, b@h/p",
+		"see http://u:a; b@h/p",
+		"see http://u:a b,c@h/p",
+	} {
+		if got := redact.InText(in); got != in {
+			t.Errorf("InText(%q) = %q, want unchanged (run limit)", in, got)
+		}
+	}
+	// One break and an "@" read as userinfo.
+	if got, want := redact.InText("http://example.com:x y@z.com"), "http://z.com"; got != want {
+		t.Errorf("InText = %q, want %q", got, want)
+	}
+}
