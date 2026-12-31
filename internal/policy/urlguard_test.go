@@ -32,7 +32,8 @@ func TestCheckURL(t *testing.T) {
 		{"http://notlocalhost/", vOK},
 		{"http://good.com/@127.0.0.1", vOK}, // @ in the path is not userinfo
 		{"http://good.com/?u=http://127.0.0.1", vOK},
-		{"http://bücher.example/", vOK},
+		{"http://xn--bcher-kva.example/", vOK},  // punycode form of an IDN host
+		{"http://bücher.example/", vUnparsable}, // non-ASCII host: fail closed, write punycode
 		{"http://1.2.3.4.example/", vOK},
 
 		// Plain internal addresses.
@@ -147,9 +148,9 @@ func TestCheckURL(t *testing.T) {
 		{"http://%6c%6f%63%61%6c%68%6f%73%74/", vInternal},
 		{"http://localhost%2e/", vInternal},
 		{"http://127%2e0%2e0%2e1/", vInternal},
-		{"http://１２７.０.０.１/", vInternal}, // fullwidth digits
-		{"http://127。0。0。1/", vInternal}, // ideographic full stop
-		{"http://127．0．0．1/", vInternal}, // fullwidth full stop
+		{"http://１２７.０.０.１/", vUnparsable}, // fullwidth digits: non-ASCII host
+		{"http://127。0。0。1/", vUnparsable}, // ideographic full stop
+		{"http://127．0．0．1/", vUnparsable}, // fullwidth full stop
 		{"http://%zz.example/", vUnparsable},
 		{"http://%/", vUnparsable},
 
@@ -307,6 +308,22 @@ func TestEvaluate_DenyInternalURLsCombinesWithArgRule(t *testing.T) {
 		if res.Code != tt.code {
 			t.Errorf("%q: code %q, want %q (%s)", tt.url, res.Code, tt.code, res.Reason)
 		}
+	}
+}
+
+// docs/policy.md: an absent argument passes, and `required: true` forces it.
+func TestEvaluate_DenyInternalURLsRequiredForcesPresence(t *testing.T) {
+	e := argEngine(map[string]config.ToolRule{
+		"fetch": {
+			Args:             map[string]config.ArgRule{"url": {Required: true}},
+			DenyInternalURLs: config.ArgNames{"url"},
+		},
+	})
+	if res := e.Evaluate("srv", "", makeCallWithArgs("fetch", map[string]any{})); res.Allowed || res.Code != policy.CodeArgRequired {
+		t.Errorf("missing required url: %+v", res)
+	}
+	if res := e.Evaluate("srv", "", makeCallWithArgs("fetch", map[string]any{"url": "https://example.com"})); !res.Allowed {
+		t.Errorf("public url: %+v", res)
 	}
 }
 

@@ -76,11 +76,30 @@ func checkURL(s string) urlVerdict {
 		end = len(rest)
 	}
 	full := rest[:end]
+	// Fail closed on non-ASCII anywhere before the path: in the scheme, in the
+	// authority, or in anything ahead of the scheme. IDNA (UTS 46) maps soft
+	// hyphens, zero-width spaces, circled, styled and full-width characters to
+	// ASCII, and some clients strip Unicode whitespace and the BOM, so a client
+	// may connect to an internal host this guard read as something else. Users
+	// with internationalised hosts must write the punycode (xn--) form.
+	// Non-ASCII in the path, query and fragment is not a host and stays allowed.
+	if hasNonASCII(s[:len(s)-len(rest)+end]) {
+		return urlUnparseable
+	}
 	worst := hostVerdict(full)
 	if i := strings.IndexByte(full, '\\'); i >= 0 {
 		worst = worse(worst, hostVerdict(full[:i]))
 	}
 	return worst
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return true
+		}
+	}
+	return false
 }
 
 // worse returns the more restrictive verdict: internal, then unparseable,
@@ -171,11 +190,25 @@ func classifyHost(host string) urlVerdict {
 	if strings.HasPrefix(host, "[") {
 		return classifyIPv6(host[1 : len(host)-1])
 	}
+	if i := strings.IndexByte(host, '%'); i > 0 {
+		// Node's legacy url.parse ends the host at a '%', so
+		// "127.0.0.1%2e-" is host 127.0.0.1 there while a decoding client
+		// reads "127.0.0.1.-". Judge the text before the first '%' as well.
+		return worse(classifyDecoded(host), classifyHost(host[:i]))
+	}
+	return classifyDecoded(host)
+}
+
+// classifyDecoded percent-decodes a bare host and classifies the result.
+func classifyDecoded(host string) urlVerdict {
 	h, ok := percentDecode(host)
 	if !ok {
 		return urlUnparseable
 	}
-	h = foldHost(h)
+	if hasNonASCII(h) {
+		return urlUnparseable // a percent-escape that decodes to non-ASCII: see checkURL
+	}
+	h = strings.ToLower(h)
 	h = strings.TrimRight(h, ".") // "localhost." and "127.0.0.1." name the same host
 	if h == "" {
 		return urlUnparseable
@@ -185,9 +218,6 @@ func classifyHost(host string) urlVerdict {
 	}
 	for i := 0; i < len(h); i++ {
 		c := h[i]
-		if c >= 0x80 {
-			continue // an internationalised name: not an IP literal, so a domain
-		}
 		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' {
 			return urlUnparseable
 		}
@@ -326,22 +356,4 @@ func percentDecode(s string) (string, bool) {
 		i += 2
 	}
 	return b.String(), true
-}
-
-// foldHost lower-cases the host and maps what IDNA (UTS 46) maps to ASCII for
-// our purposes: full-width ASCII letters, digits and dots, and the ideographic
-// and half-width full stops, all of which URL parsers turn into '.' or the
-// plain character. Other non-ASCII text is left alone.
-func foldHost(h string) string {
-	var b strings.Builder
-	for _, r := range h {
-		switch {
-		case r == '。' || r == '．' || r == '｡':
-			r = '.'
-		case r >= 0xFF01 && r <= 0xFF5E:
-			r -= 0xFEE0
-		}
-		b.WriteRune(r)
-	}
-	return strings.ToLower(b.String())
 }

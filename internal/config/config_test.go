@@ -1275,6 +1275,26 @@ servers:
 	}
 }
 
+// An argument name is not checked against the tool's schema: a typo loads
+// fine and simply never matches an argument.
+func TestDenyInternalURLsUnknownArgNameLoads(t *testing.T) {
+	cfg, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        fetch:
+          deny_internal_urls: [urll]
+`)
+	if err != nil {
+		t.Fatalf("unknown argument name rejected: %v", err)
+	}
+	if got := cfg.Servers[0].Policy.ToolRules["fetch"].DenyInternalURLs; len(got) != 1 || got[0] != "urll" {
+		t.Errorf("DenyInternalURLs = %v", got)
+	}
+}
+
 func TestDenyInternalURLsOnClientPolicy(t *testing.T) {
 	cfg, err := loadFromStringErr(`
 servers:

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -270,9 +272,20 @@ func TestGateway_IntegrityDropKeepsBackendOrder(t *testing.T) {
 func TestGateway_DenyInternalURLsOverTheWire(t *testing.T) {
 	body := toolsList("fetch")
 	up := upstream(t, &body)
-	gw := newGateway(t, up.URL, &config.Policy{ToolRules: map[string]config.ToolRule{
-		"fetch": {DenyInternalURLs: config.ArgNames{"url"}},
-	}}, nil, integrity.ModeOff)
+	cfg := &config.Config{
+		Servers: []config.ServerConfig{{Name: "up", URL: up.URL, Transport: "http", Policy: &config.Policy{ToolRules: map[string]config.ToolRule{
+			"fetch": {DenyInternalURLs: config.ArgNames{"url"}},
+		}}}},
+	}
+	logPath := filepath.Join(t.TempDir(), "audit.log")
+	al, err := audit.New(config.AuditConfig{Enabled: true, Output: "file", Path: logPath})
+	if err != nil {
+		t.Fatalf("audit.New: %v", err)
+	}
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, cfg.Clients), al, integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), metrics.New(), nil)
+	if err != nil {
+		t.Fatalf("proxy.New: %v", err)
+	}
 
 	call := func(args string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/mcp/up/", strings.NewReader(
@@ -306,11 +319,60 @@ func TestGateway_DenyInternalURLsOverTheWire(t *testing.T) {
 		t.Errorf("body must carry neither the reason code nor the value: %s", rec.Body.String())
 	}
 
-	rec = call(`{"url":"/etc/passwd"}`)
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "deny_internal_urls") {
-		t.Errorf("unparseable url: status %d body %s", rec.Code, rec.Body.String())
+	// The unparseable path: same 403 and message, no code and no value.
+	for _, arg := range []string{`"/etc/passwd"`, `"http://localhost\u00ad/"`, `"\u00a0http://127.0.0.1/"`} {
+		rec = call(`{"url":` + arg + `}`)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("unparseable url %s: status %d body %s", arg, rec.Code, rec.Body.String())
+			continue
+		}
+		var er struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &er); err != nil {
+			t.Errorf("unparseable url %s: decode: %v", arg, err)
+			continue
+		}
+		wantU := `tool "fetch" argument "url" is not a URL with a host the gateway can read (deny_internal_urls)`
+		if er.Error.Message != wantU {
+			t.Errorf("unparseable url %s: message %q, want %q", arg, er.Error.Message, wantU)
+		}
+		if b := rec.Body.String(); strings.Contains(b, "arg_url_unparseable") || strings.Contains(b, "passwd") || strings.Contains(b, "127.0.0.1") || strings.Contains(b, "localhost") {
+			t.Errorf("unparseable url %s: body carries code or value: %s", arg, b)
+		}
 	}
 	if rec := call(`{"url":"https://example.com/"}`); rec.Code != http.StatusOK {
 		t.Errorf("public url: status %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// The audit entry carries the same sentence as its reason, and neither
+	// the reason code nor the value.
+	if err := al.Close(); err != nil {
+		t.Fatalf("close audit: %v", err)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reasons []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var e audit.Entry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("audit line %q: %v", line, err)
+		}
+		if e.Reason != "" {
+			reasons = append(reasons, e.Reason)
+		}
+	}
+	if len(reasons) != 4 || reasons[0] != want ||
+		reasons[1] != `tool "fetch" argument "url" is not a URL with a host the gateway can read (deny_internal_urls)` {
+		t.Errorf("audit reasons = %q", reasons)
+	}
+	for _, r := range reasons {
+		if strings.Contains(r, "arg_internal_url") || strings.Contains(r, "arg_url_unparseable") || strings.Contains(r, "169.254") {
+			t.Errorf("audit reason carries code or value: %q", r)
+		}
 	}
 }

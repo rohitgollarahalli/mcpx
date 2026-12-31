@@ -73,13 +73,17 @@ What the check understands:
 - IPv6 in brackets, with or without a zone id (`[fe80::1%25eth0]`), and IPv4 hidden in IPv6 (`[::ffff:127.0.0.1]`, NAT64, 6to4).
 - `localhost`, `localhost.`, `*.localhost` and `localhost.localdomain`, plus the metadata names `metadata.google.internal`, `metadata.goog` and `instance-data`.
 - Userinfo tricks: the host is what follows the last `@`, so `http://good.com@127.0.0.1` is refused.
-- Upper-case schemes and hosts, trailing dots, percent-encoded hosts (`%31%32%37.0.0.1`), full-width digits and dots, and tab, CR or LF characters that clients strip.
+- Upper-case schemes and hosts, trailing dots, percent-encoded hosts (`%31%32%37.0.0.1`), and tab, CR or LF characters that clients strip.
 - Scheme-less values such as `127.0.0.1:8080/x`, `localhost:3000` and `//127.0.0.1`.
 - A backslash is read both ways (clients disagree), and the stricter reading wins.
 
+Non-ASCII hosts are refused. Clients map many non-ASCII characters to ASCII before they connect (IDNA/UTS 46 turns a soft hyphen, a zero-width space, circled letters such as `ⓛocalhost`, `127.0.0.①`, full-width digits and `。` into plain ASCII) and some strip Unicode whitespace and the byte order mark around the URL, so the gateway cannot tell which host the client will reach. Any non-ASCII character in the scheme or the authority (the part before the first `/`, `?` or `#`), including anything before the scheme and anything that a percent-escape decodes to, makes the value unparseable and the call is refused. This includes legitimate internationalised hosts: write `http://xn--bcher-kva.example/`, not `http://bücher.example/`. Non-ASCII in the path, query and fragment is fine. A host written as `127.0.0.1%2e-` is also judged by the text before the first `%`, because some parsers (Node's legacy `url.parse`) end the host there.
+
+An absent argument passes: the rule only reads arguments that are present. If the tool has a default URL or must always receive one, add `required: true` under `args` for that argument so a call without it is refused.
+
 Fail closed: a listed argument that is not a string (number, bool, `null`, array, object), is empty, has no host (`/etc/passwd`, `file:///x`, `mailto:a@b.c`), or has a malformed host or port (`http://1.2.3.4.5`, `http://[::1`) is refused. Internally, numbers, booleans and strings that cannot be read get `arg_url_unparseable`; arrays, objects and `null` get `arg_non_scalar`, as for every other argument rule. Either way the client sees a `403` (see above). A security rule that cannot read a value cannot vouch for it. Do not list an argument that may legitimately hold a relative path; give such a tool its own rule instead.
 
-Argument names are not checked against the tool's schema. mcpx does not know a tool's arguments when it loads the config (they come from the backend at run time), so a name that no tool argument uses is accepted and simply never matches. A typo such as `urll` therefore disables the check for that argument without an error. Config validation does reject an empty list, an empty or duplicate name, and any entry that is not a YAML string.
+Argument names are not checked against the tool's schema (pinned by `TestDenyInternalURLsUnknownArgNameLoads`). mcpx does not know a tool's arguments when it loads the config (they come from the backend at run time), so a name that no tool argument uses is accepted and simply never matches. A typo such as `urll` therefore disables the check for that argument without an error. Config validation does reject an empty list, an empty or duplicate name, and any entry that is not a YAML string.
 
 What it does **not** cover:
 
