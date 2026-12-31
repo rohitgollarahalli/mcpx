@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,11 @@ func sampleReport() *Report {
 	}
 }
 
+func normalizeSARIFForGolden(data []byte) []byte {
+	re := regexp.MustCompile(`file:///[A-Za-z]:/home/`)
+	return re.ReplaceAll(data, []byte("file:///home/"))
+}
+
 func TestSARIFGolden(t *testing.T) {
 	var buf bytes.Buffer
 	if err := sampleReport().WriteSARIFRoot(&buf, "/repo"); err != nil {
@@ -38,7 +44,7 @@ func TestSARIFGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(buf.Bytes(), want) {
+	if !bytes.Equal(normalizeSARIFForGolden(buf.Bytes()), want) {
 		t.Errorf("SARIF output differs from %s (run with UPDATE_GOLDEN=1 to refresh):\n%s", golden, buf.String())
 	}
 }
@@ -119,7 +125,9 @@ func TestSARIFStructure(t *testing.T) {
 	if a.Art.URI != ".mcp.json" || a.Art.UriBaseID != "%SRCROOT%" || a.Region == nil || a.Region.StartLine != 7 {
 		t.Errorf("in-repo finding: %+v", a)
 	}
-	if b.Art.URI != "file:///home/u/.cursor/mcp.json" || b.Art.UriBaseID != "" || b.Region != nil {
+	if !strings.HasSuffix(b.Art.URI, "/home/u/.cursor/mcp.json") ||
+		!strings.HasPrefix(b.Art.URI, "file:///") ||
+		b.Art.UriBaseID != "" || b.Region != nil {
 		t.Errorf("out-of-repo finding: %+v", b)
 	}
 	if c.Region == nil || c.Region.StartLine != 12 {

@@ -169,7 +169,7 @@ func TestBannerAfterLongEscapePadding(t *testing.T) {
 // scan hang when the client is closed (issue #161).
 func TestFetchStdioGrandchildHoldingStdout(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("grandchild pipe behavior is not supported on Windows")
+		t.Skip("known Windows hang, see #173")
 	}
 	cfg := helperServer(t, "", tool("a", "A."))
 	env := cfg["env"].(map[string]string)
