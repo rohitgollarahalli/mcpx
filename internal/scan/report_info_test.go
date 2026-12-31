@@ -335,3 +335,17 @@ func TestRulePagesListOnlyShownRulesInIDOrder(t *testing.T) {
 		t.Errorf("want this block:\n%s\ngot:\n%s", want, out)
 	}
 }
+
+func TestAgentSettingsOnlyOmitsMCPNextHint(t *testing.T) {
+	r := &Report{
+		AgentSettingsFiles: []AgentSettingsFile{{Client: "claude", Path: "settings.json"}},
+		Findings:           []Finding{{RuleID: "MCPX020", Rule: "risky", Severity: SevHigh, Source: "settings.json"}},
+	}
+	out := text(r, TextOptions{})
+	if strings.Contains(out, "Next:") || strings.Contains(out, "Configs") || strings.Contains(out, "Servers") {
+		t.Errorf("agent-only report contains MCP sections or hint:\n%s", out)
+	}
+	if !strings.Contains(out, "Agent settings") {
+		t.Errorf("missing agent settings section:\n%s", out)
+	}
+}

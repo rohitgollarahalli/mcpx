@@ -127,7 +127,7 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 | `--timeout` | `45s` | Per-request timeout for each server |
 | `--concurrency` | `4` | Servers to scan at once |
 | `-v`, `--verbose` | off | List every INFO finding on its own line, and show the stderr lines the scanned servers write, plus any non-JSON lines a server writes to stdout, as `[name] non-JSON on stdout: ...` (all hidden by default; text output only). These lines are sanitized: escape sequences are removed and bidi or zero-width characters show as `\u{XXXX}` |
-| `--no-agent-files` | off | Do not check agent instruction files (see below) |
+| `--no-agent-files` | off | Do not check agent instruction files or Claude Code/Codex settings |
 | `--no-color` | off | Disable colored text output |
 
 `--format markdown` wraps untrusted text in code spans and pads backslashes before `|` so table cells cannot split on GitHub (e.g. `a\|b` displays as `a\\|b`).
@@ -164,6 +164,51 @@ Choices worth knowing:
 - At most 5 lines are reported per rule per file.
 
 Findings in these files count toward `--fail-on` and the exit code like any other: a hostile `AGENTS.md` makes the scan exit 1, and so can your own `~/.claude/CLAUDE.md`. Pass `--no-agent-files` to skip all of this and get the old exit codes back. The JSON report lists the files in `agentFiles`; the key is absent when none was found.
+
+### Claude Code and Codex settings
+
+`mcpx scan` also reads supported Claude Code and Codex settings files. These
+files are parsed locally; settings are never changed and hooks are never
+executed.
+
+The scanner discovers these paths:
+
+- Project-level Claude Code settings, in the current directory and its
+  parents up to the directory that holds `.git`:
+  - `.claude/settings.json`
+  - `.claude/settings.local.json`
+- User-level settings:
+  - `~/.claude/settings.json`
+  - `~/.codex/config.toml`
+- Managed Claude Code settings:
+  - Windows: `%ProgramFiles%\ClaudeCode\managed-settings.json`
+  - macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`
+  - Linux and other platforms: `/etc/claude-code/managed-settings.json`
+
+The scanner checks for:
+
+- `MCPX019`: Claude Code permission bypass in user or managed settings.
+  Project-level `defaultMode` is not checked.
+- `MCPX020`: unrestricted Bash entries in `permissions.allow`.
+- `MCPX021`: project-level command hooks. These are INFO by default and
+  HIGH when the command appears to download and execute code.
+- `MCPX022`: Codex configurations combining
+  `approval_policy = "never"` with
+  `sandbox_mode = "danger-full-access"`.
+
+Codex checks the top-level configuration values; profile-specific overrides
+are not inspected. Only project-level Claude hooks are inspected; hooks in
+user-level and managed settings are not.
+
+Download-and-execute detection is heuristic. It recognizes common command
+patterns, not every possible way to download or execute code. A HIGH finding
+is a signal to review the hook, not proof that it is malicious.
+
+Malformed settings are reported without preventing valid sections of the
+same file from being checked.
+
+Pass `--no-agent-files` to skip both settings and agent instruction-file
+checks. The JSON report lists discovered settings files in `agentSettings`.
 
 ## Scan your MCP configs in CI
 

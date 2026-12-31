@@ -303,9 +303,10 @@ that requires approval for risky actions.
 
 ## MCPX020 unrestricted-bash
 
-Claude Code's `permissions.allow` includes `Bash` or `Bash(*)`, allowing
-unrestricted Bash commands. Remove the broad rule and allow only specific
-commands.
+Claude Code's `permissions.allow` includes `Bash`, `Bash(*)`, `Bash(*:*)`
+or `Bash(**)`, allowing unrestricted Bash commands. Only `allow` rules are
+checked; matching entries in `deny` or `ask` do not trigger this finding.
+Remove the broad rule and allow only specific commands.
 
 ## MCPX021 project-hook
 

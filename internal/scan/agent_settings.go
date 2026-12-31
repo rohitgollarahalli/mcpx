@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,7 +35,7 @@ type claudeHookGroup struct {
 	Hooks []claudeHook `json:"hooks"`
 }
 
-func discoverAgentSettings(workDir, homeDir string) []agentSettingsTarget {
+func discoverAgentSettings(workDir, homeDir string, managedPathOverride ...string) []agentSettingsTarget {
 	var targets []agentSettingsTarget
 	seen := make(map[string]bool)
 
@@ -62,6 +63,15 @@ func discoverAgentSettings(workDir, homeDir string) []agentSettingsTarget {
 		})
 	}
 
+	if homeDir != "" {
+		if abs, err := filepath.Abs(homeDir); err == nil {
+			homeDir = abs
+		}
+		if real, err := filepath.EvalSymlinks(homeDir); err == nil {
+			homeDir = real
+		}
+	}
+
 	if workDir != "" {
 		if abs, err := filepath.Abs(workDir); err == nil {
 			workDir = abs
@@ -77,6 +87,13 @@ func discoverAgentSettings(workDir, homeDir string) []agentSettingsTarget {
 		}
 
 		for _, dir := range dirs {
+			sameAsHome := filepath.Clean(dir) == filepath.Clean(homeDir)
+			if runtime.GOOS == "windows" {
+				sameAsHome = strings.EqualFold(filepath.Clean(dir), filepath.Clean(homeDir))
+			}
+			if sameAsHome {
+				continue
+			}
 			add(
 				"Claude Code",
 				"project",
@@ -108,30 +125,34 @@ func discoverAgentSettings(workDir, homeDir string) []agentSettingsTarget {
 	}
 
 	var managedPath string
-	switch runtime.GOOS {
-	case "windows":
-		if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
+	if len(managedPathOverride) > 0 && managedPathOverride[0] != "" {
+		managedPath = managedPathOverride[0]
+	} else {
+		switch runtime.GOOS {
+		case "windows":
+			if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
+				managedPath = filepath.Join(
+					programFiles,
+					"ClaudeCode",
+					"managed-settings.json",
+				)
+			}
+		case "darwin":
 			managedPath = filepath.Join(
-				programFiles,
+				string(filepath.Separator),
+				"Library",
+				"Application Support",
 				"ClaudeCode",
 				"managed-settings.json",
 			)
+		default:
+			managedPath = filepath.Join(
+				string(filepath.Separator),
+				"etc",
+				"claude-code",
+				"managed-settings.json",
+			)
 		}
-	case "darwin":
-		managedPath = filepath.Join(
-			string(filepath.Separator),
-			"Library",
-			"Application Support",
-			"ClaudeCode",
-			"managed-settings.json",
-		)
-	default:
-		managedPath = filepath.Join(
-			string(filepath.Separator),
-			"etc",
-			"claude-code",
-			"managed-settings.json",
-		)
 	}
 
 	if managedPath != "" {
@@ -141,11 +162,11 @@ func discoverAgentSettings(workDir, homeDir string) []agentSettingsTarget {
 	return targets
 }
 
-func auditAgentSettings(workDir, homeDir string) ([]AgentSettingsFile, []Finding) {
+func auditAgentSettings(workDir, homeDir string, managedPathOverride ...string) ([]AgentSettingsFile, []Finding) {
 	var files []AgentSettingsFile
 	var findings []Finding
 
-	for _, target := range discoverAgentSettings(workDir, homeDir) {
+	for _, target := range discoverAgentSettings(workDir, homeDir, managedPathOverride...) {
 		entry := AgentSettingsFile{
 			Path:   target.path,
 			Client: target.client,
@@ -177,9 +198,9 @@ func auditAgentSettings(workDir, homeDir string) ([]AgentSettingsFile, []Finding
 				break
 			}
 
-			if err := validateClaudeSettings(settings); err != nil {
+			settings, err = validateClaudeSettings(settings)
+			if err != nil {
 				entry.Error = err.Error()
-				break
 			}
 
 			findings = append(findings, auditClaudeSettings(target, settings)...)
@@ -207,8 +228,8 @@ func auditAgentSettings(workDir, homeDir string) ([]AgentSettingsFile, []Finding
 					"codex-full-access",
 					target,
 					"approval_policy + sandbox_mode",
-					"Codex disables approvals while allowing unrestricted filesystem and network access.",
-					"Use a restrictive approval policy and sandbox mode.",
+					"Codex disables approvals while allowing unrestricted filesystem and network access. Use a restrictive approval policy and sandbox mode.",
+					fmt.Sprintf("approval_policy=%q, sandbox_mode=%q", approvalPolicy, sandboxMode),
 				))
 			}
 		}
@@ -219,22 +240,31 @@ func auditAgentSettings(workDir, homeDir string) ([]AgentSettingsFile, []Finding
 	return files, findings
 }
 
-func validateClaudeSettings(settings map[string]json.RawMessage) error {
+func validateClaudeSettings(settings map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	validated := make(map[string]json.RawMessage, len(settings))
+	for key, value := range settings {
+		validated[key] = value
+	}
+
+	var validationErrors []error
+
 	if raw := settings["permissions"]; len(raw) > 0 {
 		var permissions claudePermissions
 		if err := json.Unmarshal(raw, &permissions); err != nil {
-			return fmt.Errorf("invalid permissions settings: %w", err)
+			validationErrors = append(validationErrors, fmt.Errorf("invalid permissions settings: %w", err))
+			delete(validated, "permissions")
 		}
 	}
 
 	if raw := settings["hooks"]; len(raw) > 0 {
 		var hooks map[string][]claudeHookGroup
 		if err := json.Unmarshal(raw, &hooks); err != nil {
-			return fmt.Errorf("invalid hooks settings: %w", err)
+			validationErrors = append(validationErrors, fmt.Errorf("invalid hooks settings: %w", err))
+			delete(validated, "hooks")
 		}
 	}
 
-	return nil
+	return validated, errors.Join(validationErrors...)
 }
 
 func auditClaudeSettings(
@@ -253,8 +283,8 @@ func auditClaudeSettings(
 				"approval-bypass",
 				target,
 				"permissions.defaultMode",
-				"Claude Code is configured to bypass permission prompts.",
-				"Use a permission mode that requires approval for risky actions.",
+				"Claude Code is configured to bypass permission prompts. Use a permission mode that requires approval for risky actions.",
+				fmt.Sprintf("permissions.defaultMode=%q", permissions.DefaultMode),
 			))
 		}
 
@@ -268,8 +298,8 @@ func auditClaudeSettings(
 					"unrestricted-bash",
 					target,
 					"permissions.allow",
-					"Claude Code allows unrestricted Bash commands.",
-					"Remove the broad Bash allow rule and allow only specific commands.",
+					"Claude Code allows unrestricted Bash commands. Remove the broad Bash allow rule and allow only specific commands.",
+					fmt.Sprintf("permissions.allow=%q", rule),
 				))
 				break
 			}
@@ -323,8 +353,8 @@ func auditClaudeSettings(
 						"project-hook",
 						target,
 						location,
-						message,
-						"Review the hook configuration before trusting this project.",
+						message+" Review the hook configuration before trusting this project.",
+						fmt.Sprintf("type=%q, command=%q", hook.Type, command),
 					)
 					finding.Severity = severity
 					findings = append(findings, finding)
@@ -381,23 +411,22 @@ func riskyHookCommand(command string) bool {
 		}
 	}
 
-	// Detect download piped directly into an interpreter.
+	// Detect downloads piped directly or indirectly into an interpreter.
 	for i, token := range tokens {
 		if token != "|" {
 			continue
 		}
 
-		segmentStart := i - 1
-		for segmentStart >= 0 &&
-			tokens[segmentStart] != ";" &&
-			tokens[segmentStart] != "&&" &&
-			tokens[segmentStart] != "||" &&
-			tokens[segmentStart] != "|" {
-			segmentStart--
+		pipelineStart := i - 1
+		for pipelineStart >= 0 &&
+			tokens[pipelineStart] != ";" &&
+			tokens[pipelineStart] != "&&" &&
+			tokens[pipelineStart] != "||" {
+			pipelineStart--
 		}
 
 		hasFetcher := false
-		for j := segmentStart + 1; j < i; j++ {
+		for j := pipelineStart + 1; j < i; j++ {
 			if isFetcher(tokens[j]) {
 				hasFetcher = true
 				break
@@ -408,6 +437,22 @@ func riskyHookCommand(command string) bool {
 		}
 
 		start := i + 1
+		if start < len(tokens) && tokens[start] == "&" {
+			start++
+		}
+
+		for start < len(tokens) && commandName(tokens[start]) == "tee" {
+			for start < len(tokens) && tokens[start] != "|" {
+				start++
+			}
+			if start < len(tokens) {
+				start++
+				if start < len(tokens) && tokens[start] == "&" {
+					start++
+				}
+			}
+		}
+
 		if start < len(tokens) && commandName(tokens[start]) == "sudo" {
 			start++
 			for start < len(tokens) && strings.HasPrefix(tokens[start], "-") {
@@ -428,6 +473,16 @@ func riskyHookCommand(command string) bool {
 		}
 
 		if start < len(tokens) && isInterpreter(tokens[start]) {
+			name := commandName(tokens[start])
+
+			// JSON formatting is not execution of downloaded code.
+			if (name == "python" || name == "python2" || name == "python3") &&
+				start+2 < len(tokens) &&
+				tokens[start+1] == "-m" &&
+				tokens[start+2] == "json.tool" {
+				continue
+			}
+
 			return true
 		}
 	}
@@ -477,7 +532,7 @@ func riskyHookCommand(command string) bool {
 
 		var outputFile string
 		for j := i + 1; j+1 < len(tokens); j++ {
-			if tokens[j] == "-o" || tokens[j] == "--output" {
+			if tokens[j] == "-o" || tokens[j] == "--output" || tokens[j] == ">" {
 				outputFile = tokens[j+1]
 				break
 			}
@@ -502,6 +557,19 @@ func riskyHookCommand(command string) bool {
 				}
 			}
 		}
+	}
+
+	// Detect PowerShell command expressions that download and execute code.
+	if containsAny(lower, "powershell ", "pwsh ") &&
+		containsAny(lower, "-c ", "-command ") &&
+		containsAny(lower, "iex", "invoke-expression") &&
+		containsAny(lower,
+			"iwr ",
+			"irm ",
+			"invoke-webrequest",
+			"invoke-restmethod",
+		) {
+		return true
 	}
 
 	return false
@@ -598,7 +666,7 @@ func settingsFinding(
 	target agentSettingsTarget,
 	location string,
 	message string,
-	safer string,
+	evidence string,
 ) Finding {
 	f := newFinding(
 		rule(name),
@@ -606,7 +674,7 @@ func settingsFinding(
 		"",
 		location,
 		message,
-		safer,
+		evidence,
 	)
 	f.Source = target.path
 	return f

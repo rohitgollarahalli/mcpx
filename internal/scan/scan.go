@@ -63,6 +63,9 @@ type Options struct {
 	// current directory) and HomeDir where the user-level ones are
 	// (default: the user's home directory). Tests set both.
 	WorkDir, HomeDir string
+	// ManagedSettingsPath overrides the OS-specific Claude Code managed
+	// settings path. Empty uses the platform default.
+	ManagedSettingsPath string
 }
 
 // ServerResult is the outcome of scanning one server.
@@ -241,7 +244,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		rep.AgentFiles, found = ScanAgentFiles(work, home)
 		rep.Findings = append(rep.Findings, found...)
 
-		settingsFiles, settingsFindings := auditAgentSettings(work, home)
+		settingsFiles, settingsFindings := auditAgentSettings(work, home, opts.ManagedSettingsPath)
 		rep.AgentSettingsFiles = settingsFiles
 		rep.Findings = append(rep.Findings, settingsFindings...)
 	}

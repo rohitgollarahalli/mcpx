@@ -115,7 +115,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		fmt.Fprintln(w, "  mcpx scan --demo")
 		return
 	}
-	fmt.Fprintln(w, p.bold("Configs"))
+	if len(r.Configs) > 0 {
+		fmt.Fprintln(w, p.bold("Configs"))
+	}
 	for _, c := range r.Configs {
 		switch c.Servers {
 		case -1:
@@ -188,7 +190,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	}
 	hidden := 0
 	shown := map[string]bool{} // rules printed above, for "Rule pages"
-	fmt.Fprintln(w, p.bold("Servers"))
+	if len(r.Servers) > 0 {
+		fmt.Fprintln(w, p.bold("Servers"))
+	}
 	for _, s := range r.Servers {
 		fs := byServer[s.Name]
 		var status string
@@ -367,7 +371,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	if r.BaselineMissingSizes {
 		fmt.Fprintln(w, p.dim("         baseline has no sizes yet; run with --update-baseline"))
 	}
-	if !r.Demo && (r.Worst() >= SevMedium || c[SevInfo] > 0) {
+	if len(r.Servers) > 0 && !r.Demo && (r.Worst() >= SevMedium || c[SevInfo] > 0) {
 		fmt.Fprintf(w, "\n%s Put mcpx in front of these servers to block flagged tools, pin tool\n", p.bold("Next:"))
 		fmt.Fprintln(w, "      definitions, and audit every call:")
 		fmt.Fprintln(w, "        mcpx scan --emit-config > mcpx.yaml; mcpx -c mcpx.yaml")
