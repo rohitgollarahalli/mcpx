@@ -516,6 +516,13 @@ func (c *Client) writeLocked(line []byte, stall time.Duration) error {
 // exit, and wsem stays held, so no other spawn can happen meanwhile. A closed
 // client, or one still in its respawn backoff, fails at once as before.
 func (c *Client) startLocked(ctx context.Context) error {
+	var timer *time.Timer
+	var expired <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for !c.running && c.exited != nil && !c.closed && !c.closing.Load() && time.Since(c.lastSpawn) >= respawnBackoff {
 		exited := c.exited
 		select {
@@ -523,10 +530,18 @@ func (c *Client) startLocked(ctx context.Context) error {
 			return c.ensureStartedLocked()
 		default:
 		}
+		if timer == nil {
+			timer = time.NewTimer(reapWait)
+			expired = timer.C
+		}
 		c.mu.Unlock()
 		select {
 		case <-exited:
 		case <-ctx.Done():
+		case <-expired:
+			c.mu.Lock()
+			c.log().Warn("stdio backend stopped by a write was not reaped in time, starting a new one anyway", "server", c.name, "wait", reapWait)
+			return c.ensureStartedLocked()
 		}
 		c.mu.Lock()
 		if err := ctx.Err(); err != nil {
@@ -796,6 +811,12 @@ const (
 	stdoutExitCap   = 5 * time.Second
 )
 
+// reapWait is the longest a respawn or Close waits for a child that a stopped
+// write killed to be reaped. After that they go ahead as before this fix:
+// off Linux a grandchild holding stdout can keep the read loop from ever
+// finishing. A var so tests can shorten it.
+var reapWait = stdoutExitCap + time.Second
+
 // exitReader reads the child's stdout. Once the child has exited it arms a
 // read deadline before every Read, so only time spent waiting on an idle pipe
 // counts against the grace: a slow consumer between reads cannot make an
@@ -955,12 +976,19 @@ func (c *Client) Close() error {
 	}
 	c.mu.Lock()
 	c.closed = true
-	cmd, proc, stdin, exited := c.cmd, c.proc, c.stdin, c.exited
+	cmd, proc, stdin, exited, running := c.cmd, c.proc, c.stdin, c.exited, c.running
 	c.mu.Unlock()
 	// A server that is not running may still have a child that a stopped write
-	// killed and the read loop has not yet reaped; wait for it as well. exited
-	// is already closed for one that has finished.
+	// killed and the read loop has not yet reaped; wait for it, up to reapWait.
+	// exited is already closed for one that has finished.
 	if cmd == nil {
+		return nil
+	}
+	if !running {
+		select {
+		case <-exited:
+		case <-time.After(reapWait):
+		}
 		return nil
 	}
 	if stdin != nil {

@@ -14,7 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `mcpx_request_duration_ms` no longer includes standalone SSE streams (a GET answered with `text/event-stream`), so an open stream cannot land in the `+Inf` bucket and trigger `McpxSlowRequests`. These streams still count in `mcpx_requests_total`. Tool calls answered over SSE are still measured (#287).
 
-- When a write to a stdio server is stopped (the caller cancelled or the server stopped reading), the server is now killed before it is marked dead, no new server is started until the old one has been reaped, and `Close` waits for the old one even though it is no longer marked running (#237).
+- When a write to a stdio server is stopped (the caller cancelled or the server stopped reading), the server is now killed before it is marked dead, no new server is started until the old one has been reaped, and `Close` waits for the old one even though it is no longer marked running (#237). Both waits are bounded at about 6 seconds, after which the respawn or `Close` goes ahead anyway.
 
 - `mcpx scan` no longer reports MCPX001 for a zero-width joiner between emoji or a non-joiner between Arabic-script letters, or a non-joiner (or a joiner after a virama) in Indic scripts (up to 32 per tool definition across all its fields). Old-style Malayalam chillu (a joiner after the virama before a space, punctuation or the end of the text) is accepted. Joiners in Latin words, runs, at the end of a word, or next to other hidden characters are still flagged, and so is every joiner in a tool name or property name (#374).
 
