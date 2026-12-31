@@ -132,7 +132,9 @@ func TestCheckURL_InvalidUTF8HighBytesFailClosed(t *testing.T) {
 // A percent-escape that decodes to non-ASCII is refused after decoding. A
 // bare IPv6 literal with a zone id is the one shape where nothing else looks
 // at the decoded text: classifyIPv6 drops everything after the "%", and the
-// text before it is a public address (2001:db8 is documentation space, which the guard treats as internal). Only the non-ASCII scan refuses these.
+// text before it is a public address (2606:4700::1111; 2001:db8 would not do,
+// because the guard treats documentation space as internal). Only the
+// non-ASCII scan refuses these.
 func TestCheckURL_PercentDecodedNonASCIIZoneFailsClosed(t *testing.T) {
 	for _, in := range []string{
 		"http://2606:4700::1111%25%C3%A9/",

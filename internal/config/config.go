@@ -991,6 +991,10 @@ func rejectNullArgNames(data []byte) error {
 	return findNullArgNames(&doc, 0)
 }
 
+// findNullArgNames matches the key by name anywhere in the document; the name
+// is only meaningful in a tool_rules entry, so this can only reject more. The
+// walk is not memoized: load runs it after the main decode, which already
+// refuses excessive aliasing, so the node count it visits is bounded.
 func findNullArgNames(n *yaml.Node, depth int) error {
 	if n == nil || depth > 64 {
 		return nil
@@ -1001,6 +1005,9 @@ func findNullArgNames(n *yaml.Node, depth int) error {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
+			for k.Kind == yaml.AliasNode && k.Alias != nil {
+				k = k.Alias // a key can itself be an alias (`*k :`)
+			}
 			if k.Kind == yaml.ScalarNode && k.Value == "deny_internal_urls" {
 				for v.Kind == yaml.AliasNode && v.Alias != nil {
 					v = v.Alias

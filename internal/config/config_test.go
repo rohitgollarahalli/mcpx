@@ -1295,7 +1295,7 @@ servers:
 		"tilde":        " ~",
 		"null":         " null",
 		"Null":         " Null",
-		"quoted tilde": " !!null ''",
+		"null tag":     " !!null ''",
 	} {
 		_, err := loadFromStringErr(wrap(tail))
 		if err == nil || !strings.Contains(err.Error(), "deny_internal_urls") || !strings.Contains(err.Error(), "list at least one argument name, or remove the key") {
@@ -1316,6 +1316,25 @@ servers:
     policy: *p
 `); err == nil {
 		t.Error("null via alias: expected an error")
+	}
+	// The key itself written as an alias of an earlier key.
+	for name, entry := range map[string]string{
+		"alias key":          "*k :",
+		"explicit alias key": "? *k",
+	} {
+		if _, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        a:
+          &k deny_internal_urls: [x]
+        fetch:
+          ` + entry + `
+`); err == nil || !strings.Contains(err.Error(), "list at least one argument name, or remove the key") {
+			t.Errorf("%s: err = %v, want the empty-list error", name, err)
+		}
 	}
 	// An absent key, and a tool rule with only args, still load.
 	cfg, err := loadFromStringErr(`
