@@ -205,6 +205,10 @@ type Client struct {
 	pmu       sync.Mutex
 	pending   map[uint64]pendingCall
 	limitName string // guarded by pmu; a reload can rename the same reply cap
+
+	// testHookBeforeExit, when set by a test, runs in readLoop after the child
+	// has been reaped and before the exit is recorded and exited is closed.
+	testHookBeforeExit atomic.Pointer[func()]
 }
 
 // liveStdin is the current child's stdin, for Close to reach without mu.
@@ -304,7 +308,7 @@ func (c *Client) Notify(body []byte) error {
 		}
 		c.initNote = line
 	}
-	if err := c.ensureStartedLocked(); err != nil {
+	if err := c.startLocked(ctx); err != nil {
 		c.mu.Unlock()
 		return err
 	}
@@ -332,7 +336,7 @@ func (c *Client) sendCall(ctx context.Context, req wireMsg, id uint64) (chan cal
 	}
 	defer c.unlockWrite()
 	c.mu.Lock()
-	if err := c.ensureStartedLocked(); err != nil {
+	if err := c.startLocked(ctx); err != nil {
 		c.mu.Unlock()
 		return nil, err
 	}
@@ -391,6 +395,10 @@ const (
 // a write finished and before it disarms the watchdog and ctx.
 var testHookWriteFinished func()
 
+// testHookBeforeStopKill, when set by a test, runs in writeLine's stop after it
+// has claimed the outcome and before it kills the child, to hold the kill back.
+var testHookBeforeStopKill func()
+
 // writeLine writes one line to the child's stdin. A child that has stopped
 // reading its stdin blocks the write once the pipe is full, so a stalled write
 // is bounded: the line goes out in chunks of writeChunk, and if the child does
@@ -415,6 +423,9 @@ func writeLine(ctx context.Context, stdin io.WriteCloser, proc *reaper, line []b
 	var state atomic.Int32
 	stop := func(to int32) {
 		if state.CompareAndSwap(writeRunning, to) {
+			if testHookBeforeStopKill != nil {
+				testHookBeforeStopKill()
+			}
 			proc.killGroup()
 			_ = stdin.Close()
 		}
@@ -462,6 +473,15 @@ func (c *Client) write(ctx context.Context, stdin io.WriteCloser, proc *reaper, 
 		return err
 	}
 	if stopped, err := writeLine(ctx, stdin, proc, line, stall); err != nil {
+		if stopped {
+			// The stop that claimed the outcome kills the child too, but from
+			// another goroutine that may not have got there yet. Kill here, before
+			// the server is marked dead, so a queued call cannot start a second
+			// child while this one lives and Close cannot return before it is
+			// gone. killGroup takes only the reaper's own lock, never c.mu, and
+			// is a no-op once the child has been reaped.
+			proc.killGroup()
+		}
 		c.mu.Lock()
 		if c.gen == gen {
 			c.lastErr = err
@@ -487,6 +507,48 @@ func (c *Client) writeLocked(line []byte, stall time.Duration) error {
 		return fmt.Errorf("writing to %q: %w", c.cfg.Command, err)
 	}
 	return nil
+}
+
+// startLocked is ensureStartedLocked for a caller holding wsem. A write that
+// stopped the child marks the server dead at once (see write), before the read
+// loop has reaped that child. No second child is started until it has been:
+// mu is given up while waiting, since the read loop takes it to record the
+// exit, and wsem stays held, so no other spawn can happen meanwhile. A closed
+// client, or one still in its respawn backoff, fails at once as before.
+func (c *Client) startLocked(ctx context.Context) error {
+	var timer *time.Timer
+	var expired <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for !c.running && c.exited != nil && !c.closed && !c.closing.Load() && time.Since(c.lastSpawn) >= respawnBackoff {
+		exited := c.exited
+		select {
+		case <-exited:
+			return c.ensureStartedLocked()
+		default:
+		}
+		if timer == nil {
+			timer = time.NewTimer(reapWait)
+			expired = timer.C
+		}
+		c.mu.Unlock()
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		case <-expired:
+			c.mu.Lock()
+			c.log().Warn("stdio backend stopped by a write was not reaped in time, starting a new one anyway", "server", c.name, "wait", reapWait)
+			return c.ensureStartedLocked()
+		}
+		c.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return c.ensureStartedLocked()
 }
 
 func (c *Client) ensureStartedLocked() error {
@@ -689,6 +751,9 @@ func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited 
 	// hang is NOT fixed there, and grandchildren are not killed there.
 	_ = stdoutFile.Close()
 	finishStderr(stderr, drained)
+	if h := c.testHookBeforeExit.Load(); h != nil {
+		(*h)()
+	}
 
 	c.mu.Lock()
 	// A child that a write already stopped (see write) keeps the error that
@@ -745,6 +810,12 @@ const (
 	stdoutExitGrace = 100 * time.Millisecond
 	stdoutExitCap   = 5 * time.Second
 )
+
+// reapWait is the longest a respawn or Close waits for a child that a stopped
+// write killed to be reaped. After that they go ahead as before this fix:
+// off Linux a grandchild holding stdout can keep the read loop from ever
+// finishing. A var so tests can shorten it.
+var reapWait = stdoutExitCap + time.Second
 
 // exitReader reads the child's stdout. Once the child has exited it arms a
 // read deadline before every Read, so only time spent waiting on an idle pipe
@@ -907,7 +978,17 @@ func (c *Client) Close() error {
 	c.closed = true
 	cmd, proc, stdin, exited, running := c.cmd, c.proc, c.stdin, c.exited, c.running
 	c.mu.Unlock()
-	if !running || cmd == nil {
+	// A server that is not running may still have a child that a stopped write
+	// killed and the read loop has not yet reaped; wait for it, up to reapWait.
+	// exited is already closed for one that has finished.
+	if cmd == nil {
+		return nil
+	}
+	if !running {
+		select {
+		case <-exited:
+		case <-time.After(reapWait):
+		}
 		return nil
 	}
 	if stdin != nil {
