@@ -1291,11 +1291,11 @@ servers:
 `
 	}
 	for name, tail := range map[string]string{
-		"blank":        "",
-		"tilde":        " ~",
-		"null":         " null",
-		"Null":         " Null",
-		"null tag":     " !!null ''",
+		"blank":    "",
+		"tilde":    " ~",
+		"null":     " null",
+		"Null":     " Null",
+		"null tag": " !!null ''",
 	} {
 		_, err := loadFromStringErr(wrap(tail))
 		if err == nil || !strings.Contains(err.Error(), "deny_internal_urls") || !strings.Contains(err.Error(), "list at least one argument name, or remove the key") {
