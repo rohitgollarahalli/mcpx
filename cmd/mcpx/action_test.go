@@ -42,7 +42,15 @@ func writeFakeMcpx(t *testing.T, code int, silent bool, mdFile string, supportsM
 	return binDir, argsFile
 }
 
+func skipNoBash(t *testing.T) {
+	t.Helper()
+	if err := exec.Command("bash", "--version").Run(); err != nil {
+		t.Skip("working bash is required for script tests")
+	}
+}
+
 func TestActionScanScript(t *testing.T) {
+	skipNoBash(t)
 	cases := []struct {
 		name      string
 		code      int
@@ -70,7 +78,7 @@ func TestActionScanScript(t *testing.T) {
 			bin, argsFile := writeFakeMcpx(t, tc.code, tc.silent, "", false)
 			dir := t.TempDir()
 			out := filepath.Join(dir, "out")
-			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd := exec.Command("bash", script) //nolint:gosec // fixed repo script
 			cmd.Dir = dir
 			_ = os.WriteFile(filepath.Join(dir, "a.json"), nil, 0o600) // the glob test must not expand to this
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
@@ -100,6 +108,8 @@ func TestActionScanScript(t *testing.T) {
 }
 
 func TestActionScanScriptSummary(t *testing.T) {
+	skipNoBash(t)
+
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "action-scan.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +124,7 @@ func TestActionScanScriptSummary(t *testing.T) {
 				t.Fatal(err)
 			}
 			binDir, argsFile := writeFakeMcpx(t, code, false, mdFile, true)
-			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd := exec.Command("bash", script) //nolint:gosec // fixed repo script
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(),
 				"PATH="+binDir+":"+os.Getenv("PATH"),
@@ -162,7 +172,7 @@ func TestActionScanScriptSummary(t *testing.T) {
 		// mdFile argument is "" so the fake mcpx does not rewrite mcpx.md;
 		// verifying the stale file is removed and not appended.
 		binDir, argsFile := writeFakeMcpx(t, 0, false, "", true)
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command("bash", script) //nolint:gosec // fixed repo script
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
 			"PATH="+binDir+":"+os.Getenv("PATH"),
@@ -205,7 +215,7 @@ func TestActionScanScriptSummary(t *testing.T) {
 			}
 			summary := filepath.Join(dir, "summary.md")
 			binDir, argsFile := writeFakeMcpx(t, 0, false, "", tc.supportsMD)
-			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd := exec.Command("bash", script) //nolint:gosec // fixed repo script
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(),
 				"PATH="+binDir+":"+os.Getenv("PATH"),
@@ -253,7 +263,7 @@ func TestActionScanScriptSummary(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(binDir, "mcpx"), []byte(wrapper), 0o700); err != nil { //nolint:gosec // test stub must be executable
 			t.Fatal(err)
 		}
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command("bash", script) //nolint:gosec // fixed repo script
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
 			"PATH="+binDir+":"+os.Getenv("PATH"),
@@ -356,6 +366,7 @@ func TestActionYAML(t *testing.T) {
 }
 
 func TestActionInstallScriptValidatesVersion(t *testing.T) {
+	skipNoBash(t)
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "action-install.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -369,7 +380,7 @@ func TestActionInstallScriptValidatesVersion(t *testing.T) {
 		{"v1.0.0\n; echo pwn", false}, {"v1.0.0\n", false}, {"v1.0.0\r", false}, {"\nv1.0.0", false},
 		{"v1.2.3..", false}, {"v1.2.3-..", false}, {"v1.2.3-", false}, {"v1.2.3.4", false}, {"v1.2.3-rc..1", false},
 	} {
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command("bash", script) //nolint:gosec // fixed repo script
 		cmd.Env = append(os.Environ(), "MCPX_VERSION_INPUT="+tc.version, "ACTION_PATH="+t.TempDir(), "BIN_DIR="+t.TempDir())
 		out, err := cmd.CombinedOutput()
 		if err == nil {
@@ -381,7 +392,7 @@ func TestActionInstallScriptValidatesVersion(t *testing.T) {
 	// Valid forms get past validation: they fail later on the missing
 	// install.sh / go module in the empty ACTION_PATH, not on the version.
 	for _, v := range []string{"v0.2.0", "v1.10.3-rc.1", "source"} {
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command("bash", script) //nolint:gosec // fixed repo script
 		cmd.Env = append(os.Environ(), "MCPX_VERSION_INPUT="+v, "ACTION_PATH="+t.TempDir(), "BIN_DIR="+t.TempDir())
 		out, _ := cmd.CombinedOutput()
 		if strings.Contains(string(out), "invalid version") || strings.Contains(string(out), "is empty") {
