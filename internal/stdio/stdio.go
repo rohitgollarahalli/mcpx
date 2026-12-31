@@ -205,6 +205,10 @@ type Client struct {
 	pmu       sync.Mutex
 	pending   map[uint64]pendingCall
 	limitName string // guarded by pmu; a reload can rename the same reply cap
+
+	// testHookBeforeExit, when set by a test, runs in readLoop after the child
+	// has been reaped and before the exit is recorded and exited is closed.
+	testHookBeforeExit atomic.Pointer[func()]
 }
 
 // liveStdin is the current child's stdin, for Close to reach without mu.
@@ -304,7 +308,7 @@ func (c *Client) Notify(body []byte) error {
 		}
 		c.initNote = line
 	}
-	if err := c.ensureStartedLocked(); err != nil {
+	if err := c.startLocked(ctx); err != nil {
 		c.mu.Unlock()
 		return err
 	}
@@ -332,7 +336,7 @@ func (c *Client) sendCall(ctx context.Context, req wireMsg, id uint64) (chan cal
 	}
 	defer c.unlockWrite()
 	c.mu.Lock()
-	if err := c.ensureStartedLocked(); err != nil {
+	if err := c.startLocked(ctx); err != nil {
 		c.mu.Unlock()
 		return nil, err
 	}
@@ -503,6 +507,33 @@ func (c *Client) writeLocked(line []byte, stall time.Duration) error {
 		return fmt.Errorf("writing to %q: %w", c.cfg.Command, err)
 	}
 	return nil
+}
+
+// startLocked is ensureStartedLocked for a caller holding wsem. A write that
+// stopped the child marks the server dead at once (see write), before the read
+// loop has reaped that child. No second child is started until it has been:
+// mu is given up while waiting, since the read loop takes it to record the
+// exit, and wsem stays held, so no other spawn can happen meanwhile. A closed
+// client, or one still in its respawn backoff, fails at once as before.
+func (c *Client) startLocked(ctx context.Context) error {
+	for !c.running && c.exited != nil && !c.closed && !c.closing.Load() && time.Since(c.lastSpawn) >= respawnBackoff {
+		exited := c.exited
+		select {
+		case <-exited:
+			return c.ensureStartedLocked()
+		default:
+		}
+		c.mu.Unlock()
+		select {
+		case <-exited:
+		case <-ctx.Done():
+		}
+		c.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return c.ensureStartedLocked()
 }
 
 func (c *Client) ensureStartedLocked() error {
@@ -705,6 +736,9 @@ func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited 
 	// hang is NOT fixed there, and grandchildren are not killed there.
 	_ = stdoutFile.Close()
 	finishStderr(stderr, drained)
+	if h := c.testHookBeforeExit.Load(); h != nil {
+		(*h)()
+	}
 
 	c.mu.Lock()
 	// A child that a write already stopped (see write) keeps the error that
@@ -921,9 +955,12 @@ func (c *Client) Close() error {
 	}
 	c.mu.Lock()
 	c.closed = true
-	cmd, proc, stdin, exited, running := c.cmd, c.proc, c.stdin, c.exited, c.running
+	cmd, proc, stdin, exited := c.cmd, c.proc, c.stdin, c.exited
 	c.mu.Unlock()
-	if !running || cmd == nil {
+	// A server that is not running may still have a child that a stopped write
+	// killed and the read loop has not yet reaped; wait for it as well. exited
+	// is already closed for one that has finished.
+	if cmd == nil {
 		return nil
 	}
 	if stdin != nil {
