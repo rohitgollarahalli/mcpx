@@ -951,6 +951,9 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 	if err := rejectExtraDocuments(dec); err != nil {
 		return nil, fmt.Errorf("parsing config file: %w", err)
 	}
+	if err := rejectNullArgNames(data); err != nil {
+		return nil, fmt.Errorf("parsing config file: %w", err)
+	}
 
 	// OpenAPI spec paths are relative to the config file, so a config and
 	// its specs can move together. URLs are left as they are.
@@ -971,6 +974,53 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// rejectNullArgNames fails when a deny_internal_urls key has no value (blank,
+// ~ or null). yaml.v3 never calls UnmarshalYAML for a null node, so such a key
+// would decode as nil, indistinguishable from an absent key, and the tool
+// would load with no guard: a typo that fails open. It is treated like the
+// empty list, which validateArgNames rejects. The walk follows aliases so a
+// shared policy anchor is covered, and checks the first document only, as
+// load does.
+func rejectNullArgNames(data []byte) error {
+	var doc yaml.Node
+	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&doc); err != nil {
+		return nil // empty file or a syntax error the main decode already reported
+	}
+	return findNullArgNames(&doc, 0)
+}
+
+func findNullArgNames(n *yaml.Node, depth int) error {
+	if n == nil || depth > 64 {
+		return nil
+	}
+	switch n.Kind {
+	case yaml.AliasNode:
+		return findNullArgNames(n.Alias, depth+1)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if k.Kind == yaml.ScalarNode && k.Value == "deny_internal_urls" {
+				for v.Kind == yaml.AliasNode && v.Alias != nil {
+					v = v.Alias
+				}
+				if v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" {
+					return fmt.Errorf("line %d: deny_internal_urls: list at least one argument name, or remove the key", k.Line)
+				}
+			}
+			if err := findNullArgNames(v, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		for _, c := range n.Content {
+			if err := findNullArgNames(c, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // errMultiDocument is returned for a config file that holds settings in more

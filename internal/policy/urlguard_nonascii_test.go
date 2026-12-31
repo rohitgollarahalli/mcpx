@@ -111,3 +111,50 @@ func TestCheckURL_MulticastAndMetadataNames(t *testing.T) {
 		}
 	}
 }
+
+// Raw bytes 0xf0-0xff are never valid UTF-8 and must count as non-ASCII like
+// every other byte >= 0x80. They sit in the userinfo here so that no host
+// check can refuse them: only the non-ASCII scan stands between this input
+// and a pass.
+func TestCheckURL_InvalidUTF8HighBytesFailClosed(t *testing.T) {
+	for _, in := range []string{
+		"http://user\xff@example.com/",
+		"http://user\xf0@example.com/",
+		"http://\xf8:pw@example.com/",
+		"\xff" + "http://example.com/",
+	} {
+		if got := policy.CheckURLForTest(in); got != vUnparsable {
+			t.Errorf("checkURL(%q) = %d, want %d", in, got, vUnparsable)
+		}
+	}
+}
+
+// A percent-escape that decodes to non-ASCII is refused after decoding. A
+// bare IPv6 literal with a zone id is the one shape where nothing else looks
+// at the decoded text: classifyIPv6 drops everything after the "%", and the
+// text before it is a public address (2001:db8 is documentation space, which the guard treats as internal). Only the non-ASCII scan refuses these.
+func TestCheckURL_PercentDecodedNonASCIIZoneFailsClosed(t *testing.T) {
+	for _, in := range []string{
+		"http://2606:4700::1111%25%C3%A9/",
+		"http://2606:4700::1111%25%EF%BC%91/",
+		"http://2606:4700::1111%25%F0%9D%9F%8F/",
+	} {
+		if got := policy.CheckURLForTest(in); got != vUnparsable {
+			t.Errorf("checkURL(%q) = %d, want %d", in, got, vUnparsable)
+		}
+	}
+}
+
+// Only the text before the FIRST percent sign is judged on its own. A host
+// that starts with an escape and decodes to a public name is not refused
+// because an intermediate prefix happens to decode to localhost.
+func TestCheckURL_PercentCutsAtFirstPercent(t *testing.T) {
+	for _, in := range []string{
+		"http://%6cocalhost%2ex/",
+		"http://%6cocalhost%2e%78/",
+	} {
+		if got := policy.CheckURLForTest(in); got != vOK {
+			t.Errorf("checkURL(%q) = %d, want %d (decodes to localhost.x)", in, got, vOK)
+		}
+	}
+}

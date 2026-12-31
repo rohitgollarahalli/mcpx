@@ -1,6 +1,7 @@
 package policy_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -268,6 +269,7 @@ func TestEvaluate_DenyInternalURLs(t *testing.T) {
 		{"empty string fails closed", "fetch", map[string]any{"url": ""}, false, policy.CodeArgURLUnparseable},
 		{"number fails closed", "fetch", map[string]any{"url": float64(2130706433)}, false, policy.CodeArgURLUnparseable},
 		{"bool fails closed", "fetch", map[string]any{"url": true}, false, policy.CodeArgURLUnparseable},
+		{"out-of-range number is unsupported, not unparseable", "fetch", map[string]any{"url": json.Number("1e999")}, false, policy.CodeArgNumberUnsupported},
 		{"array fails closed", "fetch", map[string]any{"url": []any{"http://127.0.0.1"}}, false, policy.CodeArgNonScalar},
 		{"object fails closed", "fetch", map[string]any{"url": map[string]any{"href": "http://127.0.0.1"}}, false, policy.CodeArgNonScalar},
 		{"null fails closed", "fetch", map[string]any{"url": nil}, false, policy.CodeArgNonScalar},
@@ -331,5 +333,22 @@ func TestEvaluate_DenyInternalURLsMakesPolicyEffective(t *testing.T) {
 	e := urlRuleEngine("url")
 	if !e.Configured("srv", "") {
 		t.Error("a policy with only deny_internal_urls must count as configured")
+	}
+}
+
+// The reason for a listed argument that is not a string is fixed text: it
+// names the tool and argument but never echoes the value.
+func TestEvaluate_DenyInternalURLsNonStringReasonDoesNotEchoValue(t *testing.T) {
+	e := urlRuleEngine("url")
+	for name, v := range map[string]any{
+		"float":  float64(2130706433),
+		"number": json.Number("2130706433"),
+		"bool":   true,
+	} {
+		res := e.Evaluate("srv", "", makeCallWithArgs("fetch", map[string]any{"url": v}))
+		const want = `tool "fetch" argument "url" must be a string holding a URL (deny_internal_urls)`
+		if res.Allowed || res.Code != policy.CodeArgURLUnparseable || res.Reason != want {
+			t.Errorf("%s: got allowed=%v code=%q reason=%q, want reason %q", name, res.Allowed, res.Code, res.Reason, want)
+		}
 	}
 }
