@@ -18,6 +18,26 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/scan"
 )
 
+func isolateScanEnvironment(t *testing.T) (string, string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(dir, "appdata"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+	t.Setenv("ProgramFiles", filepath.Join(dir, "program-files"))
+	t.Chdir(dir)
+
+	managedSettingsPath := filepath.Join(dir, "managed-settings.json")
+	return dir, managedSettingsPath
+}
+
 func TestParseInterspersed(t *testing.T) {
 	cases := []struct {
 		args       []string
@@ -150,6 +170,33 @@ func TestRunScanNoConfigsMentionsDemo(t *testing.T) {
 	}
 }
 
+func TestRunScanNoMCPConfigsWithAgentSettingsIsAnError(t *testing.T) {
+	_, managedSettingsPath := isolateScanEnvironment(t)
+
+	codexDir := filepath.Join(os.Getenv("HOME"), ".codex")
+	if err := os.MkdirAll(codexDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	config := "approval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n"
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := runScanWithManagedSettingsPath(nil, &out, &errOut, managedSettingsPath)
+
+	if code != scanExitError {
+		t.Fatalf("exit %d, want %d; stdout: %s; stderr: %s", code, scanExitError, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "Codex") {
+		t.Errorf("expected agent settings to be scanned:\n%s", out.String())
+	}
+	if !strings.Contains(errOut.String(), "no MCP client configs found") {
+		t.Errorf("expected no-config warning:\n%s", errOut.String())
+	}
+}
+
 func TestRunScanReportsMalformedConfigPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "broken.yaml")
 	writeConfig(t, path, "listen: [\n")
@@ -242,13 +289,19 @@ func TestRunScanPoisonedDemo(t *testing.T) {
 }
 
 func TestRunScanUnscannedServerIsAnError(t *testing.T) {
+	_, managedSettingsPath := isolateScanEnvironment(t)
 	cfg := filepath.Join(t.TempDir(), "mcp.json")
 	conf := `{"mcpServers": {"gone": {"command": "/nonexistent/mcp-server"}}}`
 	if err := os.WriteFile(cfg, []byte(conf), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out, errOut bytes.Buffer
-	code := runScan([]string{"--timeout", "5s", cfg}, &out, &errOut)
+	code := runScanWithManagedSettingsPath(
+		[]string{"--timeout", "5s", cfg},
+		&out,
+		&errOut,
+		managedSettingsPath,
+	)
 	if code != scanExitError || !strings.Contains(errOut.String(), "could not be scanned") {
 		t.Errorf("exit %d, want %d; stderr: %s", code, scanExitError, errOut.String())
 	}
@@ -268,6 +321,7 @@ func TestErrWriterKeepsFirstError(t *testing.T) {
 }
 
 func TestRunScanNothingCheckedIsAnError(t *testing.T) {
+	_, managedSettingsPath := isolateScanEnvironment(t)
 	dir := t.TempDir()
 	for name, conf := range map[string]string{
 		"empty":   `{"mcpServers": {}}`,
@@ -278,7 +332,7 @@ func TestRunScanNothingCheckedIsAnError(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out, errOut bytes.Buffer
-		if code := runScan([]string{cfg}, &out, &errOut); code != scanExitError {
+		if code := runScanWithManagedSettingsPath([]string{cfg}, &out, &errOut, managedSettingsPath); code != scanExitError {
 			t.Errorf("%s: exit %d, want %d; stderr: %s", name, code, scanExitError, errOut.String())
 		}
 	}
@@ -317,6 +371,7 @@ func TestErrLineSanitizes(t *testing.T) {
 }
 
 func TestRunScanHTTPErrorRedactsSecret(t *testing.T) {
+	_, managedSettingsPath := isolateScanEnvironment(t)
 	const secret = "SECRETVALUE"
 
 	for _, status := range []int{
@@ -383,7 +438,7 @@ func TestRunScanHTTPErrorRedactsSecret(t *testing.T) {
 					t.Run(tc.name, func(t *testing.T) {
 						var out, errOut bytes.Buffer
 
-						code := runScan(tc.args, &out, &errOut)
+						code := runScanWithManagedSettingsPath(tc.args, &out, &errOut, managedSettingsPath)
 
 						if code != scanExitError {
 							t.Errorf("exit = %d, want %d", code, scanExitError)

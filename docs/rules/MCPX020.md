@@ -2,7 +2,17 @@
 
 ## What it flags
 
-Claude Code `permissions.allow` entries containing bare `Bash` or `Bash(*)`.
+Claude Code `permissions.allow` entries matching any of these patterns:
+
+- `Bash`
+- `Bash(*)`
+- `Bash(*:*)`
+- `Bash(**)`
+- `*` (global wildcard allowing every tool, including Bash)
+
+The scanner does not flag `Bash(:*)`.
+
+Only `permissions.allow` entries are checked. Matching entries in `deny` or `ask` do not trigger this finding.
 
 ## Why it matters
 
@@ -10,13 +20,11 @@ These broad rules allow shell commands without command-level restrictions, incre
 
 ## Example
 
-```json
-{
-  "permissions": {
-    "allow": ["Bash"]
-  }
-}
-```
+    {
+      "permissions": {
+        "allow": ["Bash(*)"]
+      }
+    }
 
 ## False positives
 

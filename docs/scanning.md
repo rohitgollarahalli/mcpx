@@ -24,7 +24,7 @@ No Go toolchain? Use the install script, which downloads the release binary for 
 | `unsafe-tool-name` | high | Path traversal, path separators, control characters, mixed-script look-alikes and fullwidth characters in tool names. |
 | `unpinned-package` | medium | A stdio server started through `npx`, `uvx`, `pipx run`, `docker run` or a similar launcher with no exact version, so the latest release runs on every start. Read from the config, so it also covers servers that failed to start |
 | `approval-bypass` | high | Claude Code configured to bypass permission prompts (`bypassPermissions`). |
-| `unrestricted-bash` | medium | Claude Code allows bare `Bash` or `Bash(*)`. |
+| `unrestricted-bash` | medium | Claude Code allows `Bash`, `Bash(*)`, `Bash(*:*)`, `Bash(**)`, or `*` (global wildcard). `Bash(:*)` is not flagged. Only `permissions.allow` is checked. |
 | `project-hook` | info / high | Project hooks that run commands; high when download-and-execute behavior is detected. |
 | `codex-full-access` | high | Codex disables approvals while granting unrestricted sandbox access. |
 | `insecure-transport` | medium / high | A remote backend reached over plain `http://` to a non-loopback host (high when the entry also sends `headers`), or a remote OpenAPI spec URL over plain `http://` (always medium) |
@@ -196,19 +196,21 @@ The scanner checks for:
   `approval_policy = "never"` with
   `sandbox_mode = "danger-full-access"`.
 
-Codex checks the top-level configuration values; profile-specific overrides
-are not inspected. Only project-level Claude hooks are inspected; hooks in
-user-level and managed settings are not.
+Codex checks only the top-level values in the user-level `~/.codex/config.toml`.
+Codex project-level configuration and `[profiles.*]` overrides are not
+inspected. User-level Claude Code `settings.local.json` is not discovered;
+only project-level `settings.local.json` is supported. Only project-level
+Claude hooks are inspected; hooks in user-level and managed settings are not.
 
 Download-and-execute detection is heuristic. It recognizes common command
 patterns, not every possible way to download or execute code. A HIGH finding
 is a signal to review the hook, not proof that it is malicious.
 
-Malformed settings are reported without preventing valid sections of the
-same file from being checked.
+Malformed settings sections are reported without preventing independent,
+valid sections of the same file from being checked.
 
 Pass `--no-agent-files` to skip both settings and agent instruction-file
-checks. The JSON report lists discovered settings files in `agentSettings`.
+checks. The JSON report lists discovered settings files in `agentSettingsFiles`.
 
 ## Scan your MCP configs in CI
 

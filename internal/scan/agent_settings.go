@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -248,19 +249,62 @@ func validateClaudeSettings(settings map[string]json.RawMessage) (map[string]jso
 
 	var validationErrors []error
 
+	// Validate permission keys independently so one malformed value
+	// cannot hide findings in another valid value.
 	if raw := settings["permissions"]; len(raw) > 0 {
-		var permissions claudePermissions
+		var permissions map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &permissions); err != nil {
 			validationErrors = append(validationErrors, fmt.Errorf("invalid permissions settings: %w", err))
 			delete(validated, "permissions")
+		} else {
+			for key, value := range permissions {
+				switch key {
+				case "defaultMode":
+					var mode string
+					if err := json.Unmarshal(value, &mode); err != nil {
+						validationErrors = append(validationErrors, fmt.Errorf("invalid permissions.defaultMode setting: %w", err))
+						delete(permissions, key)
+					}
+				case "allow":
+					var allow []string
+					if err := json.Unmarshal(value, &allow); err != nil {
+						validationErrors = append(validationErrors, fmt.Errorf("invalid permissions.allow setting: %w", err))
+						delete(permissions, key)
+					}
+				}
+			}
+
+			if encoded, err := json.Marshal(permissions); err != nil {
+				validationErrors = append(validationErrors, fmt.Errorf("could not encode permissions settings: %w", err))
+				delete(validated, "permissions")
+			} else {
+				validated["permissions"] = encoded
+			}
 		}
 	}
 
+	// Validate hook events independently so one malformed event cannot
+	// hide valid hooks in other events.
 	if raw := settings["hooks"]; len(raw) > 0 {
-		var hooks map[string][]claudeHookGroup
+		var hooks map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &hooks); err != nil {
 			validationErrors = append(validationErrors, fmt.Errorf("invalid hooks settings: %w", err))
 			delete(validated, "hooks")
+		} else {
+			for event, value := range hooks {
+				var groups []claudeHookGroup
+				if err := json.Unmarshal(value, &groups); err != nil {
+					validationErrors = append(validationErrors, fmt.Errorf("invalid hooks.%s settings: %w", event, err))
+					delete(hooks, event)
+				}
+			}
+
+			if encoded, err := json.Marshal(hooks); err != nil {
+				validationErrors = append(validationErrors, fmt.Errorf("could not encode hooks settings: %w", err))
+				delete(validated, "hooks")
+			} else {
+				validated["hooks"] = encoded
+			}
 		}
 	}
 
@@ -291,6 +335,7 @@ func auditClaudeSettings(
 		for _, rule := range permissions.Allow {
 			normalized := strings.Join(strings.Fields(rule), "")
 			if strings.EqualFold(normalized, "Bash") ||
+				strings.EqualFold(normalized, "*") ||
 				strings.EqualFold(normalized, "Bash(*)") ||
 				strings.EqualFold(normalized, "Bash(*:*)") ||
 				strings.EqualFold(normalized, "Bash(**)") {
@@ -354,7 +399,7 @@ func auditClaudeSettings(
 						target,
 						location,
 						message+" Review the hook configuration before trusting this project.",
-						fmt.Sprintf("type=%q, command=%q", hook.Type, command),
+						sanitizeHookEvidence(hook.Type, command),
 					)
 					finding.Severity = severity
 					findings = append(findings, finding)
@@ -364,6 +409,26 @@ func auditClaudeSettings(
 	}
 
 	return findings
+}
+
+var (
+	bearerTokenPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	secretValuePattern = regexp.MustCompile(`(?i)([?&;](?:access_token|refresh_token|token|api[_-]?key|client_secret|password|secret|authorization)=)[^&;\s"'<>]+`)
+	secretEnvPattern   = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|AUTHORIZATION)[A-Z0-9_]*)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
+)
+
+func sanitizeHookEvidence(hookType, command string) string {
+	command = bearerTokenPattern.ReplaceAllString(command, "Bearer [REDACTED]")
+	command = secretValuePattern.ReplaceAllString(command, "${1}[REDACTED]")
+	command = secretEnvPattern.ReplaceAllString(command, "${1}=[REDACTED]")
+
+	const maxEvidenceRunes = 512
+	runes := []rune(command)
+	if len(runes) > maxEvidenceRunes {
+		command = string(runes[:maxEvidenceRunes]) + "…"
+	}
+
+	return fmt.Sprintf("type=%q, command=%q", hookType, command)
 }
 
 func riskyHookCommand(command string) bool {
@@ -413,7 +478,7 @@ func riskyHookCommand(command string) bool {
 
 	// Detect downloads piped directly or indirectly into an interpreter.
 	for i, token := range tokens {
-		if token != "|" {
+		if token != "|" && token != "|&" {
 			continue
 		}
 
@@ -437,19 +502,31 @@ func riskyHookCommand(command string) bool {
 		}
 
 		start := i + 1
+
 		if start < len(tokens) && tokens[start] == "&" {
 			start++
 		}
 
-		for start < len(tokens) && commandName(tokens[start]) == "tee" {
-			for start < len(tokens) && tokens[start] != "|" {
-				start++
-			}
-			if start < len(tokens) {
-				start++
-				if start < len(tokens) && tokens[start] == "&" {
+		// Handle parenthesized pipeline commands.
+		if start < len(tokens) && tokens[start] == "(" {
+			start++
+		}
+
+		for start < len(tokens) &&
+			(commandName(tokens[start]) == "tee" ||
+				commandName(tokens[start]) == "xargs") {
+			if commandName(tokens[start]) == "tee" {
+				for start < len(tokens) && tokens[start] != "|" && tokens[start] != "|&" {
 					start++
 				}
+				if start < len(tokens) {
+					start++
+					if start < len(tokens) && tokens[start] == "&" {
+						start++
+					}
+				}
+			} else {
+				start++
 			}
 		}
 
@@ -475,12 +552,25 @@ func riskyHookCommand(command string) bool {
 		if start < len(tokens) && isInterpreter(tokens[start]) {
 			name := commandName(tokens[start])
 
-			// JSON formatting is not execution of downloaded code.
-			if (name == "python" || name == "python2" || name == "python3") &&
-				start+2 < len(tokens) &&
-				tokens[start+1] == "-m" &&
-				tokens[start+2] == "json.tool" {
+			// Parsing downloaded data with a script is not execution
+			// of the downloaded content.
+			if (name == "python" || name == "python2" || name == "python3" ||
+				name == "node") &&
+				start+1 < len(tokens) &&
+				!strings.HasPrefix(tokens[start+1], "-") {
 				continue
+			}
+
+			// JSON formatting is not execution of downloaded code.
+			if name == "python" || name == "python2" || name == "python3" {
+				if start+1 < len(tokens) && tokens[start+1] == "-mjson.tool" {
+					continue
+				}
+				if start+2 < len(tokens) &&
+					tokens[start+1] == "-m" &&
+					tokens[start+2] == "json.tool" {
+					continue
+				}
 			}
 
 			return true
@@ -532,7 +622,9 @@ func riskyHookCommand(command string) bool {
 
 		var outputFile string
 		for j := i + 1; j+1 < len(tokens); j++ {
-			if tokens[j] == "-o" || tokens[j] == "--output" || tokens[j] == ">" {
+			if tokens[j] == "-o" || tokens[j] == "-O" ||
+				tokens[j] == "--output" ||
+				tokens[j] == ">" || tokens[j] == ">>" {
 				outputFile = tokens[j+1]
 				break
 			}
@@ -552,7 +644,19 @@ func riskyHookCommand(command string) bool {
 			}
 
 			for k := j + 2; k < len(tokens); k++ {
-				if tokens[k] == outputFile {
+				if filepath.Clean(tokens[k]) == filepath.Clean(outputFile) {
+					return true
+				}
+			}
+		}
+	}
+
+	// Detect bare PowerShell iex (iwr ...) and iex (irm ...).
+	for i, token := range tokens {
+		switch commandName(token) {
+		case "iex", "invoke-expression":
+			for j := i + 1; j+1 < len(tokens) && tokens[j] != ")"; j++ {
+				if tokens[j] == "(" && isFetcher(tokens[j+1]) {
 					return true
 				}
 			}

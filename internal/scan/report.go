@@ -267,11 +267,10 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		fmt.Fprintln(w, "\n"+p.bold("Agent settings"))
 		for _, file := range r.AgentSettingsFiles {
 			label := SafeText(file.Client) + " · " + SafeText(file.Path)
-			if file.Error != "" {
-				fmt.Fprintf(w, "  %s\n", p.red("✗ "+label+": "+SafeText(file.Error)))
-				continue
-			}
 			fmt.Fprintf(w, "  %s\n", label)
+			if file.Error != "" {
+				fmt.Fprintf(w, "    %s\n", p.red("✗ "+SafeText(file.Error)))
+			}
 
 			for _, f := range r.Findings {
 				if f.Source != file.Path {

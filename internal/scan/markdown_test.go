@@ -236,6 +236,41 @@ func TestMarkdownAgentFilesAndSkippedServers(t *testing.T) {
 	})
 }
 
+func TestMarkdownAgentSettingsErrorIsReportedAlongsideFindings(t *testing.T) {
+	rep := &Report{
+		AgentSettingsFiles: []AgentSettingsFile{{
+			Client: "claude",
+			Path:   "settings.json",
+			Error:  "invalid JSON",
+		}},
+		Findings: []Finding{{
+			RuleID:   "MCPX020",
+			Rule:     "risky",
+			Severity: SevHigh,
+			Source:   "settings.json",
+			Message:  "dangerous permission detected",
+		}},
+	}
+
+	var buf bytes.Buffer
+	if err := rep.WriteMarkdown(&buf, MarkdownOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{
+		"Partial scan",
+		"agent settings file unreadable",
+		"invalid JSON",
+		"MCPX020",
+		"dangerous permission detected",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Markdown output missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestMarkdownMinSeverityHidesLowerFindings(t *testing.T) {
 	var buf bytes.Buffer
 	if err := sampleMarkdownReport().WriteMarkdown(&buf, MarkdownOptions{MinSeverity: SevHigh}); err != nil {

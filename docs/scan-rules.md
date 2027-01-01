@@ -303,9 +303,10 @@ that requires approval for risky actions.
 
 ## MCPX020 unrestricted-bash
 
-Claude Code's `permissions.allow` includes `Bash`, `Bash(*)`, `Bash(*:*)`
-or `Bash(**)`, allowing unrestricted Bash commands. Only `allow` rules are
-checked; matching entries in `deny` or `ask` do not trigger this finding.
+Claude Code's `permissions.allow` includes `Bash`, `Bash(*)`, `Bash(*:*)`,
+`Bash(**)`, or `*` (a global wildcard that includes Bash), allowing
+unrestricted Bash commands. `Bash(:*)` is not flagged. Only `allow` rules
+are checked; matching entries in `deny` or `ask` do not trigger this finding.
 Remove the broad rule and allow only specific commands.
 
 ## MCPX021 project-hook

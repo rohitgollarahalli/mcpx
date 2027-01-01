@@ -52,6 +52,10 @@ Flags:
 
 // runScan implements the `mcpx scan` subcommand and returns the exit code.
 func runScan(args []string, stdout, stderr io.Writer) int {
+	return runScanWithManagedSettingsPath(args, stdout, stderr, "")
+}
+
+func runScanWithManagedSettingsPath(args []string, stdout, stderr io.Writer, managedSettingsPath string) int {
 	fs := flag.NewFlagSet("mcpx scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	format := fs.String("format", "text", "output format: text, json, sarif, or markdown")
@@ -155,14 +159,15 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	}()
 
 	opts := scan.Options{
-		Paths:          paths,
-		Timeout:        *timeout,
-		Concurrency:    *concurrency,
-		Baseline:       *baseline,
-		UpdateBaseline: *updateBaseline,
-		CleanEnv:       *cleanEnv,
-		Version:        version,
-		NoAgentFiles:   *noAgentFiles,
+		Paths:               paths,
+		Timeout:             *timeout,
+		Concurrency:         *concurrency,
+		Baseline:            *baseline,
+		UpdateBaseline:      *updateBaseline,
+		CleanEnv:            *cleanEnv,
+		Version:             version,
+		NoAgentFiles:        *noAgentFiles,
+		ManagedSettingsPath: managedSettingsPath,
 	}
 
 	if *verbose && *format == "text" && !*emitConfig {
@@ -238,8 +243,8 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 	// Report incomplete coverage even when findings already fail the run.
 	incomplete := ""
 	switch failed, checked := scanCoverage(rep); {
-	case len(rep.Configs) == 0 && len(rep.AgentSettingsFiles) == 0:
-		incomplete = "no MCP client configs or supported agent settings found (run mcpx scan --demo for a sample report)"
+	case len(rep.Configs) == 0:
+		incomplete = "no MCP client configs found (run mcpx scan --demo for a sample report)"
 	case brokenConfigs(rep) > 0:
 		incomplete = fmt.Sprintf("%d config file(s) could not be parsed", brokenConfigs(rep))
 	case agentSettingsErrors(rep) > 0:

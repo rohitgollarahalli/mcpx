@@ -104,7 +104,7 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 	fmt.Fprintln(out, "## mcpx scan")
 	fmt.Fprintln(out)
 
-	if len(r.Configs) == 0 && len(r.Servers) == 0 && len(r.AgentFiles) == 0 && len(r.Findings) == 0 {
+	if len(r.Configs) == 0 && len(r.Servers) == 0 && len(r.AgentFiles) == 0 && len(r.AgentSettingsFiles) == 0 && len(r.Findings) == 0 {
 		fmt.Fprintln(out, "No MCP client configs found.")
 		return out.err
 	}
@@ -133,6 +133,13 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 			skippedAgent++
 		}
 	}
+	unreadableSettings := 0
+	for _, file := range r.AgentSettingsFiles {
+		if file.Error != "" {
+			unreadableSettings++
+		}
+	}
+
 	var parts []string
 	for s := SevCritical; s >= SevInfo; s-- {
 		if c[s] > 0 {
@@ -152,6 +159,10 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 	if skippedAgent > 0 {
 		gaps = append(gaps, plural(skippedAgent, "agent instruction file")+" skipped")
 	}
+	if unreadableSettings > 0 {
+		gaps = append(gaps, plural(unreadableSettings, "agent settings file")+" unreadable")
+	}
+
 	var tail string
 	switch {
 	case len(parts) == 0:
@@ -284,6 +295,15 @@ func (r *Report) WriteMarkdown(w io.Writer, o MarkdownOptions) error {
 	for _, af := range r.AgentFiles {
 		if af.Skipped != "" {
 			notes = append(notes, fmt.Sprintf("Agent instruction file skipped: %s (%s)", mdCode(tildify(af.Path)), mdCode(af.Skipped)))
+		}
+	}
+	for _, file := range r.AgentSettingsFiles {
+		if file.Error != "" {
+			notes = append(notes, fmt.Sprintf(
+				"Agent settings file could not be read: %s (%s)",
+				mdCode(tildify(file.Path)),
+				mdCode(file.Error),
+			))
 		}
 	}
 	if len(notes) > 0 {
