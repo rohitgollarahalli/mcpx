@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -54,6 +55,9 @@ func requireSh(t *testing.T) string {
 // normalizeActionArgs makes path comparisons independent of the separator
 // used by the POSIX shell on the current platform.
 func normalizeActionArgs(args string) string {
+	if runtime.GOOS != "windows" {
+		return args
+	}
 	return strings.ReplaceAll(args, `\`, `/`)
 }
 

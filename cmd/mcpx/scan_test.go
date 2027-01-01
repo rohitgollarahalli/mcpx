@@ -182,7 +182,7 @@ func TestRunScanPoisonedDemo(t *testing.T) {
 		t.Skip("builds and runs the poisoned demo server")
 	}
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "poisoned-mcp")
+	bin := filepath.Join(dir, "poisoned-mcp.exe")
 	build := exec.Command("go", "build", "-o", bin, "../../examples/poisoned-mcp")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building demo server: %v\n%s", err, out)

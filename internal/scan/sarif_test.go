@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -25,6 +26,9 @@ func sampleReport() *Report {
 }
 
 func normalizeSARIFForGolden(data []byte) []byte {
+	if runtime.GOOS != "windows" {
+		return data
+	}
 	re := regexp.MustCompile(`file:///[A-Za-z]:/home/`)
 	return re.ReplaceAll(data, []byte("file:///home/"))
 }
@@ -125,9 +129,15 @@ func TestSARIFStructure(t *testing.T) {
 	if a.Art.URI != ".mcp.json" || a.Art.UriBaseID != "%SRCROOT%" || a.Region == nil || a.Region.StartLine != 7 {
 		t.Errorf("in-repo finding: %+v", a)
 	}
-	if !strings.HasSuffix(b.Art.URI, "/home/u/.cursor/mcp.json") ||
-		!strings.HasPrefix(b.Art.URI, "file:///") ||
-		b.Art.UriBaseID != "" || b.Region != nil {
+	if runtime.GOOS == "windows" {
+		if !strings.HasPrefix(b.Art.URI, "file:///") ||
+			!strings.HasSuffix(b.Art.URI, "/home/u/.cursor/mcp.json") {
+			t.Errorf("out-of-repo URI = %q", b.Art.URI)
+		}
+	} else if b.Art.URI != "file:///home/u/.cursor/mcp.json" {
+		t.Errorf("out-of-repo URI = %q", b.Art.URI)
+	}
+	if b.Art.UriBaseID != "" || b.Region != nil {
 		t.Errorf("out-of-repo finding: %+v", b)
 	}
 	if c.Region == nil || c.Region.StartLine != 12 {
@@ -254,5 +264,31 @@ func TestSARIFFindingWithoutSourceUsesFirstConfig(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "physicalLocation") {
 		t.Errorf("no known file: physicalLocation must be omitted:\n%s", buf.String())
+	}
+}
+
+func TestSARIFRelativeRoot(t *testing.T) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report := &Report{
+		Findings: []Finding{{
+			RuleID:   "MCPX002",
+			Rule:     "prompt-injection",
+			Severity: SevHigh,
+			Source:   filepath.Join(cwd, "relative-root-test.json"),
+		}},
+	}
+
+	var buf bytes.Buffer
+	if err := report.WriteSARIFRoot(&buf, "."); err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(buf.String(), `"uri": "relative-root-test.json"`) ||
+		!strings.Contains(buf.String(), `"uriBaseId": "%SRCROOT%"`) {
+		t.Errorf("relative root was not resolved correctly:\n%s", buf.String())
 	}
 }
