@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,7 +43,26 @@ func writeFakeMcpx(t *testing.T, code int, silent bool, mdFile string, supportsM
 	return binDir, argsFile
 }
 
+func requireSh(t *testing.T) string {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh is required for POSIX action script tests")
+	}
+	return sh
+}
+
+// normalizeActionArgs makes path comparisons independent of the separator
+// used by the POSIX shell on the current platform.
+func normalizeActionArgs(args string) string {
+	if runtime.GOOS != "windows" {
+		return args
+	}
+	return strings.ReplaceAll(args, `\`, `/`)
+}
+
 func TestActionScanScript(t *testing.T) {
+	sh := requireSh(t)
 	cases := []struct {
 		name      string
 		code      int
@@ -70,10 +90,10 @@ func TestActionScanScript(t *testing.T) {
 			bin, argsFile := writeFakeMcpx(t, tc.code, tc.silent, "", false)
 			dir := t.TempDir()
 			out := filepath.Join(dir, "out")
-			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd := exec.Command(sh, script) //nolint:gosec // fixed repo script
 			cmd.Dir = dir
 			_ = os.WriteFile(filepath.Join(dir, "a.json"), nil, 0o600) // the glob test must not expand to this
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"),
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"SCAN_PATHS="+tc.paths, "BASELINE="+tc.baseline, "FAIL_ON="+tc.failOn,
 				"SARIF_FILE="+filepath.Join(dir, "r.sarif"), "GITHUB_OUTPUT="+out,
 				"GITHUB_STEP_SUMMARY=", "RUNNER_TEMP=", "JOB_SUMMARY=")
@@ -92,7 +112,7 @@ func TestActionScanScript(t *testing.T) {
 				t.Errorf("GITHUB_OUTPUT = %q", o)
 			}
 			a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
-			if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != tc.wantArgs {
+			if gotArgs := normalizeActionArgs(strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|")); gotArgs != normalizeActionArgs(tc.wantArgs) {
 				t.Errorf("args = %q, want %q", gotArgs, tc.wantArgs)
 			}
 		})
@@ -100,6 +120,8 @@ func TestActionScanScript(t *testing.T) {
 }
 
 func TestActionScanScriptSummary(t *testing.T) {
+	sh := requireSh(t)
+
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "action-scan.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -114,10 +136,10 @@ func TestActionScanScriptSummary(t *testing.T) {
 				t.Fatal(err)
 			}
 			binDir, argsFile := writeFakeMcpx(t, code, false, mdFile, true)
-			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd := exec.Command(sh, script) //nolint:gosec // fixed repo script
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(),
-				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"SCAN_PATHS=.mcp.json",
 				"BASELINE=",
 				"FAIL_ON=",
@@ -138,7 +160,8 @@ func TestActionScanScriptSummary(t *testing.T) {
 			}
 			a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
 			wantArgs := "scan|--format|sarif|--fail-on|high|--markdown-out|" + mdFile + "|--|.mcp.json"
-			if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != wantArgs {
+			gotArgs := normalizeActionArgs(strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"))
+			if gotArgs != normalizeActionArgs(wantArgs) {
 				t.Errorf("args = %q, want %q", gotArgs, wantArgs)
 			}
 			sum, err := os.ReadFile(summary) //nolint:gosec // temp file
@@ -162,10 +185,10 @@ func TestActionScanScriptSummary(t *testing.T) {
 		// mdFile argument is "" so the fake mcpx does not rewrite mcpx.md;
 		// verifying the stale file is removed and not appended.
 		binDir, argsFile := writeFakeMcpx(t, 0, false, "", true)
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command(sh, script) //nolint:gosec // fixed repo script
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
-			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"SCAN_PATHS=.mcp.json",
 			"BASELINE=bl.json",
 			"FAIL_ON=",
@@ -179,7 +202,8 @@ func TestActionScanScriptSummary(t *testing.T) {
 		}
 		a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
 		wantArgs := "scan|--format|sarif|--fail-on|high|--baseline|bl.json|--markdown-out|" + mdFile + "|--|.mcp.json"
-		if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != wantArgs {
+		gotArgs := normalizeActionArgs(strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"))
+		if gotArgs != normalizeActionArgs(wantArgs) {
 			t.Errorf("args = %q, want %q", gotArgs, wantArgs)
 		}
 		if _, err := os.Stat(summary); !os.IsNotExist(err) {
@@ -205,10 +229,10 @@ func TestActionScanScriptSummary(t *testing.T) {
 			}
 			summary := filepath.Join(dir, "summary.md")
 			binDir, argsFile := writeFakeMcpx(t, 0, false, "", tc.supportsMD)
-			cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+			cmd := exec.Command(sh, script) //nolint:gosec // fixed repo script
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(),
-				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"SCAN_PATHS=.mcp.json",
 				"BASELINE=",
 				"FAIL_ON=",
@@ -253,10 +277,10 @@ func TestActionScanScriptSummary(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(binDir, "mcpx"), []byte(wrapper), 0o700); err != nil { //nolint:gosec // test stub must be executable
 			t.Fatal(err)
 		}
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command(sh, script) //nolint:gosec // fixed repo script
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(),
-			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"SCAN_PATHS=.mcp.json",
 			"BASELINE=",
 			"FAIL_ON=",
@@ -270,7 +294,8 @@ func TestActionScanScriptSummary(t *testing.T) {
 		}
 		a, _ := os.ReadFile(argsFile) //nolint:gosec // temp file
 		wantArgs := "scan|--format|sarif|--fail-on|high|--markdown-out|" + mdFile + "|--|.mcp.json"
-		if gotArgs := strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"); gotArgs != wantArgs {
+		gotArgs := normalizeActionArgs(strings.ReplaceAll(strings.TrimSpace(string(a)), "\n", "|"))
+		if gotArgs != normalizeActionArgs(wantArgs) {
 			t.Errorf("args = %q, want %q", gotArgs, wantArgs)
 		}
 		sum, err := os.ReadFile(summary) //nolint:gosec // temp file
@@ -356,6 +381,7 @@ func TestActionYAML(t *testing.T) {
 }
 
 func TestActionInstallScriptValidatesVersion(t *testing.T) {
+	sh := requireSh(t)
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "action-install.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -369,7 +395,7 @@ func TestActionInstallScriptValidatesVersion(t *testing.T) {
 		{"v1.0.0\n; echo pwn", false}, {"v1.0.0\n", false}, {"v1.0.0\r", false}, {"\nv1.0.0", false},
 		{"v1.2.3..", false}, {"v1.2.3-..", false}, {"v1.2.3-", false}, {"v1.2.3.4", false}, {"v1.2.3-rc..1", false},
 	} {
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command(sh, script) //nolint:gosec // fixed repo script
 		cmd.Env = append(os.Environ(), "MCPX_VERSION_INPUT="+tc.version, "ACTION_PATH="+t.TempDir(), "BIN_DIR="+t.TempDir())
 		out, err := cmd.CombinedOutput()
 		if err == nil {
@@ -381,7 +407,7 @@ func TestActionInstallScriptValidatesVersion(t *testing.T) {
 	// Valid forms get past validation: they fail later on the missing
 	// install.sh / go module in the empty ACTION_PATH, not on the version.
 	for _, v := range []string{"v0.2.0", "v1.10.3-rc.1", "source"} {
-		cmd := exec.Command("sh", script) //nolint:gosec // fixed repo script
+		cmd := exec.Command(sh, script) //nolint:gosec // fixed repo script
 		cmd.Env = append(os.Environ(), "MCPX_VERSION_INPUT="+v, "ACTION_PATH="+t.TempDir(), "BIN_DIR="+t.TempDir())
 		out, _ := cmd.CombinedOutput()
 		if strings.Contains(string(out), "invalid version") || strings.Contains(string(out), "is empty") {

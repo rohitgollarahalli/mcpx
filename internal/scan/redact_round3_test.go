@@ -87,6 +87,7 @@ func TestRedactErrorCoversCommandEnvHeadersAndChildText(t *testing.T) {
 }
 
 func TestChildOutputIsRedactedEndToEnd(t *testing.T) {
+	skipNoSh(t)
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "mcp.json")
 	body := `{"mcpServers":{"a":{"command":"sh","args":["-c","echo \"argv: $@ env: $MYTOKEN\" >&2; echo '{bad Authorization: Bearer SECRETN6'; exit 1","sh","--token=SECRETN1","--password","SECRETN2"],"env":{"MYTOKEN":"SECRETN3"}}}}`

@@ -136,6 +136,10 @@ func sarifArtifact(source, root string) map[string]string {
 		abs = source
 	}
 	if root != "" {
+		absRoot, err := filepath.Abs(root)
+		if err == nil {
+			root = absRoot
+		}
 		if rel, err := filepath.Rel(root, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			u := url.URL{Path: filepath.ToSlash(rel)}
 			return map[string]string{"uri": u.EscapedPath(), "uriBaseId": srcRootID}

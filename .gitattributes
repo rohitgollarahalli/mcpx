@@ -1,0 +1,2 @@
+*.sh text eol=lf
+internal/scan/testdata/*.golden text eol=lf

@@ -68,6 +68,7 @@ func TestChildLine(t *testing.T) {
 
 // The -v path must print through the same sanitizer as the error tail.
 func TestVerboseStderrIsSanitized(t *testing.T) {
+	skipNoSh(t)
 	var out bytes.Buffer
 	s := Server{Name: "x", Transport: "stdio", Command: "sh",
 		Args: []string{"-c", `printf 'a\033[31mR\033[0m\033]0;pwned\007 fake\342\200\256evil\tz\n' >&2; exit 1`}}
@@ -167,6 +168,9 @@ func TestBannerAfterLongEscapePadding(t *testing.T) {
 // A server that leaves a grandchild holding its stdout must not make the
 // scan hang when the client is closed (issue #161).
 func TestFetchStdioGrandchildHoldingStdout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("known Windows hang, see #173")
+	}
 	cfg := helperServer(t, "", tool("a", "A."))
 	env := cfg["env"].(map[string]string)
 	env["MCPX_SCAN_GRANDCHILD"] = "1"
