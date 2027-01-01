@@ -2,7 +2,7 @@
 
 ## What it flags
 
-Project-level Claude Code hooks configured with command execution.
+Project-level Claude Code hooks. All hook types are flagged; hooks configured with command execution are inspected for risky behavior.
 
 Hooks that appear to download and execute code receive high severity.
 

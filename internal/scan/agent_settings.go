@@ -413,14 +413,25 @@ func auditClaudeSettings(
 
 var (
 	bearerTokenPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
-	secretValuePattern = regexp.MustCompile(`(?i)([?&;](?:access_token|refresh_token|token|api[_-]?key|client_secret|password|secret|authorization)=)[^&;\s"'<>]+`)
+	secretValuePattern = regexp.MustCompile(`(?i)([?&;](?:access_token|refresh_token|token|api[\_-]?key|client_secret|password|secret|authorization)=)[^&;\s"'<>]+`)
 	secretEnvPattern   = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|AUTHORIZATION)[A-Z0-9_]*)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
+
+	urlCredentialsPattern  = regexp.MustCompile(`(?i)(https?://)[^/@\s:]+:[^/@\s]*@`)
+	userCredentialsPattern = regexp.MustCompile(`(?i)((?:-u|--user)(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s;&|]+)`)
+	headerSecretPattern    = regexp.MustCompile(`(?i)(\b(?:authorization|proxy-authorization|x-api-key)\s*:\s*)(?:"[^"]*"|'[^']*'|[^",;]+)`)
+	passwordFlagPattern    = regexp.MustCompile(`(?i)(--password(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s;&|]+)`)
+	secretTokenPattern     = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]+|AKIA[0-9A-Z]{16})\b`)
 )
 
 func sanitizeHookEvidence(hookType, command string) string {
 	command = bearerTokenPattern.ReplaceAllString(command, "Bearer [REDACTED]")
 	command = secretValuePattern.ReplaceAllString(command, "${1}[REDACTED]")
 	command = secretEnvPattern.ReplaceAllString(command, "${1}=[REDACTED]")
+	command = urlCredentialsPattern.ReplaceAllString(command, "${1}[REDACTED]@")
+	command = userCredentialsPattern.ReplaceAllString(command, "${1}[REDACTED]")
+	command = headerSecretPattern.ReplaceAllString(command, "${1}[REDACTED]")
+	command = passwordFlagPattern.ReplaceAllString(command, "${1}[REDACTED]")
+	command = secretTokenPattern.ReplaceAllString(command, "[REDACTED]")
 
 	const maxEvidenceRunes = 512
 	runes := []rune(command)
@@ -542,11 +553,22 @@ func riskyHookCommand(command string) bool {
 			}
 		}
 
-		for start < len(tokens) &&
-			(tokens[start] == "env" ||
-				tokens[start] == "command" ||
-				tokens[start] == "exec") {
-			start++
+		for start < len(tokens) {
+			name := commandName(tokens[start])
+			if name == "env" || name == "command" ||
+				name == "exec" || name == "nohup" {
+				start++
+				continue
+			}
+
+			// Skip environment assignments passed to env.
+			if strings.Contains(tokens[start], "=") &&
+				!strings.HasPrefix(tokens[start], "-") {
+				start++
+				continue
+			}
+
+			break
 		}
 
 		if start < len(tokens) && isInterpreter(tokens[start]) {
@@ -649,6 +671,13 @@ func riskyHookCommand(command string) bool {
 				}
 			}
 		}
+	}
+
+	// Detect PowerShell WebClient DownloadString execution.
+	if strings.Contains(lower, "iex") &&
+		strings.Contains(lower, "new-object net.webclient") &&
+		strings.Contains(lower, ".downloadstring(") {
+		return true
 	}
 
 	// Detect bare PowerShell iex (iwr ...) and iex (irm ...).

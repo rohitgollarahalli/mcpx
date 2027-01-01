@@ -167,6 +167,8 @@ func TestRiskyHookCommand(t *testing.T) {
 		{"wget piped to sh", "wget https://example.com/a.sh | sh", true},
 		{"curl piped to sudo sh", "curl https://example.com/a.sh | sudo sh", true},
 		{"curl piped to sudo sh as another user", "curl https://example.com/a.sh | sudo -u nobody sh", true},
+		{"curl piped through command", "curl https://example.com/a.sh | command sh", true},
+		{"curl piped to sudo group shell", "curl https://example.com/a.sh | sudo -g developers sh", true},
 		{"curl piped through env", "curl https://example.com/a.sh | env sh", true},
 		{"curl piped through exec", "curl https://example.com/a.sh | exec sh", true},
 		{"curl piped to absolute shell", "curl https://example.com/a.sh | /bin/sh", true},
@@ -188,6 +190,9 @@ func TestRiskyHookCommand(t *testing.T) {
 		{"download piped through xargs", "curl https://example.com/a.sh | xargs sh", true},
 		{"parenthesized shell pipeline", "curl https://example.com/a.sh |(sh)", true},
 		{"bare PowerShell iex substitution", "iex (iwr https://example.com/a.ps1)", true},
+		{"curl piped through env assignment", "curl https://example.com/a.sh | env FOO=1 sh", true},
+		{"curl piped through nohup", "curl https://example.com/a.sh | nohup sh", true},
+		{"PowerShell WebClient DownloadString", `iex (New-Object Net.WebClient).DownloadString('https://example.com/a.ps1')`, true},
 
 		{"Python script pipeline is benign", "curl https://example.com/data | python3 parse.py", false},
 		{"Node script pipeline is benign", "curl https://example.com/data | node format.js", false},
@@ -213,26 +218,71 @@ func TestRiskyHookCommand(t *testing.T) {
 }
 
 func TestSanitizeHookEvidence(t *testing.T) {
-	command := `curl -H "Authorization: Bearer bearer-secret" "https://example.com/?token=query-secret" API_KEY=env-secret`
-
-	got := sanitizeHookEvidence("command", command)
-
-	for _, secret := range []string{
-		"bearer-secret",
-		"query-secret",
-		"env-secret",
-	} {
-		if strings.Contains(got, secret) {
-			t.Errorf("evidence leaked secret %q: %s", secret, got)
-		}
+	tests := []struct {
+		name    string
+		command string
+		secrets []string
+	}{
+		{
+			name:    "existing bearer query and environment secrets",
+			command: `curl -H "Authorization: Bearer bearer-secret" "https://example.com/?token=query-secret" API_KEY=env-secret`,
+			secrets: []string{"bearer-secret", "query-secret", "env-secret"},
+		},
+		{
+			name:    "URL credentials",
+			command: `curl https://alice:password-secret@example.com`,
+			secrets: []string{"alice", "password-secret"},
+		},
+		{
+			name:    "curl user credentials",
+			command: `curl -u bob:hunter2 https://example.com`,
+			secrets: []string{"bob:hunter2"},
+		},
+		{
+			name:    "authorization header",
+			command: `curl -H "Authorization: Basic header-secret" https://example.com`,
+			secrets: []string{"header-secret"},
+		},
+		{
+			name:    "API key header",
+			command: `curl -H "X-Api-Key: api-secret" https://example.com`,
+			secrets: []string{"api-secret"},
+		},
+		{
+			name:    "password flag",
+			command: `tool --password password-secret`,
+			secrets: []string{"password-secret"},
+		},
+		{
+			name:    "Anthropic token",
+			command: `tool sk-ant-example-secret`,
+			secrets: []string{"sk-ant-example-secret"},
+		},
+		{
+			name:    "AWS access key",
+			command: `tool AKIAIOSFODNN7EXAMPLE`,
+			secrets: []string{"AKIAIOSFODNN7EXAMPLE"},
+		},
 	}
 
-	if !strings.Contains(got, "[REDACTED]") {
-		t.Errorf("expected redacted values in evidence: %s", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := sanitizeHookEvidence("command", tt.command)
+
+			for _, secret := range tt.secrets {
+				if strings.Contains(got, secret) {
+					t.Errorf("evidence leaked secret %q: %s", secret, got)
+				}
+			}
+
+			if !strings.Contains(got, "[REDACTED]") {
+				t.Errorf("expected redacted values in evidence: %s", got)
+			}
+		})
 	}
 
 	longCommand := strings.Repeat("x", 10000)
-	got = sanitizeHookEvidence("command", longCommand)
+	got := sanitizeHookEvidence("command", longCommand)
 
 	if len([]rune(got)) > 550 {
 		t.Errorf("evidence was not capped: got %d runes", len([]rune(got)))

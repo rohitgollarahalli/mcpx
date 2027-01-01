@@ -214,9 +214,15 @@ func TestWriteMarkdownFileBehavior(t *testing.T) {
 }
 
 func TestRunScanMarkdownFlags(t *testing.T) {
+	_, managedSettingsPath := isolateScanEnvironment(t)
 	mdPath := filepath.Join(t.TempDir(), "mcpx.md")
 	var stdout, stderr bytes.Buffer
-	code := runScan([]string{"--demo", "--format", "markdown", "--markdown-out", mdPath, "--min-severity", "critical"}, &stdout, &stderr)
+	code := runScanWithManagedSettingsPath(
+		[]string{"--demo", "--format", "markdown", "--markdown-out", mdPath, "--min-severity", "critical"},
+		&stdout,
+		&stderr,
+		managedSettingsPath,
+	)
 	if code != scanExitFindings {
 		t.Fatalf("exit = %d, want %d (stderr=%s)", code, scanExitFindings, stderr.String())
 	}

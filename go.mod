@@ -8,6 +8,7 @@ require (
 )
 
 require (
+	// github.com/BurntSushi/toml, maintained by BurntSushi, parses Claude Code TOML settings; the standard library has no TOML parser.
 	github.com/BurntSushi/toml v1.6.0
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	go.opentelemetry.io/otel v1.48.0
