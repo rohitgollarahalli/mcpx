@@ -737,6 +737,32 @@ type Policy struct {
 // ToolRule constrains the arguments a tool may be called with.
 type ToolRule struct {
 	Args map[string]ArgRule `yaml:"args"`
+	// DenyInternalURLs names top-level arguments that hold a URL. A call is
+	// refused when such an argument points at a loopback, private,
+	// link-local, unspecified or cloud-metadata address, or cannot be read as
+	// a URL with a host. See docs/policy.md.
+	DenyInternalURLs ArgNames `yaml:"deny_internal_urls"`
+}
+
+// ArgNames is a list of argument names. Every entry must be a YAML string:
+// an unquoted 8080 or true is rejected instead of silently becoming "8080",
+// which would name an argument the operator did not mean.
+type ArgNames []string
+
+// UnmarshalYAML decodes a sequence of strings and rejects any other node.
+func (a *ArgNames) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return fmt.Errorf("line %d: expected a list of argument names", n.Line)
+	}
+	out := make(ArgNames, 0, len(n.Content))
+	for _, c := range n.Content {
+		if c.Kind != yaml.ScalarNode || c.Tag != "!!str" {
+			return fmt.Errorf("line %d: argument names must be strings", c.Line)
+		}
+		out = append(out, c.Value)
+	}
+	*a = out
+	return nil
 }
 
 // ArgRule is a deterministic constraint on a single top-level tool argument.
@@ -925,6 +951,9 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 	if err := rejectExtraDocuments(dec); err != nil {
 		return nil, fmt.Errorf("parsing config file: %w", err)
 	}
+	if err := rejectNullArgNames(data); err != nil {
+		return nil, fmt.Errorf("parsing config file: %w", err)
+	}
 
 	// OpenAPI spec paths are relative to the config file, so a config and
 	// its specs can move together. URLs are left as they are.
@@ -945,6 +974,60 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// rejectNullArgNames fails when a deny_internal_urls key has no value (blank,
+// ~ or null). yaml.v3 never calls UnmarshalYAML for a null node, so such a key
+// would decode as nil, indistinguishable from an absent key, and the tool
+// would load with no guard: a typo that fails open. It is treated like the
+// empty list, which validateArgNames rejects. The walk follows aliases so a
+// shared policy anchor is covered, and checks the first document only, as
+// load does.
+func rejectNullArgNames(data []byte) error {
+	var doc yaml.Node
+	if err := yaml.NewDecoder(bytes.NewReader(data)).Decode(&doc); err != nil {
+		return nil // empty file or a syntax error the main decode already reported
+	}
+	return findNullArgNames(&doc, 0)
+}
+
+// findNullArgNames matches the key by name anywhere in the document; the name
+// is only meaningful in a tool_rules entry, so this can only reject more. The
+// walk is not memoized: load runs it after the main decode, which already
+// refuses excessive aliasing, so the node count it visits is bounded.
+func findNullArgNames(n *yaml.Node, depth int) error {
+	if n == nil || depth > 64 {
+		return nil
+	}
+	switch n.Kind {
+	case yaml.AliasNode:
+		return findNullArgNames(n.Alias, depth+1)
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			for k.Kind == yaml.AliasNode && k.Alias != nil {
+				k = k.Alias // a key can itself be an alias (`*k :`)
+			}
+			if k.Kind == yaml.ScalarNode && k.Value == "deny_internal_urls" {
+				for v.Kind == yaml.AliasNode && v.Alias != nil {
+					v = v.Alias
+				}
+				if v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" {
+					return fmt.Errorf("line %d: deny_internal_urls: list at least one argument name, or remove the key", k.Line)
+				}
+			}
+			if err := findNullArgNames(v, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		for _, c := range n.Content {
+			if err := findNullArgNames(c, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // errMultiDocument is returned for a config file that holds settings in more
@@ -1540,6 +1623,9 @@ func validatePolicy(p *Policy, where string) error {
 		return nil
 	}
 	for tool, tr := range p.ToolRules {
+		if err := validateArgNames(tr.DenyInternalURLs, fmt.Sprintf("%s: tool_rules.%s.deny_internal_urls", where, tool)); err != nil {
+			return err
+		}
 		for arg, ar := range tr.Args {
 			if ar.Equals == nil && len(ar.OneOf) == 0 && ar.Prefix == "" && ar.Suffix == "" && ar.Regex == "" && !ar.Required {
 				return fmt.Errorf("%s: tool_rules.%s.args.%s: at least one constraint (equals, one_of, prefix, suffix, regex, required) is required", where, tool, arg)
@@ -1550,6 +1636,30 @@ func validatePolicy(p *Policy, where string) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// validateArgNames checks a deny_internal_urls list: when present it must name
+// at least one argument, every name must be non-blank and none may repeat. A
+// name cannot be checked against the tool's schema because mcpx does not see
+// it at load time; a name that matches no argument simply never applies.
+func validateArgNames(names ArgNames, where string) error {
+	if names == nil {
+		return nil
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%s: list at least one argument name, or remove the key", where)
+	}
+	seen := make(map[string]bool, len(names))
+	for _, n := range names {
+		if strings.TrimSpace(n) == "" {
+			return fmt.Errorf("%s: argument names must not be empty", where)
+		}
+		if seen[n] {
+			return fmt.Errorf("%s: duplicate argument name %q", where, n)
+		}
+		seen[n] = true
 	}
 	return nil
 }

@@ -1233,3 +1233,179 @@ func TestMaxFailedAttemptsPerMinute(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDenyInternalURLs(t *testing.T) {
+	wrap := func(list string) string {
+		return `
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        fetch:
+          deny_internal_urls: ` + list + `
+`
+	}
+	cfg, err := loadFromStringErr(wrap(`[url, "uri", endpoint]`))
+	if err != nil {
+		t.Fatalf("valid deny_internal_urls rejected: %v", err)
+	}
+	got := cfg.Servers[0].Policy.ToolRules["fetch"].DenyInternalURLs
+	if len(got) != 3 || got[0] != "url" || got[1] != "uri" || got[2] != "endpoint" {
+		t.Errorf("DenyInternalURLs = %v", got)
+	}
+
+	for name, list := range map[string]string{
+		"empty name":                `["url", ""]`,
+		"blank name":                `["  "]`,
+		"integer entry":             `[url, 8080]`,
+		"bool entry":                `[true]`,
+		"null entry":                `[~]`,
+		"nested list":               `[[url]]`,
+		"mapping entry":             `[{a: b}]`,
+		"scalar not a list":         `url`,
+		"mapping not a list":        `{url: true}`,
+		"string mapping not a list": `{a: b}`,
+		"duplicate name":            `[url, url]`,
+		"empty list":                `[]`,
+	} {
+		if _, err := loadFromStringErr(wrap(list)); err == nil {
+			t.Errorf("%s: expected an error for deny_internal_urls: %s", name, list)
+		}
+	}
+}
+
+// A key with no value (blank, ~ or null) must be rejected like an empty list:
+// yaml.v3 never calls UnmarshalYAML for a null node, so without a separate
+// check the key would load as "absent" and leave the tool unguarded.
+func TestDenyInternalURLsNullValueRejected(t *testing.T) {
+	wrap := func(tail string) string {
+		return `
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        fetch:
+          deny_internal_urls:` + tail + `
+`
+	}
+	for name, tail := range map[string]string{
+		"blank":    "",
+		"tilde":    " ~",
+		"null":     " null",
+		"Null":     " Null",
+		"null tag": " !!null ''",
+	} {
+		_, err := loadFromStringErr(wrap(tail))
+		if err == nil || !strings.Contains(err.Error(), "deny_internal_urls") || !strings.Contains(err.Error(), "list at least one argument name, or remove the key") {
+			t.Errorf("%s: err = %v, want the empty-list error", name, err)
+		}
+	}
+	// Also reached through a client policy and a YAML alias.
+	if _, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy: &p
+      tool_rules:
+        fetch:
+          deny_internal_urls: ~
+  - name: web2
+    url: http://localhost:3002
+    policy: *p
+`); err == nil {
+		t.Error("null via alias: expected an error")
+	}
+	// The key itself written as an alias of an earlier key.
+	for name, entry := range map[string]string{
+		"alias key":          "*k :",
+		"explicit alias key": "? *k",
+	} {
+		if _, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        a:
+          &k deny_internal_urls: [x]
+        fetch:
+          ` + entry + `
+`); err == nil || !strings.Contains(err.Error(), "list at least one argument name, or remove the key") {
+			t.Errorf("%s: err = %v, want the empty-list error", name, err)
+		}
+	}
+	// An absent key, and a tool rule with only args, still load.
+	cfg, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        fetch:
+          args:
+            url: {required: true}
+`)
+	if err != nil {
+		t.Fatalf("absent key rejected: %v", err)
+	}
+	if got := cfg.Servers[0].Policy.ToolRules["fetch"].DenyInternalURLs; got != nil {
+		t.Errorf("DenyInternalURLs = %v, want nil", got)
+	}
+}
+
+// An argument name is not checked against the tool's schema: a typo loads
+// fine and simply never matches an argument.
+func TestDenyInternalURLsUnknownArgNameLoads(t *testing.T) {
+	cfg, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+    policy:
+      tool_rules:
+        fetch:
+          deny_internal_urls: [urll]
+`)
+	if err != nil {
+		t.Fatalf("unknown argument name rejected: %v", err)
+	}
+	if got := cfg.Servers[0].Policy.ToolRules["fetch"].DenyInternalURLs; len(got) != 1 || got[0] != "urll" {
+		t.Errorf("DenyInternalURLs = %v", got)
+	}
+}
+
+func TestDenyInternalURLsOnClientPolicy(t *testing.T) {
+	cfg, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+clients:
+  bot:
+    servers:
+      web:
+        tool_rules:
+          fetch:
+            deny_internal_urls: [url]
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Clients["bot"].Servers["web"].ToolRules["fetch"].DenyInternalURLs; len(got) != 1 {
+		t.Errorf("client override lost deny_internal_urls: %v", got)
+	}
+	if _, err := loadFromStringErr(`
+servers:
+  - name: web
+    url: http://localhost:3001
+clients:
+  bot:
+    servers:
+      web:
+        tool_rules:
+          fetch:
+            deny_internal_urls: [""]
+`); err == nil {
+		t.Error("empty name accepted in a client override")
+	}
+}

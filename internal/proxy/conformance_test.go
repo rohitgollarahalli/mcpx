@@ -43,6 +43,8 @@ var knownCodes = map[policy.Code]string{
 	policy.CodeArgNonScalar:         "arg_non_scalar",
 	policy.CodeArgRuleViolated:      "arg_rule_violated",
 	policy.CodeArgNumberUnsupported: "arg_number_unsupported",
+	policy.CodeArgInternalURL:       "arg_internal_url",
+	policy.CodeArgURLUnparseable:    "arg_url_unparseable",
 	policy.CodeBatchUnsupported:     "batch_unsupported",
 	policy.CodeInvalidUTF8:          "invalid_utf8",
 	policy.CodeByteOrderMark:        "byte_order_mark",
@@ -273,7 +275,10 @@ func TestConformanceCodesAreStable(t *testing.T) {
 		// so only a direct Evaluate caller can see it. See policy tests.
 		// request_too_large is about body size, which a vector cannot carry;
 		// see requestlimit_test.go.
-		if code == policy.CodeParamsUnparseable || code == policy.CodeRequestTooLarge {
+		// arg_internal_url and arg_url_unparseable come from deny_internal_urls,
+		// whose URL parser is Go-specific; see internal/policy/urlguard_test.go.
+		if code == policy.CodeParamsUnparseable || code == policy.CodeRequestTooLarge ||
+			code == policy.CodeArgInternalURL || code == policy.CodeArgURLUnparseable {
 			continue
 		}
 		if !used[string(code)] {

@@ -126,6 +126,8 @@ Decision `deny`:
 | `arg_non_scalar` | a rule targets an object, array or null |
 | `arg_number_unsupported` | a rule targets a non-zero number whose scientific exponent is outside -400..400, or whose exponent text has more than 4 digits after leading zeros (see value rules) |
 | `arg_rule_violated` | a value fails `equals`, `one_of`, `prefix`, `suffix` or `regex` |
+| `arg_internal_url` | an argument named in `deny_internal_urls` points at an internal address (Go reference implementation only; no vector carries it, see docs/policy.md) |
+| `arg_url_unparseable` | an argument named in `deny_internal_urls` is not a string, or has no readable host (same note) |
 | `params_unparseable` | `tools/call` params unreadable; only the engine itself reports this, the gateway rejects such requests earlier as `invalid_tool_call` |
 
 Decision `reject`:

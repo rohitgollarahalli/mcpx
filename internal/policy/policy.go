@@ -32,6 +32,9 @@ type compiledPolicy struct {
 type compiledArgRule struct {
 	config.ArgRule
 	re *regexp.Regexp
+	// denyInternalURLs is set for arguments listed in the tool's
+	// deny_internal_urls.
+	denyInternalURLs bool
 }
 
 func New(servers []config.ServerConfig, clients map[string]config.ClientConfig) *Engine {
@@ -70,6 +73,11 @@ func compile(p *config.Policy) *compiledPolicy {
 				if ar.Regex != "" {
 					car.re, _ = regexp.Compile(ar.Regex)
 				}
+				args[arg] = car
+			}
+			for _, arg := range tr.DenyInternalURLs {
+				car := args[arg]
+				car.denyInternalURLs = true
 				args[arg] = car
 			}
 			cp.rules[tool] = args
@@ -193,6 +201,17 @@ func evalArgRules(rules map[string]compiledArgRule, serverName string, tc *mcp.T
 		}
 		if kind == valueNonScalar {
 			return Result{Allowed: false, Code: CodeArgNonScalar, Reason: fmt.Sprintf("tool %q argument %q has a non-scalar value, which rules cannot evaluate", tc.Name, arg)}
+		}
+		if rule.denyInternalURLs {
+			if _, isString := val.(string); !isString {
+				return Result{Allowed: false, Code: CodeArgURLUnparseable, Reason: fmt.Sprintf("tool %q argument %q must be a string holding a URL (deny_internal_urls)", tc.Name, arg)}
+			}
+			switch checkURL(s) {
+			case urlInternal:
+				return Result{Allowed: false, Code: CodeArgInternalURL, Reason: fmt.Sprintf("tool %q argument %q points at an internal address (deny_internal_urls)", tc.Name, arg)}
+			case urlUnparseable:
+				return Result{Allowed: false, Code: CodeArgURLUnparseable, Reason: fmt.Sprintf("tool %q argument %q is not a URL with a host the gateway can read (deny_internal_urls)", tc.Name, arg)}
+			}
 		}
 		if violated := checkArg(rule, s); violated != "" {
 			return Result{Allowed: false, Code: CodeArgRuleViolated, Reason: fmt.Sprintf("tool %q argument %q violates %s rule", tc.Name, arg, violated)}

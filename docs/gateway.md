@@ -127,7 +127,7 @@ No Go? `docker compose up --build` starts the same demo, with the mock and gatew
 | Secret injection | Backend credentials stay in the gateway; `${env:NAME}` and `${file:PATH}` references | [Configuration](configuration.md#secret-injection) |
 | Backend TLS and mTLS | Private CAs, client certificates, minimum TLS version | [Configuration](configuration.md#backend-tls-and-mtls) |
 | Tool policy | Allow, deny and read-only per server; hides denied tools from `tools/list` | [Policy](policy.md#tool-level-access-control) |
-| Argument rules | Constrain what a tool may be called with (`equals`, `one_of`, `prefix`, `suffix`, `regex`, `required`) | [Policy](policy.md#argument-level-rules) |
+| Argument rules | Constrain what a tool may be called with (`equals`, `one_of`, `prefix`, `suffix`, `regex`, `required`, `deny_internal_urls`) | [Policy](policy.md#argument-level-rules) |
 | Per-client policies | Each caller gets an identity and a narrower policy | [Policy](policy.md#per-client-policies) |
 | Tool integrity pinning | Hashes each tool's full schema and flags or drops changes | [Policy](policy.md#tool-integrity-pinning) |
 | Secret and PII detection | Opt-in: finds known token formats, private keys and checksummed numbers in tool arguments and results; block, redact or warn | [Configuration](configuration.md#secret-and-pii-detection) |
