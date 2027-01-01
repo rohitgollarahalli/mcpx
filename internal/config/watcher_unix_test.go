@@ -99,3 +99,60 @@ func TestWatch_SymlinkToRegularFileIsHashed(t *testing.T) {
 	p.step(3)
 	p.want(1, 0, "same-size same-mtime edit behind a symlink")
 }
+
+// If the config path is swapped for a writer-less FIFO between os.Stat and
+// open(2), hashSnapshot must not block waiting for a writer: opening with
+// O_NONBLOCK lets f.Stat reject the FIFO immediately with errNotRegular.
+func TestWatch_HashSnapshotFIFODoesNotBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := hashSnapshot(path)
+		errCh <- err
+	}()
+	select {
+	case err := <-errCh:
+		if err != errNotRegular {
+			t.Fatalf("hashSnapshot(FIFO) err = %v, want %v", err, errNotRegular)
+		}
+	case <-time.After(2 * time.Second):
+		// Unblock the goroutine parked in open(2) on the FIFO.
+		if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+		t.Fatal("hashSnapshot on a writer-less FIFO blocked for more than 2s")
+	}
+}
+
+// Swapping a watched regular config file for a writer-less FIFO must return
+// within the timeout and leave the current valid config in place.
+func TestWatch_FIFOSwapKeepsCurrentConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcpx.yaml")
+	writeFile(t, path, fmt.Sprintf(tokenYAMLFmt, "initial-token-00000"))
+	p := newTestPoller(t, path, nil)
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		p.step(3)
+		close(done)
+	}()
+	select {
+	case <-done:
+		p.want(0, 0, "config swapped for writer-less FIFO")
+	case <-time.After(2 * time.Second):
+		if f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+		t.Fatal("polling after swapping config to a writer-less FIFO blocked for more than 2s")
+	}
+}

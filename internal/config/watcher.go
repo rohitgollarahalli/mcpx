@@ -203,7 +203,7 @@ func takeSnapshot(path string, last snapshot) snapshot {
 var errNotRegular = errors.New("not a regular file")
 
 func hashSnapshot(path string) (snapshot, error) {
-	f, err := os.Open(path) //nolint:gosec // operator-supplied config path
+	f, err := openWatchFile(path)
 	if err != nil {
 		return snapshot{}, err
 	}

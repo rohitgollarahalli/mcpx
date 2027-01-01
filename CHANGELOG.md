@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `-watch` now opens the config file with `O_NONBLOCK` on unix before the post-open `f.Stat()` regular-file check, so a config path swapped for a named pipe between `os.Stat` and `open` returns immediately instead of blocking the watcher (#406).
+
 - A new `audit.output: file` log is now created with mode `0600`, not `0644`, so other local users can't read client identities and IPs from it. A file that already exists keeps its mode; run `chmod 600` on it to tighten it, or `chmod 644` after upgrading if something else reads the log (#53).
 
 - `-watch` now notices an edit that keeps the file size and lands in the same modification-time tick (for example a rotated token of the same length on a filesystem with 1 to 2 second timestamps), by comparing a hash of the first 16 MiB of the file on every check. Only regular files are hashed: a named pipe or device is compared by size and modification time only. Settling behaviour is unchanged (#196).
