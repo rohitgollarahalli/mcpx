@@ -1,0 +1,105 @@
+# mcpx and an MCP server in one pod (a plain two-container pod, which works on
+# every Kubernetes version). The MCP server binds to 127.0.0.1, so nothing
+# outside the pod can reach it; only mcpx's port 8080 is exposed.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcpx
+  labels:
+    app.kubernetes.io/name: mcpx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mcpx
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mcpx
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcpx
+          # The released image runs as uid 65532 (distroless, nonroot). An image
+          # built from the repository Dockerfile (Alpine) uses the same uid.
+          image: ghcr.io/rohitgollarahalli/mcpx:0.5.0
+          args: ["-c", "/etc/mcpx/mcpx.yaml", "-watch"]
+          ports:
+            - name: http
+              containerPort: 8080
+          # /health answers 503 only when every backend is down, so it is the
+          # readiness check: the pod leaves the Service while the MCP server is
+          # down. One backend can take up to 10 s to report, hence the timeout.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 3
+          # Liveness only checks that mcpx itself answers. A down MCP server
+          # should not make the kubelet restart mcpx.
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/mcpx
+              readOnly: true
+            - name: token
+              mountPath: /run/secrets/mcpx
+              readOnly: true
+            # Only needed with audit.output: file (see configmap.yaml).
+            # - name: audit-log
+            #   mountPath: /var/log/mcpx
+        - name: mcp-server
+          # Test image built from examples/mock-mcp (see Dockerfile.mock-mcp).
+          # Replace it with your MCP server and make it listen on 127.0.0.1.
+          image: mcpx-mock-mcp:dev
+          imagePullPolicy: IfNotPresent
+          args: ["-addr", "127.0.0.1:3001"]
+          # No probes here: the kubelet probes the pod IP and cannot reach a
+          # loopback-only port. mcpx's readiness probe covers this container.
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: mcpx-config
+        - name: token
+          secret:
+            secretName: mcpx-token
+            defaultMode: 0440
+        # - name: audit-log
+        #   emptyDir:
+        #     sizeLimit: 100Mi

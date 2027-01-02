@@ -1,0 +1,16 @@
+# Test-only image of examples/mock-mcp, so the manifests in this folder can be
+# tried on kind without a real MCP server. Build from the repository root:
+#
+#   docker build -t mcpx-mock-mcp:dev -f deploy/kubernetes/Dockerfile.mock-mcp .
+#   kind load docker-image mcpx-mock-mcp:dev
+#
+# Replace it with your own MCP server image in a real deployment.
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
+WORKDIR /src
+COPY examples/mock-mcp/main.go .
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /mock-mcp main.go
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+COPY --from=builder /mock-mcp /usr/local/bin/mock-mcp
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/mock-mcp"]
