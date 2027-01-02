@@ -427,11 +427,15 @@ func TestScanningDocWorkflowMatchesExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := strings.Index(string(readme), "## Scan your MCP configs in CI")
+
+	readmeText := strings.ReplaceAll(string(readme), "\r\n", "\n")
+	exampleText := strings.ReplaceAll(string(ex), "\r\n", "\n")
+
+	i := strings.Index(readmeText, "## Scan your MCP configs in CI")
 	if i < 0 {
 		t.Fatal("docs/scanning.md CI section missing")
 	}
-	if !strings.Contains(string(readme)[i:], "```yaml\n"+string(ex)+"```") {
+	if !strings.Contains(readmeText[i:], "```yaml\n"+exampleText+"```") {
 		t.Error("docs/scanning.md workflow differs from examples/ci/mcpx-scan.yml; copy the file into the docs block")
 	}
 }

@@ -292,3 +292,48 @@ func TestSARIFRelativeRoot(t *testing.T) {
 		t.Errorf("relative root was not resolved correctly:\n%s", buf.String())
 	}
 }
+
+func TestSARIFAgentFindingFingerprintsIncludeFileAndEvidence(t *testing.T) {
+	fingerprint := func(source, evidence string) string {
+		t.Helper()
+
+		r := &Report{
+			Findings: []Finding{{
+				RuleID:   "MCPX021",
+				Rule:     "project-hook",
+				Severity: SevHigh,
+				Message:  "Risky hook",
+				Evidence: evidence,
+				Source:   source,
+			}},
+		}
+
+		var buf bytes.Buffer
+		if err := r.WriteSARIFRoot(&buf, "/repo"); err != nil {
+			t.Fatal(err)
+		}
+
+		var doc struct {
+			Runs []struct {
+				Results []struct {
+					Fingerprints map[string]string `json:"partialFingerprints"`
+				} `json:"results"`
+			} `json:"runs"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Runs[0].Results[0].Fingerprints["mcpx/v1"]
+	}
+
+	base := fingerprint("/repo/.claude/settings.json", `command="curl a | sh"`)
+	differentFile := fingerprint("/repo/.claude/settings.local.json", `command="curl a | sh"`)
+	differentCommand := fingerprint("/repo/.claude/settings.json", `command="curl b | sh"`)
+
+	if base == differentFile {
+		t.Error("fingerprints should differ for different source files")
+	}
+	if base == differentCommand {
+		t.Error("fingerprints should differ when hook evidence changes")
+	}
+}

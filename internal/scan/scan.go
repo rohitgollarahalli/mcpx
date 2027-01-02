@@ -63,6 +63,9 @@ type Options struct {
 	// current directory) and HomeDir where the user-level ones are
 	// (default: the user's home directory). Tests set both.
 	WorkDir, HomeDir string
+	// ManagedSettingsPath overrides the OS-specific Claude Code managed
+	// settings path. Empty uses the platform default.
+	ManagedSettingsPath string
 }
 
 // ServerResult is the outcome of scanning one server.
@@ -102,10 +105,18 @@ type LongestDescription struct {
 	DescriptionBytes int    `json:"descriptionBytes"`
 }
 
+// AgentSettingsFile records an agent settings file inspected by the scanner.
+type AgentSettingsFile struct {
+	Path   string `json:"path"`
+	Client string `json:"client"`
+	Error  string `json:"error,omitempty"`
+}
+
 // Report is the full result of a scan.
 type Report struct {
 	Version              string               `json:"version"`
 	Configs              []ConfigFile         `json:"configs"`
+	AgentSettingsFiles   []AgentSettingsFile  `json:"agentSettingsFiles,omitempty"`
 	Servers              []ServerResult       `json:"servers"`
 	Findings             []Finding            `json:"findings"`
 	BaselineCreated      bool                 `json:"baselineCreated,omitempty"`
@@ -228,9 +239,14 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		if home == "" {
 			home, _ = os.UserHomeDir()
 		}
+
 		var found []Finding
 		rep.AgentFiles, found = ScanAgentFiles(work, home)
 		rep.Findings = append(rep.Findings, found...)
+
+		settingsFiles, settingsFindings := auditAgentSettings(work, home, opts.ManagedSettingsPath)
+		rep.AgentSettingsFiles = settingsFiles
+		rep.Findings = append(rep.Findings, settingsFindings...)
 	}
 
 	// A cancelled scan has cut-off results; pinning them would corrupt the

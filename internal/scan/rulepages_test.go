@@ -48,7 +48,12 @@ func TestRulePageExamples(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts the sample servers with go run")
 	}
-	t.Chdir(filepath.Join("..", ".."))
+
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
 
 	run := func(t *testing.T, config, baseline string) *Report {
 		t.Helper()
@@ -63,10 +68,88 @@ func TestRulePageExamples(t *testing.T) {
 		return rep
 	}
 
+	agentExamples := map[string]struct {
+		scope string
+		dir   string
+		file  string
+		data  string
+	}{
+		"MCPX019": {
+			scope: "user",
+			dir:   ".claude",
+			file:  "settings.json",
+			data:  `{"permissions":{"defaultMode":"bypassPermissions"}}`,
+		},
+		"MCPX020": {
+			scope: "user",
+			dir:   ".claude",
+			file:  "settings.json",
+			data:  `{"permissions":{"allow":["Bash"]}}`,
+		},
+		"MCPX021": {
+			scope: "project",
+			dir:   ".claude",
+			file:  "settings.json",
+			data:  `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo review-me"}]}]}}`,
+		},
+		"MCPX022": {
+			scope: "user",
+			dir:   ".codex",
+			file:  "config.toml",
+			data:  "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n",
+		},
+	}
+
+	telemetryConfig, err := os.MkdirTemp("", "mcpx-go-config-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(telemetryConfig)
+	})
+	t.Setenv("XDG_CONFIG_HOME", telemetryConfig)
+
 	for _, r := range Rules {
 		t.Run(r.ID, func(t *testing.T) {
+			if example, ok := agentExamples[r.ID]; ok {
+				home := t.TempDir()
+				project := t.TempDir()
+
+				t.Setenv("HOME", home)
+				t.Setenv("USERPROFILE", home)
+
+				base := home
+				if example.scope == "project" {
+					base = project
+				}
+
+				settingsDir := filepath.Join(base, example.dir)
+				if err := os.MkdirAll(settingsDir, 0755); err != nil {
+					t.Fatal(err)
+				}
+
+				settingsPath := filepath.Join(settingsDir, example.file)
+				if err := os.WriteFile(settingsPath, []byte(example.data), 0600); err != nil {
+					t.Fatal(err)
+				}
+
+				t.Chdir(project)
+
+				config := filepath.Join(root, "examples", "scan", "mcp.json")
+				rep := run(t, config, "")
+
+				for _, f := range rep.Findings {
+					if f.RuleID == r.ID {
+						return
+					}
+				}
+				t.Errorf("%s did not report %s", settingsPath, r.ID)
+				return
+			}
+
 			config := filepath.Join("examples", "rules", r.ID+".json")
 			baseline := ""
+
 			if r.ID == "MCPX006" {
 				// Record the first version of the tools, then scan the changed one.
 				baseline = filepath.Join(t.TempDir(), "baseline.json")

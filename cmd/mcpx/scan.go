@@ -35,20 +35,27 @@ to the repo root, and your home directory (AGENTS.md, CLAUDE.md, GEMINI.md,
 Cursor rules, Copilot instructions) with the text rules; --no-agent-files
 turns that off.
 
+Also audits supported Claude Code and Codex settings files for risky
+permissions and hooks. Settings are read only; hook commands are never run.
+
 The scanner runs only the MCP handshake and tools/list; it never calls a
 tool. stdio servers are started the way your client starts them (with
 --clean-env, with only PATH, HOME and their own env entries; a server taken
 from an mcpx config also keeps its own env_allow).
 
 Exit status: 0 clean, 1 a finding at or above --fail-on, 2 an error,
-including no configs found or a server that could not be scanned (so a
-broken setup never passes a CI gate as clean), 130 interrupted (SIGINT or SIGTERM).
+including no MCP client configs found, unreadable/malformed settings, or
+a target that could not be scanned, 130 interrupted (SIGINT or SIGTERM).
 
 Flags:
 `
 
 // runScan implements the `mcpx scan` subcommand and returns the exit code.
 func runScan(args []string, stdout, stderr io.Writer) int {
+	return runScanWithManagedSettingsPath(args, stdout, stderr, "")
+}
+
+func runScanWithManagedSettingsPath(args []string, stdout, stderr io.Writer, managedSettingsPath string) int {
 	fs := flag.NewFlagSet("mcpx scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	format := fs.String("format", "text", "output format: text, json, sarif, or markdown")
@@ -62,7 +69,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Duration("timeout", 45*time.Second, "per-request timeout for each server")
 	concurrency := fs.Int("concurrency", 4, "servers to scan at once")
 	cleanEnv := fs.Bool("clean-env", false, "start stdio servers with only PATH, HOME and their own env entries, not this shell's environment")
-	noAgentFiles := fs.Bool("no-agent-files", false, "do not check agent instruction files (AGENTS.md, CLAUDE.md, GEMINI.md, .cursor/rules/*.mdc, .github/copilot-instructions.md, and the user-level ones)")
+	noAgentFiles := fs.Bool("no-agent-files", false, "do not check agent instruction files or Claude Code/Codex settings")
 	noColor := fs.Bool("no-color", false, "disable colored text output")
 	verbose := fs.Bool("verbose", false, "list every INFO finding and show the stderr lines the scanned servers write (hidden by default)")
 	fs.BoolVar(verbose, "v", false, "shorthand for --verbose")
@@ -144,14 +151,15 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	go func() { <-ctx.Done(); stop() }()
 
 	opts := scan.Options{
-		Paths:          paths,
-		Timeout:        *timeout,
-		Concurrency:    *concurrency,
-		Baseline:       *baseline,
-		UpdateBaseline: *updateBaseline,
-		CleanEnv:       *cleanEnv,
-		Version:        version,
-		NoAgentFiles:   *noAgentFiles,
+		Paths:               paths,
+		Timeout:             *timeout,
+		Concurrency:         *concurrency,
+		Baseline:            *baseline,
+		UpdateBaseline:      *updateBaseline,
+		CleanEnv:            *cleanEnv,
+		Version:             version,
+		NoAgentFiles:        *noAgentFiles,
+		ManagedSettingsPath: managedSettingsPath,
 	}
 	if *verbose && *format == "text" && !*emitConfig {
 		opts.ChildStderr = stderr
@@ -232,6 +240,8 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 		incomplete = "no MCP client configs found (run mcpx scan --demo for a sample report)"
 	case brokenConfigs(rep) > 0:
 		incomplete = fmt.Sprintf("%d config file(s) could not be parsed", brokenConfigs(rep))
+	case agentSettingsErrors(rep) > 0:
+		incomplete = fmt.Sprintf("%d agent settings file(s) could not be read", agentSettingsErrors(rep))
 	case failed > 0:
 		incomplete = fmt.Sprintf("%d server(s) could not be scanned; their tools were not checked", failed)
 	case checked == 0:
@@ -301,6 +311,17 @@ func brokenConfigs(rep *scan.Report) int {
 	n := 0
 	for _, c := range rep.Configs {
 		if c.Servers < 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// agentSettingsErrors counts settings files that could not be read or parsed.
+func agentSettingsErrors(rep *scan.Report) int {
+	n := 0
+	for _, file := range rep.AgentSettingsFiles {
+		if file.Error != "" {
 			n++
 		}
 	}

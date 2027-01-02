@@ -86,6 +86,10 @@ var Rules = []Rule{
 	{"MCPX016", "read-only-hint-mismatch", SevMedium, "A tool declares readOnlyHint: true, but its name suggests a state-changing operation. Annotations are hints, not proof of behavior."},
 	{"MCPX017", "invalid-input-schema-root", SevLow, "A root inputSchema uses anyOf or oneOf without the required type: object declaration; some MCP clients reject this shape."},
 	{"MCPX018", "missing-tool-annotations", SevInfo, "A tool has no valid standard annotation fields, so clients receive no optional behavior hints."},
+	{"MCPX019", "approval-bypass", SevHigh, "Claude Code is configured to bypass permission prompts."},
+	{"MCPX020", "unrestricted-bash", SevMedium, "Claude Code allows Bash without command-level restrictions."},
+	{"MCPX021", "project-hook", SevInfo, "A project-level Claude Code hook runs commands; download-and-execute behavior is high risk."},
+	{"MCPX022", "codex-full-access", SevHigh, "Codex disables approval prompts while granting unrestricted filesystem and network access."},
 }
 
 func rule(name string) Rule {

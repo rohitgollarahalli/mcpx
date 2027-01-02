@@ -547,6 +547,106 @@
               "shortDescription": {
                 "text": "missing-tool-annotations"
               }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Claude Code is configured to bypass permission prompts."
+              },
+              "help": {
+                "text": "Claude Code is configured to bypass permission prompts. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX019/",
+                "markdown": "Claude Code is configured to bypass permission prompts.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX019/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX019/",
+              "id": "MCPX019",
+              "name": "approval-bypass",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "approval-bypass"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Claude Code allows Bash without command-level restrictions."
+              },
+              "help": {
+                "text": "Claude Code allows Bash without command-level restrictions. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX020/",
+                "markdown": "Claude Code allows Bash without command-level restrictions.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX020/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX020/",
+              "id": "MCPX020",
+              "name": "unrestricted-bash",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "unrestricted-bash"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "A project-level Claude Code hook runs commands; download-and-execute behavior is high risk."
+              },
+              "help": {
+                "text": "A project-level Claude Code hook runs commands; download-and-execute behavior is high risk. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX021/",
+                "markdown": "A project-level Claude Code hook runs commands; download-and-execute behavior is high risk.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX021/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX021/",
+              "id": "MCPX021",
+              "name": "project-hook",
+              "properties": {
+                "security-severity": "1.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "project-hook"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Codex disables approval prompts while granting unrestricted filesystem and network access."
+              },
+              "help": {
+                "text": "Codex disables approval prompts while granting unrestricted filesystem and network access. How to fix it: https://rohitgollarahalli.github.io/mcpx/rules/MCPX022/",
+                "markdown": "Codex disables approval prompts while granting unrestricted filesystem and network access.\n\n[How to fix it](https://rohitgollarahalli.github.io/mcpx/rules/MCPX022/)"
+              },
+              "helpUri": "https://rohitgollarahalli.github.io/mcpx/rules/MCPX022/",
+              "id": "MCPX022",
+              "name": "codex-full-access",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "codex-full-access"
+              }
             }
           ],
           "semanticVersion": "0.3.0",

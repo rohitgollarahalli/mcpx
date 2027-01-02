@@ -23,6 +23,10 @@ No Go toolchain? Use the install script, which downloads the release binary for 
 | `high-risk-capability`, `missing-tool-annotations` | info | Tools whose name says they run commands, delete data, or move money, or that the server marks `destructiveHint`; tools without valid standard annotations |
 | `unsafe-tool-name` | high | Path traversal, path separators, control characters, mixed-script look-alikes and fullwidth characters in tool names. |
 | `unpinned-package` | medium | A stdio server started through `npx`, `uvx`, `pipx run`, `docker run` or a similar launcher with no exact version, so the latest release runs on every start. Read from the config, so it also covers servers that failed to start |
+| `approval-bypass` | high | Claude Code configured to bypass permission prompts (`bypassPermissions`). |
+| `unrestricted-bash` | medium | Claude Code allows `Bash`, `Bash(*)`, `Bash(*:*)`, `Bash(**)`, or `*` (global wildcard). `Bash(:*)` is not flagged. Only `permissions.allow` is checked. |
+| `project-hook` | info / high | Project hooks that run commands; high when download-and-execute behavior is detected. |
+| `codex-full-access` | high | Codex disables approvals while granting unrestricted sandbox access. |
 | `insecure-transport` | medium / high | A remote backend reached over plain `http://` to a non-loopback host (high when the entry also sends `headers`), or a remote OpenAPI spec URL over plain `http://` (always medium) |
 
 Output of `mcpx scan examples/scan/mcp.json` (the demo servers below), as printed by the text report:
@@ -123,7 +127,7 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 | `--timeout` | `45s` | Per-request timeout for each server |
 | `--concurrency` | `4` | Servers to scan at once |
 | `-v`, `--verbose` | off | List every INFO finding on its own line, and show the stderr lines the scanned servers write, plus any non-JSON lines a server writes to stdout, as `[name] non-JSON on stdout: ...` (all hidden by default; text output only). These lines are sanitized: escape sequences are removed and bidi or zero-width characters show as `\u{XXXX}` |
-| `--no-agent-files` | off | Do not check agent instruction files (see below) |
+| `--no-agent-files` | off | Do not check agent instruction files or Claude Code/Codex settings |
 | `--no-color` | off | Disable colored text output |
 
 `--format markdown` wraps untrusted text in code spans and pads backslashes before `|` so table cells cannot split on GitHub (e.g. `a\|b` displays as `a\\|b`).
@@ -138,7 +142,7 @@ In the text report, INFO findings are folded into one line per server and rule (
 
 If part of the scan did not run (a server could not be scanned, a server was skipped, a config file was unreadable), the summary says so in red (`1 of 2 servers could not be scanned — 2 tools inspected in the rest: no warnings, 2 info notes`), and it never reads "no issues found" or the green "no warnings". An unreadable config also shows the read or parse error next to its path in the text report, with control and invisible characters escaped. When no tools were inspected at all it reads `no tools were inspected`. JSON and SARIF are unchanged.
 
-Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `2` an error, `130` interrupted (SIGINT or SIGTERM). A missing config or a server that could not be scanned counts as an error, so a broken setup never passes a CI gate as clean. With `--emit-config` the exit code still follows `--fail-on`, so a scan with a high or critical finding writes the file and then exits 1. Chain it to the gateway with `;`, not `&&`.
+Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `2` an error, `130` interrupted (SIGINT or SIGTERM). A missing config, a server that could not be scanned, or an unreadable or malformed discovered agent settings file counts as an error, so a broken setup never passes a CI gate as clean. Findings in discovered agent settings can also cause exit 1. With `--emit-config` the exit code still follows `--fail-on`, so a scan with a high or critical finding writes the file and then exits 1. Chain it to the gateway with `;`, not `&&`.
 
 ### Agent instruction files
 
@@ -160,6 +164,53 @@ Choices worth knowing:
 - At most 5 lines are reported per rule per file.
 
 Findings in these files count toward `--fail-on` and the exit code like any other: a hostile `AGENTS.md` makes the scan exit 1, and so can your own `~/.claude/CLAUDE.md`. Pass `--no-agent-files` to skip all of this and get the old exit codes back. The JSON report lists the files in `agentFiles`; the key is absent when none was found.
+
+### Claude Code and Codex settings
+
+`mcpx scan` also reads supported Claude Code and Codex settings files. These
+files are parsed locally; settings are never changed and hooks are never
+executed.
+
+The scanner discovers these paths:
+
+- Project-level Claude Code settings, in the current directory and its
+  parents up to the directory that holds `.git`:
+  - `.claude/settings.json`
+  - `.claude/settings.local.json`
+- User-level settings:
+  - `~/.claude/settings.json`
+  - `~/.codex/config.toml`
+- Managed Claude Code settings:
+  - Windows: `%ProgramFiles%\ClaudeCode\managed-settings.json`
+  - macOS: `/Library/Application Support/ClaudeCode/managed-settings.json`
+  - Linux and other platforms: `/etc/claude-code/managed-settings.json`
+
+The scanner checks for:
+
+- `MCPX019`: Claude Code permission bypass in user or managed settings.
+  Project-level `defaultMode` is not checked.
+- `MCPX020`: unrestricted Bash entries in `permissions.allow`.
+- `MCPX021`: project-level Claude Code hooks. These are INFO by default and
+  HIGH when a command hook appears to download and execute code.
+- `MCPX022`: Codex configurations combining
+  `approval_policy = "never"` with
+  `sandbox_mode = "danger-full-access"`.
+
+Codex checks only the top-level values in the user-level `~/.codex/config.toml`.
+Codex project-level configuration and `[profiles.*]` overrides are not
+inspected. User-level Claude Code `settings.local.json` is not discovered;
+only project-level `settings.local.json` is supported. Only project-level
+Claude hooks are inspected; hooks in user-level and managed settings are not.
+
+Download-and-execute detection is heuristic. It recognizes common command
+patterns, not every possible way to download or execute code. A HIGH finding
+is a signal to review the hook, not proof that it is malicious.
+
+Malformed settings sections are reported without preventing independent,
+valid sections of the same file from being checked.
+
+Pass `--no-agent-files` to skip both settings and agent instruction-file
+checks. The JSON report lists discovered settings files in `agentSettingsFiles`.
 
 ## Scan your MCP configs in CI
 
