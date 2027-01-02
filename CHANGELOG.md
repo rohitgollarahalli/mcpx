@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Kubernetes examples in `deploy/kubernetes/`: a sidecar layout (the MCP server listens on `127.0.0.1` in the same pod and only mcpx's port 8080 is exposed) and a standalone layout. Both read the token from a Secret with `${file:...}`, use `GET /health` for readiness, limit port 8080 to the namespace with a NetworkPolicy, and run as non-root uid 65532 with a read-only root filesystem (#381).
+
 ### Fixed
 
 - A new `audit.output: file` log is now created with mode `0600`, not `0644`, so other local users can't read client identities and IPs from it. A file that already exists keeps its mode; run `chmod 600` on it to tighten it, or `chmod 644` after upgrading if something else reads the log (#53).

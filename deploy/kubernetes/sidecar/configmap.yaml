@@ -1,0 +1,49 @@
+# mcpx config for the sidecar example. The MCP server runs in the same pod and
+# listens on 127.0.0.1 only, so mcpx is the one way in.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcpx-config
+  labels:
+    app.kubernetes.io/name: mcpx
+data:
+  mcpx.yaml: |
+    listen: ":8080"
+
+    # Behind an ingress controller or load balancer, list its addresses here so
+    # the audit client_ip comes from X-Forwarded-For. Leave it out otherwise:
+    # any client can send that header. The Forwarded header is not supported.
+    # trusted_proxies:
+    #   - 10.244.0.0/16
+
+    servers:
+      - name: demo                     # served at /mcp/demo
+        url: http://127.0.0.1:3001     # the sidecar, over the pod's loopback
+        transport: http
+        policy:
+          deny_tools:
+            - dangerous_delete
+
+    auth:
+      enabled: true
+      type: bearer
+      # Read from the mounted Secret. mcpx will not start if the file is missing
+      # or empty. After rotating the Secret, restart the pod (-watch only watches
+      # this config file).
+      token: "${file:/run/secrets/mcpx/token}"
+
+    # /health, /servers and /metrics stay open so the kubelet readiness probe
+    # works without a header. networkpolicy.yaml limits who can reach port 8080.
+    # ops:
+    #   require_auth: true
+
+    # The root filesystem is read-only. To write the audit log to a file instead
+    # of stdout, set output: file and path: /var/log/mcpx/audit.log, and
+    # uncomment the audit-log emptyDir in deployment.yaml.
+    audit:
+      enabled: true
+      output: stdout
+
+    inspection:
+      tool_integrity: warn
+      filter_tools_list: true
