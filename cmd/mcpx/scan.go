@@ -20,7 +20,7 @@ import (
 const (
 	scanExitOK       = 0 // no finding at or above --fail-on
 	scanExitFindings = 1 // at least one finding at or above --fail-on
-	scanExitError    = 2 // bad usage, or the scan could not cover every target
+	scanExitError    = 2 // bad usage, or the scan could not cover every server
 	scanExitSignal   = 130
 )
 
@@ -44,8 +44,8 @@ tool. stdio servers are started the way your client starts them (with
 from an mcpx config also keeps its own env_allow).
 
 Exit status: 0 clean, 1 a finding at or above --fail-on, 2 an error,
-including no supported configs/settings found or a server that could not
-be scanned, 130 interrupted (SIGINT or SIGTERM).
+including no MCP client configs found, unreadable/malformed settings, or
+a target that could not be scanned, 130 interrupted (SIGINT or SIGTERM).
 
 Flags:
 `
@@ -93,7 +93,6 @@ func runScanWithManagedSettingsPath(args []string, stdout, stderr io.Writer, man
 		fmt.Fprintf(stderr, "mcpx scan: unknown --format %q (want text, json, sarif, or markdown)\n", *format)
 		return scanExitError
 	}
-
 	failThreshold, failNever := scan.Severity(0), strings.EqualFold(*failOn, "none")
 	if !failNever {
 		if failThreshold, err = scan.ParseSeverity(*failOn); err != nil {
@@ -101,13 +100,11 @@ func runScanWithManagedSettingsPath(args []string, stdout, stderr io.Writer, man
 			return scanExitError
 		}
 	}
-
 	minSeverity, err := scan.ParseSeverity(*minSev)
 	if err != nil {
 		fmt.Fprintf(stderr, "mcpx scan: --min-severity: %v\n", err)
 		return scanExitError
 	}
-
 	if *updateBaseline && *baseline == "" {
 		fmt.Fprintln(stderr, "mcpx scan: --update-baseline requires --baseline")
 		return scanExitError
@@ -143,20 +140,15 @@ func runScanWithManagedSettingsPath(args []string, stdout, stderr io.Writer, man
 		noColor:       *noColor,
 		verbose:       *verbose,
 	}
-
 	if *demo {
 		return writeScanReport(scan.Demo(version), stdout, stderr, outOpts)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
 	// After the first signal, restore default handling so a second one
 	// kills the process if shutting down the servers hangs.
-	go func() {
-		<-ctx.Done()
-		stop()
-	}()
+	go func() { <-ctx.Done(); stop() }()
 
 	opts := scan.Options{
 		Paths:               paths,
@@ -169,11 +161,9 @@ func runScanWithManagedSettingsPath(args []string, stdout, stderr io.Writer, man
 		NoAgentFiles:        *noAgentFiles,
 		ManagedSettingsPath: managedSettingsPath,
 	}
-
 	if *verbose && *format == "text" && !*emitConfig {
 		opts.ChildStderr = stderr
 	}
-
 	// Live progress only for a human watching a terminal; it goes to stderr
 	// so it never mixes into piped JSON, SARIF, or YAML.
 	if *format == "text" && !*emitConfig && isTerminal(stderr) {
@@ -184,6 +174,8 @@ func runScanWithManagedSettingsPath(args []string, stdout, stderr io.Writer, man
 
 	rep, err := scan.Run(ctx, opts)
 	if ctx.Err() != nil {
+		// Servers cut off mid-scan report no findings; never pass that off
+		// as a clean (or partial) result.
 		fmt.Fprintln(stderr, "mcpx scan: interrupted")
 		return scanExitSignal
 	}
@@ -207,9 +199,10 @@ type scanOutput struct {
 }
 
 func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) int {
+	// WriteText and WriteGatewayConfig do not return errors; record the
+	// first write failure so a truncated config or report is not exit 0.
 	out := &errWriter{w: stdout}
 	var err error
-
 	switch {
 	case o.emitConfig:
 		rep.WriteGatewayConfig(out)
@@ -226,7 +219,6 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 			Verbose:     o.verbose,
 		})
 	}
-
 	if err == nil {
 		err = out.err
 	}
@@ -240,7 +232,8 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 		return scanExitError
 	}
 
-	// Report incomplete coverage even when findings already fail the run.
+	// An incomplete scan is reported even when findings already fail the
+	// run, so the operator knows the report does not cover everything.
 	incomplete := ""
 	switch failed, checked := scanCoverage(rep); {
 	case len(rep.Configs) == 0:
@@ -251,15 +244,14 @@ func writeScanReport(rep *scan.Report, stdout, stderr io.Writer, o scanOutput) i
 		incomplete = fmt.Sprintf("%d agent settings file(s) could not be read", agentSettingsErrors(rep))
 	case failed > 0:
 		incomplete = fmt.Sprintf("%d server(s) could not be scanned; their tools were not checked", failed)
-	case len(rep.Configs) > 0 && checked == 0:
+	case checked == 0:
 		incomplete = "no servers were scanned"
 	}
-
 	if incomplete != "" {
 		fmt.Fprintf(stderr, "mcpx scan: %s\n", incomplete)
 	}
 
-	if !o.failNever && rep.Worst() >= o.failThreshold {
+	if !o.failNever && rep.Worst() >= o.failThreshold { // Worst is -1 with no findings
 		return scanExitFindings
 	}
 	if incomplete != "" {
@@ -285,11 +277,10 @@ func writeMarkdownWith(path string, render func(io.Writer) error) error {
 }
 
 // errLine formats a scan.Run error; it can carry config or baseline paths.
-func errLine(err error) string {
-	return "mcpx scan: " + scan.SafeText(err.Error())
-}
+func errLine(err error) string { return "mcpx scan: " + scan.SafeText(err.Error()) }
 
-// progressLine is the live "scanned" line.
+// progressLine is the live "scanned" line. The name and error come from an
+// untrusted config or server, so they go through scan.SafeText.
 func progressLine(r scan.ServerResult) string {
 	status := fmt.Sprintf("%d tools", len(r.Tools))
 	if r.Error != "" {
@@ -299,8 +290,8 @@ func progressLine(r scan.ServerResult) string {
 }
 
 // scanCoverage counts servers that failed to connect or list tools, and
-// servers whose tools were actually checked. Deliberately skipped servers
-// count as neither.
+// servers whose tools were actually checked. Servers the scanner
+// deliberately skipped (see scan.Server.Skip) count as neither.
 func scanCoverage(rep *scan.Report) (failed, checked int) {
 	for _, r := range rep.Servers {
 		switch {
@@ -314,7 +305,8 @@ func scanCoverage(rep *scan.Report) (failed, checked int) {
 	return failed, checked
 }
 
-// brokenConfigs counts discovered config files that could not be parsed.
+// brokenConfigs counts discovered config files that could not be parsed
+// (recorded with Servers == -1).
 func brokenConfigs(rep *scan.Report) int {
 	n := 0
 	for _, c := range rep.Configs {
@@ -353,7 +345,8 @@ func (e *errWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// isTerminal reports whether w is a character device.
+// isTerminal reports whether w is a character device (an interactive
+// terminal), independent of color preferences like NO_COLOR.
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	if !ok {
@@ -364,15 +357,14 @@ func isTerminal(w io.Writer) bool {
 }
 
 // parseInterspersed parses flags that may appear before, between, or after
-// positional arguments. A "--" ends flag parsing.
+// positional arguments ("mcpx scan .mcp.json --format json"), which the
+// standard flag package alone stops at. A "--" ends flag parsing.
 func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	var positional []string
-
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, err
 		}
-
 		rest := fs.Args()
 		if len(rest) == 0 {
 			return positional, nil
@@ -380,14 +372,14 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 		if endedOnTerminator(fs, args[:len(args)-len(rest)]) {
 			return append(positional, rest...), nil
 		}
-
 		positional = append(positional, rest[0])
 		args = rest[1:]
 	}
 }
 
 // endedOnTerminator reports whether fs.Parse stopped because it consumed a
-// "--" terminator as the last of the consumed args.
+// "--" terminator as the last of the consumed args, as opposed to "--"
+// being the value of a preceding flag ("--baseline --").
 func endedOnTerminator(fs *flag.FlagSet, consumed []string) bool {
 	n := len(consumed)
 	if n == 0 || consumed[n-1] != "--" {
@@ -396,12 +388,10 @@ func endedOnTerminator(fs *flag.FlagSet, consumed []string) bool {
 	if n == 1 {
 		return true
 	}
-
 	prev := consumed[n-2]
 	if !strings.HasPrefix(prev, "-") || prev == "--" || strings.Contains(prev, "=") {
 		return true
 	}
-
 	f := fs.Lookup(strings.TrimLeft(prev, "-"))
 	if f == nil {
 		return true
@@ -409,5 +399,5 @@ func endedOnTerminator(fs *flag.FlagSet, consumed []string) bool {
 	if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
 		return true
 	}
-	return false
+	return false // "--" was this flag's value
 }

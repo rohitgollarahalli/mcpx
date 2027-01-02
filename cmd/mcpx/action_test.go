@@ -423,7 +423,6 @@ func TestScanningDocWorkflowMatchesExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	ex, err := os.ReadFile(filepath.Join("..", "..", "examples", "ci", "mcpx-scan.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -436,7 +435,6 @@ func TestScanningDocWorkflowMatchesExample(t *testing.T) {
 	if i < 0 {
 		t.Fatal("docs/scanning.md CI section missing")
 	}
-
 	if !strings.Contains(readmeText[i:], "```yaml\n"+exampleText+"```") {
 		t.Error("docs/scanning.md workflow differs from examples/ci/mcpx-scan.yml; copy the file into the docs block")
 	}

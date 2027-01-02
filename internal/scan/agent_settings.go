@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/rohitgollarahalli/mcpx/internal/dlp"
 )
 
 type agentSettingsTarget struct {
@@ -34,6 +35,34 @@ type claudeHook struct {
 
 type claudeHookGroup struct {
 	Hooks []claudeHook `json:"hooks"`
+}
+
+var defaultManagedSettingsPath = platformManagedSettingsPath
+
+func platformManagedSettingsPath() string {
+	switch runtime.GOOS {
+	case "windows":
+		if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
+			return filepath.Join(programFiles, "ClaudeCode", "managed-settings.json")
+		}
+	case "darwin":
+		return filepath.Join(
+			string(filepath.Separator),
+			"Library",
+			"Application Support",
+			"ClaudeCode",
+			"managed-settings.json",
+		)
+	default:
+		return filepath.Join(
+			string(filepath.Separator),
+			"etc",
+			"claude-code",
+			"managed-settings.json",
+		)
+	}
+
+	return ""
 }
 
 func discoverAgentSettings(workDir, homeDir string, managedPathOverride ...string) []agentSettingsTarget {
@@ -129,31 +158,7 @@ func discoverAgentSettings(workDir, homeDir string, managedPathOverride ...strin
 	if len(managedPathOverride) > 0 && managedPathOverride[0] != "" {
 		managedPath = managedPathOverride[0]
 	} else {
-		switch runtime.GOOS {
-		case "windows":
-			if programFiles := os.Getenv("ProgramFiles"); programFiles != "" {
-				managedPath = filepath.Join(
-					programFiles,
-					"ClaudeCode",
-					"managed-settings.json",
-				)
-			}
-		case "darwin":
-			managedPath = filepath.Join(
-				string(filepath.Separator),
-				"Library",
-				"Application Support",
-				"ClaudeCode",
-				"managed-settings.json",
-			)
-		default:
-			managedPath = filepath.Join(
-				string(filepath.Separator),
-				"etc",
-				"claude-code",
-				"managed-settings.json",
-			)
-		}
+		managedPath = defaultManagedSettingsPath()
 	}
 
 	if managedPath != "" {
@@ -164,6 +169,14 @@ func discoverAgentSettings(workDir, homeDir string, managedPathOverride ...strin
 }
 
 func auditAgentSettings(workDir, homeDir string, managedPathOverride ...string) ([]AgentSettingsFile, []Finding) {
+	return auditAgentSettingsWithReader(workDir, homeDir, readCapped, managedPathOverride...)
+}
+
+func auditAgentSettingsWithReader(
+	workDir, homeDir string,
+	readFile func(string) ([]byte, error),
+	managedPathOverride ...string,
+) ([]AgentSettingsFile, []Finding) {
 	var files []AgentSettingsFile
 	var findings []Finding
 
@@ -179,7 +192,7 @@ func auditAgentSettings(workDir, homeDir string, managedPathOverride ...string) 
 			continue
 		}
 
-		data, err := readCapped(target.realPath)
+		data, err := readFile(target.realPath)
 		if err != nil {
 			entry.Error = err.Error()
 			files = append(files, entry)
@@ -189,7 +202,11 @@ func auditAgentSettings(workDir, homeDir string, managedPathOverride ...string) 
 		switch target.client {
 		case "Claude Code":
 			var settings map[string]json.RawMessage
-			if err := json.Unmarshal(data, &settings); err != nil {
+			jsonData := strings.TrimPrefix(string(data), "\uFEFF")
+
+			if strings.TrimSpace(jsonData) == "" {
+				settings = make(map[string]json.RawMessage)
+			} else if err := json.Unmarshal([]byte(jsonData), &settings); err != nil {
 				entry.Error = err.Error()
 				break
 			}
@@ -266,10 +283,30 @@ func validateClaudeSettings(settings map[string]json.RawMessage) (map[string]jso
 						delete(permissions, key)
 					}
 				case "allow":
-					var allow []string
-					if err := json.Unmarshal(value, &allow); err != nil {
+					var entries []json.RawMessage
+					if err := json.Unmarshal(value, &entries); err != nil {
 						validationErrors = append(validationErrors, fmt.Errorf("invalid permissions.allow setting: %w", err))
 						delete(permissions, key)
+						continue
+					}
+
+					var allow []string
+					for i, entry := range entries {
+						var rule string
+						if err := json.Unmarshal(entry, &rule); err != nil {
+							validationErrors = append(validationErrors,
+								fmt.Errorf("invalid permissions.allow[%d] setting: %w", i, err))
+							continue
+						}
+						allow = append(allow, rule)
+					}
+
+					encoded, err := json.Marshal(allow)
+					if err != nil {
+						validationErrors = append(validationErrors, fmt.Errorf("could not encode permissions.allow setting: %w", err))
+						delete(permissions, key)
+					} else {
+						permissions[key] = encoded
 					}
 				}
 			}
@@ -412,26 +449,66 @@ func auditClaudeSettings(
 }
 
 var (
-	bearerTokenPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
-	secretValuePattern = regexp.MustCompile(`(?i)([?&;](?:access_token|refresh_token|token|api[\_-]?key|client_secret|password|secret|authorization)=)[^&;\s"'<>]+`)
-	secretEnvPattern   = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY|AUTHORIZATION)[A-Z0-9_]*)\s*=\s*("[^"]*"|'[^']*'|[^\s;&|]+)`)
+	bearerTokenPattern = regexp.MustCompile(`(?i)(\bBearer\s+)[A-Za-z0-9._~+/=-]+`)
+	secretFlagPattern  = regexp.MustCompile(`(?i)(--(?:token|api[-_]?key|secret|password)(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s;&|]+)`)
 
-	urlCredentialsPattern  = regexp.MustCompile(`(?i)(https?://)[^/@\s:]+:[^/@\s]*@`)
-	userCredentialsPattern = regexp.MustCompile(`(?i)((?:-u|--user)(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s;&|]+)`)
-	headerSecretPattern    = regexp.MustCompile(`(?i)(\b(?:authorization|proxy-authorization|x-api-key)\s*:\s*)(?:"[^"]*"|'[^']*'|[^",;]+)`)
-	passwordFlagPattern    = regexp.MustCompile(`(?i)(--password(?:=|\s+))(?:"[^"]*"|'[^']*'|[^\s;&|]+)`)
-	secretTokenPattern     = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]+|AKIA[0-9A-Z]{16})\b`)
+	curlUserPattern        = regexp.MustCompile(`(^|\s)(-u|--user)(=|\s+)(?:"[^"]*"|'[^']*'|[^\s;&|]+)`)
+	curlCompactUserPattern = regexp.MustCompile(`(^|\s)-u([^\s;&|]+)`)
+
+	urlUserInfoPattern = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)([^ \t\r\n?#;|&'"]*@)`)
+
+	hookTokenPattern = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]+|sk-proj-[A-Za-z0-9_-]+|xoxb-[A-Za-z0-9-]+)\b`)
 )
 
+var hookEvidenceScanner = func() *dlp.Scanner {
+	scanner, err := dlp.New(nil, nil)
+	if err != nil {
+		return nil
+	}
+	return scanner
+}()
+
 func sanitizeHookEvidence(hookType, command string) string {
-	command = bearerTokenPattern.ReplaceAllString(command, "Bearer [REDACTED]")
-	command = secretValuePattern.ReplaceAllString(command, "${1}[REDACTED]")
-	command = secretEnvPattern.ReplaceAllString(command, "${1}=[REDACTED]")
-	command = urlCredentialsPattern.ReplaceAllString(command, "${1}[REDACTED]@")
-	command = userCredentialsPattern.ReplaceAllString(command, "${1}[REDACTED]")
-	command = headerSecretPattern.ReplaceAllString(command, "${1}[REDACTED]")
-	command = passwordFlagPattern.ReplaceAllString(command, "${1}[REDACTED]")
-	command = secretTokenPattern.ReplaceAllString(command, "[REDACTED]")
+	// Handle quoted headers and key/value pairs first. Prose mode preserves
+	// closing quotes and the remainder of the shell command.
+	command = redactPairs(command, true)
+
+	// Handle URL userinfo, including passwords containing '/' or '@'.
+	command = urlUserInfoPattern.ReplaceAllStringFunc(command, func(value string) string {
+		schemeEnd := strings.Index(value, "://")
+		if schemeEnd < 0 {
+			return value
+		}
+
+		prefix := value[:schemeEnd+3]
+		userInfo := value[schemeEnd+3 : len(value)-1]
+		colon := strings.IndexByte(userInfo, ':')
+		if colon < 0 {
+			return prefix + "[REDACTED]@"
+		}
+		return prefix + userInfo[:colon+1] + "[REDACTED]@"
+	})
+
+	// The general URL redactor handles query values and URL fragments.
+	command = urlInText.ReplaceAllStringFunc(command, redactURL)
+
+	// Only interpret -u as credentials when the command itself is curl.
+	// This avoids masking pip -U and sudo -u.
+	fields := strings.Fields(command)
+	isCurl := len(fields) > 0 && strings.EqualFold(commandName(fields[0]), "curl")
+	if isCurl {
+		command = curlCompactUserPattern.ReplaceAllString(command, "${1}-u[REDACTED]")
+		command = curlUserPattern.ReplaceAllString(command, "${1}${2}${3}[REDACTED]")
+	}
+
+	command = secretFlagPattern.ReplaceAllString(command, "${1}[REDACTED]")
+	command = bearerTokenPattern.ReplaceAllString(command, "${1}[REDACTED]")
+	command = hookTokenPattern.ReplaceAllString(command, "[REDACTED]")
+
+	// Reuse the established provider token patterns (GitHub, GitLab, AWS, JWT).
+	if hookEvidenceScanner != nil {
+		command, _ = hookEvidenceScanner.Redact(command)
+	}
 
 	const maxEvidenceRunes = 512
 	runes := []rune(command)
@@ -478,13 +555,37 @@ func riskyHookCommand(command string) bool {
 		switch commandName(token) {
 		case "sh", "bash", "zsh", "dash",
 			"python", "python2", "python3",
-			"node", "perl", "ruby",
+			"node", "perl", "ruby", "php",
 			"iex", "invoke-expression",
 			"powershell", "pwsh":
 			return true
 		default:
 			return false
 		}
+	}
+
+	isDataParser := func(name, script string) bool {
+		script = strings.ToLower(script)
+
+		switch name {
+		case "python", "python2", "python3":
+			return (strings.Contains(script, "json.load(sys.stdin)") ||
+				strings.Contains(script, "json.loads(sys.stdin.read())")) &&
+				!containsAny(script, "eval(", "exec(", "__import__")
+
+		case "node":
+			return strings.Contains(script, "process.stdin") &&
+				!containsAny(script,
+					"eval(", "function(", "child_process",
+					"exec(", "spawn(", "require(",
+				)
+
+		case "ruby":
+			return strings.Contains(script, "json.parse(stdin.read)") &&
+				!containsAny(script, "eval(", "system(", "exec(", "`")
+		}
+
+		return false
 	}
 
 	// Detect downloads piped directly or indirectly into an interpreter.
@@ -546,8 +647,14 @@ func riskyHookCommand(command string) bool {
 			for start < len(tokens) && strings.HasPrefix(tokens[start], "-") {
 				option := tokens[start]
 				start++
-				if option == "-u" || option == "-g" ||
-					option == "-h" || option == "-p" {
+
+				if strings.Contains(option, "=") {
+					continue
+				}
+
+				switch option {
+				case "-u", "-g", "-h", "-p",
+					"--user", "--group", "--host", "--prompt":
 					start++
 				}
 			}
@@ -573,6 +680,23 @@ func riskyHookCommand(command string) bool {
 
 		if start < len(tokens) && isInterpreter(tokens[start]) {
 			name := commandName(tokens[start])
+
+			// Reading downloaded data with a narrowly recognized parser is
+			// not execution of the downloaded content.
+			if start+2 < len(tokens) {
+				option := tokens[start+1]
+				if (name == "python" || name == "python2" ||
+					name == "python3") && option == "-c" &&
+					isDataParser(name, tokens[start+2]) {
+					continue
+				}
+
+				if (name == "node" || name == "ruby") &&
+					(option == "-e" || option == "-pe" || option == "-ne") &&
+					isDataParser(name, tokens[start+2]) {
+					continue
+				}
+			}
 
 			// Parsing downloaded data with a script is not execution
 			// of the downloaded content.
@@ -652,6 +776,21 @@ func riskyHookCommand(command string) bool {
 			}
 		}
 
+		if outputFile == "" && commandName(token) == "wget" {
+			for j := i + 1; j < len(tokens); j++ {
+				if strings.HasPrefix(tokens[j], "http://") ||
+					strings.HasPrefix(tokens[j], "https://") {
+					urlPath := strings.SplitN(tokens[j], "?", 2)[0]
+					urlPath = strings.SplitN(urlPath, "#", 2)[0]
+					candidate := filepath.Base(strings.TrimRight(urlPath, "/"))
+					if candidate != "." && candidate != "/" {
+						outputFile = candidate
+					}
+					break
+				}
+			}
+		}
+
 		if outputFile == "" {
 			continue
 		}
@@ -661,8 +800,17 @@ func riskyHookCommand(command string) bool {
 				continue
 			}
 
-			if !isInterpreter(tokens[j+1]) {
+			if isInterpreter(tokens[j+1]) {
+				for k := j + 2; k < len(tokens); k++ {
+					if filepath.Clean(tokens[k]) == filepath.Clean(outputFile) {
+						return true
+					}
+				}
 				continue
+			}
+
+			if filepath.Clean(tokens[j+1]) == filepath.Clean(outputFile) {
+				return true
 			}
 
 			for k := j + 2; k < len(tokens); k++ {
@@ -675,7 +823,8 @@ func riskyHookCommand(command string) bool {
 
 	// Detect PowerShell WebClient DownloadString execution.
 	if strings.Contains(lower, "iex") &&
-		strings.Contains(lower, "new-object net.webclient") &&
+		strings.Contains(lower, "new-object") &&
+		strings.Contains(lower, "net.webclient") &&
 		strings.Contains(lower, ".downloadstring(") {
 		return true
 	}
@@ -776,6 +925,14 @@ func tokenizeCommand(command string) []string {
 				i++
 			}
 			tokens = append(tokens, operator)
+		case '#':
+			if current.Len() == 0 {
+				for i+1 < len(runes) && runes[i+1] != '\n' {
+					i++
+				}
+			} else {
+				current.WriteRune(r)
+			}
 		default:
 			current.WriteRune(r)
 		}

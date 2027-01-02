@@ -60,7 +60,7 @@ func TestRulePageExamples(t *testing.T) {
 		rep, err := Run(context.Background(), Options{
 			Paths:    []string{config},
 			Baseline: baseline,
-			Timeout:  3 * time.Minute,
+			Timeout:  3 * time.Minute, // go run may have to compile first
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -151,6 +151,7 @@ func TestRulePageExamples(t *testing.T) {
 			baseline := ""
 
 			if r.ID == "MCPX006" {
+				// Record the first version of the tools, then scan the changed one.
 				baseline = filepath.Join(t.TempDir(), "baseline.json")
 				run(t, filepath.Join("examples", "rules", r.ID+"-before.json"), baseline)
 				config = filepath.Join("examples", "rules", r.ID+"-after.json")

@@ -31,7 +31,43 @@ func TestMain(m *testing.M) {
 		helperMain()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+
+	testHome, err := os.MkdirTemp("", "mcpx-scan-test-home-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	testConfig, err := os.MkdirTemp("", "mcpx-scan-test-config-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.RemoveAll(testHome)
+		os.Exit(1)
+	}
+
+	defaultManagedSettingsPath = func() string {
+		return filepath.Join(testHome, "ClaudeCode", "managed-settings.json")
+	}
+
+	for key, value := range map[string]string{
+		"HOME":            testHome,
+		"USERPROFILE":     testHome,
+		"XDG_CONFIG_HOME": testConfig,
+		"ProgramFiles":    testHome,
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", key, err)
+			os.RemoveAll(testConfig)
+			os.RemoveAll(testHome)
+			os.Exit(1)
+		}
+	}
+
+	code := m.Run()
+
+	os.RemoveAll(testConfig)
+	os.RemoveAll(testHome)
+	os.Exit(code)
 }
 
 func helperMain() {
